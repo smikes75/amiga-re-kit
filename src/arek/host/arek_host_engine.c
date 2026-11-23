@@ -12,11 +12,14 @@
  * (engine_aud_read); when the reserve falls under engine_aud_low the thread computes on without a permit, so a stalled
  * main thread does not interrupt the sound (canon D, E). engine_stop parks the thread (a longjmp in its own thread),
  * engine_run after a new engine_init wakes it. Built natively (cc), the same file runs the game for N frames (in a
- * thread with -DENGINE_THREAD) and prints a line the Node check compares (arek_host_engine_check.js):
+ * thread with -DENGINE_THREAD) and prints a line the Node check compares (arek_host_engine_check.js). ENGINE_LIB (arek host
+ * engine --lib [--target arm64-apple-ios17.0[-simulator]], 1.2.0): the same thread build without main() as a static library
+ * for an app, with the header arek_engine.h:
  *
  *   arek host engine OUT --game game.c --l3 f_c13e1c --entry f_c01c72 [--dynamic] [--ovl overlays.c] [--src externs.c]
  *   arek_host_engine STATE.bin FRAMES [--disk N FILE]... [--keys alt|none] [--shot OUT.raw] [--dump CHIP.bin]  (native)
  *   node arek_host_engine_check.js OUT STATE.bin FRAMES [DISK.adf ...]                       (the same line from wasm)
+ *   arek host engine OUT --game game.c --l3 f_x --entry f_y --lib [--target T]   ->  OUT/libarek_engine.a + OUT/arek_engine.h
  *
  * STATE.bin: `arek host pack` of a state folder (arek host state): "AREKSTATE1", chip RAM, slow RAM, the custom
  * registers, state.txt. ENGINE_DYNAMIC: when HOST_ENTRY returns, the run goes on at the return address its rts popped
@@ -28,6 +31,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef ENGINE_LIB
+/* 1.2.0 (AmiBounce for iPhone, KIT-GAP 5): a static library for an app (arek host engine --lib, iOS / macOS): the game in
+ * its own thread exactly as ENGINE_THREAD, no main(); the app calls the API of arek_engine.h (engine_init, engine_set_disk,
+ * engine_run, engine_allow, engine_done, engine_keys, engine_poke8 ...) as the page does */
+#ifndef ENGINE_THREAD
+#define ENGINE_THREAD 1
+#endif
+#endif
+#if defined(ENGINE_ASYNC) && !defined(__EMSCRIPTEN__) && !defined(ENGINE_THREAD)
+#error "ENGINE_ASYNC is the Emscripten ASYNCIFY build; natively build a library with -DENGINE_LIB (arek host engine --lib)"
+#endif
 #include "arek_host_pre.h"
 #define UNKNOWN_HOOK 1
 #define OVERLAY_HOOK 1
@@ -388,7 +402,7 @@ static void g_hash_now(void) {
 API void engine_hash_on(int on) { G_HASHON = on; }
 API const char *engine_hash_hex(void) { if (!G_HASHON) g_hash_now(); return G_HASH; }
 
-#ifndef ENGINE_ASYNC
+#if !defined(ENGINE_ASYNC) && !defined(ENGINE_LIB)
 static uint8_t *rdall(const char *path, long *len) {
     FILE *f = fopen(path, "rb"); if (!f) { perror(path); exit(2); }
     fseek(f, 0, SEEK_END); *len = ftell(f); fseek(f, 0, SEEK_SET);

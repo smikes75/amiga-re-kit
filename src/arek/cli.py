@@ -585,7 +585,19 @@ def cmd_host(a):
         return
     if a.what == 'engine':
         if not (a.game and a.l3 and a.entry):
-            raise ValueError('arek host engine OUT_DIR --game game.c --l3 f_xxxxxx --entry f_xxxxxx [--native] [--dynamic] [--ovl F] [--src F] [--run]')
+            raise ValueError('arek host engine OUT_DIR --game game.c --l3 f_xxxxxx --entry f_xxxxxx [--native | --lib [--target T]] [--dynamic] [--ovl F] [--src F] [--run]')
+        if a.target_triple and not a.lib:
+            raise ValueError('--target is for --lib (a static library for an app)')
+        if a.lib:
+            kw = dict(cc=a.cc, dynamic=a.dynamic, ovl=a.ovl, src=a.src, includes=a.include or (), defines=a.define or (), extra=a.extra or ())
+            if a.run:
+                cmds = host.engine_build(a.target, a.game, a.l3, a.entry, lib=True, target=a.target_triple, **kw)
+                print('built: %s + %s' % (os.path.join(a.target, 'libarek_engine.a'), os.path.join(a.target, 'arek_engine.h')))
+            else:
+                cmds = host.engine_lib_commands(a.target, a.game, a.l3, a.entry, target=a.target_triple, **kw)
+            for cmd in cmds:
+                print(' '.join(shlex.quote(x) for x in cmd))
+            return
         kw = dict(cc=a.cc, native=a.native, dynamic=a.dynamic, ovl=a.ovl, src=a.src, includes=a.include or (), defines=a.define or (),
                   export=a.export, extra=a.extra or (), thread=a.thread)
         if a.run:
@@ -1382,6 +1394,8 @@ def build_parser():
     s.add_argument('--l3', help='engine: the translated level-3 handler (HOST_L3)')
     s.add_argument('--entry', help='engine: the translated routine the run starts in (HOST_ENTRY)')
     s.add_argument('--native', action='store_true', help='engine: build with the C compiler (the check line) instead of Emscripten')
+    s.add_argument('--lib', action='store_true', help='engine: a static library for an app (OUT/libarek_engine.a + arek_engine.h; the game in its own thread, no main)')
+    s.add_argument('--target', dest='target_triple', help='engine --lib: the clang target, e.g. arm64-apple-ios17.0, arm64-apple-ios17.0-simulator (default: this machine)')
     s.add_argument('--dynamic', action='store_true', help='engine: go on at the popped return address when the entry returns (ENGINE_DYNAMIC)')
     s.add_argument('--thread', action='store_true', help='engine: the game in its own thread over shared memory (pthreads, no ASYNCIFY; the page needs COOP/COEP)')
     s.add_argument('--ovl', help='engine: the overlay modules file (OVL_SRC)')

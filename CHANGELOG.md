@@ -7,6 +7,16 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.2.0 (2026-11-23)
+
+- `arek host engine --lib [--target T]` (AmiBounce for iPhone, JUMP-amiga KIT-GAP 5): the engine of a page as a static
+  library for a native app - `OUT/libarek_engine.a` (ENGINE_LIB: the game in its own thread as `--thread`, no `main()`) and
+  `OUT/arek_engine.h` with every API function, generated from arek_host_engine.c; an iOS target through `xcrun -sdk
+  iphoneos|iphonesimulator clang -target T`; every native build (`--native`, `--lib`) with `-ffp-contract=off` (wasm has no
+  fused multiply-add; clang on arm64 would fuse and part from the page); `ENGINE_ASYNC` natively without a thread stops
+  with an error naming ENGINE_LIB (it is the ASYNCIFY build). Measured: AmiBounce's 9 levels by its bot, 32 024 frames -
+  the library's hash of picture + chip RAM equals the wasm page's in every frame; the simulator's library builds (arm64)
+
 ## 1.1.0 (2026-11-20)
 
 - The version numbers follow Semantic Versioning from here on (see above); 1.0.101 is followed by 1.1.0.

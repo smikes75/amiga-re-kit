@@ -512,3 +512,88 @@ def test_wasm_largest_function_and_the_second_build(tmp_path, monkeypatch):
     monkeypatch.setattr(host.subprocess, 'run', fake)
     cmd = host.engine_build(str(tmp_path / 'w'), 'game.c', 'f_1', 'f_2')
     assert len(calls) == 2 and '-fno-inline-functions' in cmd and '-fno-inline-functions' not in calls[0]
+
+
+LIB_DRIVER = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include "arek_engine.h"
+static unsigned char *rd(const char *p, long *n) {
+    FILE *f = fopen(p, "rb"); if (!f) exit(2);
+    fseek(f, 0, SEEK_END); *n = ftell(f); fseek(f, 0, SEEK_SET);
+    unsigned char *b = malloc((size_t)*n); if (fread(b, 1, (size_t)*n, f) != (size_t)*n) exit(2); fclose(f); return b;
+}
+int main(int argc, char **argv) {          /* an app's side: the state, the disk, the thread, one permit per frame */
+    long n, dn; unsigned char *st = rd(argv[1], &n), *dk = rd(argv[3], &dn); int frames = atoi(argv[2]);
+    if (engine_init(st, (int)n) || engine_set_disk(0, dk, (int)dn)) return 2;
+    engine_hash_on(1);
+    if (engine_run() || !engine_threaded()) return 2;
+    for (int f = 0; f < frames; f++) {
+        engine_allow(f + 1);
+        for (int i = 0; i < 100000 && engine_done() < f + 1 && !engine_error(); i++) { struct timespec ts = { 0, 1000000 }; nanosleep(&ts, 0); }
+        if (engine_done() < f + 1) return 3;
+    }
+    int d = engine_done();
+    printf("frames %d frame %ld hash %s\n", d, d ? (long)engine_fr_frame(d - 1) : -1L, engine_hash_hex());
+    engine_poke8(0x4100, 0x5a);
+    printf("poke %d\n", engine_peek8(0x4100));
+    return 0;
+}
+'''
+
+
+def test_engine_as_a_library_for_an_app(tmp_path):
+    """1.2.0 (AmiBounce for iPhone, KIT-GAP 5): --lib builds libarek_engine.a without main() (ENGINE_LIB = the thread build)
+    and arek_engine.h with every API function; an app linking it and driving it frame by frame prints the native line."""
+    from arek import cli
+    if not bus.compiler():
+        pytest.skip('no C compiler')
+    build_state(tmp_path)
+    kw = dict(src=str(tmp_path / 'externs.c'), defines=['HOST_L4=f_001180'])
+    cmd = host.engine_build(str(tmp_path / 'n'), str(tmp_path / 'game.c'), 'f_001100', 'f_001000', native=True, thread=True, **kw)
+    assert host.NATIVE_FP in cmd
+    args = [str(tmp_path / 'state.bin'), '30', '--disk', '0', str(tmp_path / 'disk.adf')]
+    want = subprocess.run([str(tmp_path / 'n' / 'arek_host_engine_mt')] + args + ['--keys', 'none'], capture_output=True, text=True,
+                          check=True, timeout=60).stdout.strip()
+    assert want.startswith('frames 30 ')
+    out = tmp_path / 'lib'
+    cmds = host.engine_build(str(out), str(tmp_path / 'game.c'), 'f_001100', 'f_001000', lib=True, **kw)
+    assert len(cmds) == 4 and cmds[-1][1] == 'rcs' and all('-DENGINE_LIB=1' in c and host.NATIVE_FP in c for c in cmds[:3])
+    a = out / 'libarek_engine.a'
+    h = (out / 'arek_engine.h').read_text()
+    assert all(' %s(' % n in h or '*%s(' % n in h for n in host.ENGINE_API)
+    syms = subprocess.run(['nm', str(a)], capture_output=True, text=True).stdout
+    assert ' T _engine_init' in syms or ' T engine_init' in syms
+    assert not any(line.rstrip().endswith((' T _main', ' T main')) for line in syms.splitlines())
+    (tmp_path / 'app.c').write_text(LIB_DRIVER)
+    subprocess.run([bus.compiler(), '-O2', '-pthread', '-I', str(out), str(tmp_path / 'app.c'), str(a), '-lm', '-o', str(tmp_path / 'app')], check=True)
+    got = subprocess.run([str(tmp_path / 'app'), str(tmp_path / 'state.bin'), '30', str(tmp_path / 'disk.adf')], capture_output=True,
+                         text=True, timeout=60)
+    assert got.returncode == 0, got.stderr
+    assert got.stdout.splitlines() == [want, 'poke 90']
+    assert cli.main(['host', 'engine', str(tmp_path / 'p'), '--game', str(tmp_path / 'game.c'), '--l3', 'f_1', '--entry', 'f_2', '--lib',
+                     '--target', 'arm64-apple-ios17.0']) == 0
+    assert cli.main(['host', 'engine', str(tmp_path / 'p'), '--game', 'g.c', '--l3', 'f_1', '--entry', 'f_2', '--native', '--target', 'x']) == 1
+
+
+def test_engine_lib_targets_and_the_async_guard(tmp_path):
+    """The iOS targets go through xcrun with the right SDK; ENGINE_ASYNC natively without a thread stops with a clear error
+    (it is the Emscripten ASYNCIFY build) instead of an unknown EM_ASYNC_JS; on a Mac with the iOS SDKs the library builds."""
+    assert host.lib_compiler('arm64-apple-ios17.0') == ['xcrun', '-sdk', 'iphoneos', 'clang', '-target', 'arm64-apple-ios17.0']
+    assert host.lib_compiler('arm64-apple-ios17.0-simulator')[:3] == ['xcrun', '-sdk', 'iphonesimulator']
+    if not bus.compiler():
+        pytest.skip('no C compiler')
+    build_state(tmp_path)
+    kw = dict(src=str(tmp_path / 'externs.c'), defines=['HOST_L4=f_001180', 'ENGINE_ASYNC=1'])
+    cmd = host.engine_command(str(tmp_path / 'x'), str(tmp_path / 'game.c'), 'f_001100', 'f_001000', native=True, **kw)
+    os.makedirs(tmp_path / 'x')
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and 'ENGINE_LIB' in r.stderr
+    if not shutil.which('xcrun') or subprocess.run(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], capture_output=True).returncode:
+        return
+    out = tmp_path / 'sim'
+    host.engine_build(str(out), str(tmp_path / 'game.c'), 'f_001100', 'f_001000', lib=True, target='arm64-apple-ios17.0-simulator',
+                      src=str(tmp_path / 'externs.c'), defines=['HOST_L4=f_001180'])
+    info = subprocess.run(['lipo', '-archs', str(out / 'libarek_engine.a')], capture_output=True, text=True).stdout
+    assert 'arm64' in info

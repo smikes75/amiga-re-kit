@@ -264,6 +264,29 @@ picture and chip RAM (`--shot`, `--dump` keep them); the Node script does the sa
 page's API, so the wasm build is held against the native one on every change. The synthetic
 test builds both (`tests/test_host_engine.py`, emcc and node when installed).
 
+### The engine in an app: `--lib` (1.2.0)
+
+For a native app (AmiBounce's iPhone prototype, KIT-GAP 5) the same file builds as a static library
+with the game in its own thread exactly as `--thread`, without `main()` (`-DENGINE_LIB`), plus a
+header with every API function for the app (a Swift bridging header):
+
+```
+arek host engine ios/core --game game.c --l3 ... --entry ... [--src externs.c] --lib --target arm64-apple-ios17.0 --run
+#   -> ios/core/libarek_engine.a + ios/core/arek_engine.h   (--target arm64-apple-ios17.0-simulator, none = this Mac)
+```
+
+The app drives it as a page drives `engine_mt.js`: `engine_init` (the packed state), `engine_set_disk`,
+`engine_run` (starts the thread), then per frame `engine_allow(n)`, `engine_done()`, `engine_keys`, the
+picture (`engine_rgb`, `engine_pix`), the sound ring (`engine_aud_ring` / `engine_aud_written` /
+`engine_aud_read`) and the memory (`engine_peek8` / `engine_poke8`, e.g. a level from an editor written
+after `engine_init`, before the first frame). An iOS target goes through `xcrun -sdk iphoneos` (or
+`iphonesimulator`). Every native build (`--native`, `--lib`) has `-ffp-contract=off`: wasm has no fused
+multiply-add, and clang on arm64 would fuse `a * b + c` and part from the page. `ENGINE_ASYNC` is the
+Emscripten ASYNCIFY build only; natively it stops with an error naming `ENGINE_LIB`. Measured
+(AmiBounce, 9 levels by its bot, 32 024 frames): the library's hash of picture + chip RAM equals the
+wasm page's in every frame. The macOS linker's note "reducing alignment of section __DATA,__common"
+does not change the result.
+
 ## Measured
 
 - Alien Breed II (2026-10-26, the project the host comes from): the loop step with this host 745/745

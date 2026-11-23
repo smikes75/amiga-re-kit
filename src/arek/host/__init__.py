@@ -8,6 +8,7 @@ Alien Breed II project (docs/HOST.md).
     arek host state CAPTURE OUT         # a bpstate capture -> the state folder the trace driver starts from
     arek host pack STATE OUT.bin        # the state folder as one file for the engine (engine_init)
     arek host engine OUT --game game.c --l3 f_x --entry f_y [--native] [--run]   # the emcc (or cc) command for arek_host_engine.c
+    arek host engine OUT ... --lib [--target arm64-apple-ios17.0[-simulator]] --run   # a static library + header for an app (1.2.0)
 
 ``render(ram, cop1lc, regs)`` runs the C renderer (``arek_display_render.c``) on a chip RAM image
 and returns the frame's pixels, the way ``arek.display.render`` does in Python: the tests hold the
@@ -231,6 +232,96 @@ def pack(state_dir, out):
     return len(blob)
 
 
+def _engine_flags(game, l3, entry, dynamic=False, ovl=None, src=None, includes=(), defines=()):
+    """The compiler flags every engine build shares: include paths, the translation, the handlers, the project's files."""
+    from .. import bus
+    game = os.path.abspath(game)
+    bus_dir = os.path.dirname(os.path.abspath(bus.__file__))
+    f = ['-O2', '-I', HERE, '-I', bus_dir, '-I', os.path.dirname(game)]
+    for inc in includes:
+        f += ['-I', inc]
+    f += ['-DGAME_SRC="%s"' % os.path.basename(game), '-DHOST_L3=%s' % l3, '-DHOST_ENTRY=%s' % entry]
+    if dynamic:
+        f.append('-DENGINE_DYNAMIC=1')
+    if ovl:
+        f += ['-I', os.path.dirname(os.path.abspath(ovl)), '-DOVL_SRC="%s"' % os.path.basename(ovl)]
+    if src:
+        f += ['-I', os.path.dirname(os.path.abspath(src)), '-DENGINE_SRC="%s"' % os.path.basename(src)]
+    for d in defines:
+        f.append('-D' + d)
+    return f
+
+
+def _engine_sources():
+    from .. import bus
+    bus_dir = os.path.dirname(os.path.abspath(bus.__file__))
+    return [os.path.join(HERE, 'arek_host_engine.c'), os.path.join(bus_dir, 'arek_bus.c'), os.path.join(bus_dir, 'arek_bus_vamiga.c')]
+
+
+# 1.2.0: native builds keep a * b + c as two roundings like wasm (which has no fused multiply-add): clang on arm64 would fuse
+# them (-ffp-contract=on) and a native run could part from the page's (AmiBounce for iPhone, KIT-GAP 5)
+NATIVE_FP = '-ffp-contract=off'
+
+
+def lib_compiler(target=None):
+    """The compiler command for ``arek host engine --lib``: ``xcrun -sdk iphoneos|iphonesimulator clang -target T`` for an
+    Apple iOS target (``…-simulator`` = the simulator's SDK), ``clang -target T`` for another target, else the C compiler."""
+    if target and '-apple-ios' in target:
+        sdk = 'iphonesimulator' if target.endswith('-simulator') else 'iphoneos'
+        return ['xcrun', '-sdk', sdk, 'clang', '-target', target]
+    if target:
+        return [shutil.which('clang') or 'clang', '-target', target]
+    return [compiler() or 'cc']
+
+
+def engine_lib_commands(out_dir, game, l3, entry, target=None, cc=None, dynamic=False, ovl=None, src=None, includes=(),
+                        defines=(), extra=()):
+    """The commands that build the engine as a static library for an app (ENGINE_LIB: the game in its own thread as
+    ``--thread``, no main()): one compile per source into ``OUT/obj/`` and ``ar rcs OUT/libarek_engine.a``. ``target``:
+    a clang target triple (``arm64-apple-ios17.0``, ``arm64-apple-ios17.0-simulator``, ``arm64-apple-macos13``), none = this
+    machine; ``cc``: the compiler (a string, split on spaces) instead of the one the target picks. The header for the app
+    (``arek_engine.h``) is written by ``engine_build``."""
+    comp = cc.split() if cc else lib_compiler(target)
+    flags = _engine_flags(game, l3, entry, dynamic, ovl, src, includes, defines)
+    flags += ['-w', NATIVE_FP, '-pthread', '-DENGINE_LIB=1', '-DENGINE_THREAD=1'] + list(extra)
+    obj = os.path.join(out_dir, 'obj')
+    cmds, objs = [], []
+    for s in _engine_sources():
+        o = os.path.join(obj, os.path.splitext(os.path.basename(s))[0] + '.o')
+        cmds.append(comp + flags + ['-c', s, '-o', o])
+        objs.append(o)
+    cmds.append([shutil.which('ar') or 'ar', 'rcs', os.path.join(out_dir, 'libarek_engine.a')] + objs)
+    return cmds
+
+
+def engine_header(out=None):
+    """``arek_engine.h``: the C declarations of the engine's API (every ``API`` function of arek_host_engine.c, the
+    names ENGINE_API exports to the page and the rest), for an app linking ``libarek_engine.a`` (a Swift bridging
+    header). Returns the text; writes it to ``out`` when given."""
+    with open(os.path.join(HERE, 'arek_host_engine.c')) as f:
+        c = f.read()
+    sigs = {}
+    for m in re.finditer(r'^API ([^{;]+?)\s*\{', c, re.M):
+        sig = ' '.join(m.group(1).split())
+        sigs.setdefault(re.search(r'(\w+)\s*\(', sig).group(1), sig)
+    missing = [n for n in ENGINE_API if n not in sigs]
+    if missing:
+        raise RuntimeError('API functions without a definition in arek_host_engine.c: ' + ', '.join(missing))
+    lines = ['/* arek_engine.h - the API of libarek_engine.a (arek host engine --lib, amiga-re-kit): the game of a rebuild in its',
+             ' * own thread, driven by the app as a page drives engine_mt.js - engine_init(packed state), engine_set_disk, engine_run',
+             ' * (starts the thread), then per frame engine_allow(n) / engine_done() / engine_keys(bits 1 R 2 L 4 U 8 D 16 F) and the',
+             ' * picture (engine_rgb, engine_pix), the sound ring (engine_aud_ring / engine_aud_written / engine_aud_read), the',
+             ' * memory (engine_peek8 / engine_poke8). Generated from arek_host_engine.c. */',
+             '#ifndef AREK_ENGINE_H', '#define AREK_ENGINE_H', '#include <stdint.h>', '#ifdef __cplusplus', 'extern "C" {', '#endif']
+    lines += [sigs[n] + ';' for n in sorted(sigs)]
+    lines += ['#ifdef __cplusplus', '}', '#endif', '#endif', '']
+    text = '\n'.join(lines)
+    if out:
+        with open(out, 'w') as f:
+            f.write(text)
+    return text
+
+
 def engine_command(out_dir, game, l3, entry, cc=None, native=False, dynamic=False, ovl=None, src=None, includes=(),
                    defines=(), export='ArekEngine', extra=(), thread=False):
     """The command that builds ``arek_host_engine.c`` with the translation ``game`` (a path; its folder is an include
@@ -239,27 +330,13 @@ def engine_command(out_dir, game, l3, entry, cc=None, native=False, dynamic=Fals
     overlay modules file (OVL_SRC), ``src``: the project's externs file (ENGINE_SRC), ``dynamic``: ENGINE_DYNAMIC;
     ``thread``: the engine in its own thread (ENGINE_THREAD: pthreads and shared memory, no ASYNCIFY; the page needs
     COOP / COEP, `arek web serve --isolated`) - the wasm build is ``engine_mt.js`` + ``engine_mt.wasm``."""
-    from .. import bus
-    game = os.path.abspath(game)
-    bus_dir = os.path.dirname(os.path.abspath(bus.__file__))
     cmd = [cc] if cc else [compiler() or 'cc'] if native else ['emcc']
-    cmd += ['-O2', '-I', HERE, '-I', bus_dir, '-I', os.path.dirname(game)]
-    for inc in includes:
-        cmd += ['-I', inc]
-    cmd += ['-DGAME_SRC="%s"' % os.path.basename(game), '-DHOST_L3=%s' % l3, '-DHOST_ENTRY=%s' % entry]
-    if dynamic:
-        cmd.append('-DENGINE_DYNAMIC=1')
+    cmd += _engine_flags(game, l3, entry, dynamic, ovl, src, includes, defines)
     if thread:
         cmd += ['-pthread', '-DENGINE_THREAD=1']
-    if ovl:
-        cmd += ['-I', os.path.dirname(os.path.abspath(ovl)), '-DOVL_SRC="%s"' % os.path.basename(ovl)]
-    if src:
-        cmd += ['-I', os.path.dirname(os.path.abspath(src)), '-DENGINE_SRC="%s"' % os.path.basename(src)]
-    for d in defines:
-        cmd.append('-D' + d)
-    cmd += [os.path.join(HERE, 'arek_host_engine.c'), os.path.join(bus_dir, 'arek_bus.c'), os.path.join(bus_dir, 'arek_bus_vamiga.c')]
+    cmd += _engine_sources()
     if native:
-        cmd += ['-lm', '-o', os.path.join(out_dir, 'arek_host_engine' + ('_mt' if thread else ''))]
+        cmd += [NATIVE_FP, '-lm', '-o', os.path.join(out_dir, 'arek_host_engine' + ('_mt' if thread else ''))]
     elif thread:
         cmd += ['-w', '-o', os.path.join(out_dir, 'engine_mt.js'),
                 '-s', 'MODULARIZE=1', '-s', 'EXPORT_NAME=%s' % export, '-s', 'ENVIRONMENT=web,worker,node',
@@ -314,11 +391,23 @@ def wasm_largest_function(path):
     return 0
 
 
-def engine_build(out_dir, *args, **kw):
+def engine_build(out_dir, *args, lib=False, target=None, **kw):
     """Run ``engine_command``; returns the command. Raises CalledProcessError when the compiler fails. A big translation
     can get hundreds of routines inlined into one wasm function above V8's limit (Xenon 2, 17 MB of C: 8.2 MB in one
-    function, ``CompileError`` at instantiation): such a build is made again with ``-fno-inline-functions``."""
+    function, ``CompileError`` at instantiation): such a build is made again with ``-fno-inline-functions``. ``lib=True``
+    (1.2.0): the commands of ``engine_lib_commands`` (``target``) and ``OUT/arek_engine.h``; returns the list of commands."""
     os.makedirs(out_dir, exist_ok=True)
+    if lib:
+        kw = {k: v for k, v in kw.items() if k not in ('native', 'thread', 'export')}
+        cmds = engine_lib_commands(out_dir, *args, target=target, **kw)
+        os.makedirs(os.path.join(out_dir, 'obj'), exist_ok=True)
+        lib_path = os.path.join(out_dir, 'libarek_engine.a')
+        if os.path.exists(lib_path):
+            os.remove(lib_path)                       # ar rcs adds to an old archive: start clean
+        for c in cmds:
+            subprocess.run(c, check=True)
+        engine_header(os.path.join(out_dir, 'arek_engine.h'))
+        return cmds
     cmd = engine_command(out_dir, *args, **kw)
     subprocess.run(cmd, check=True)
     if cmd[0] == 'emcc' and '-fno-inline-functions' not in cmd:
