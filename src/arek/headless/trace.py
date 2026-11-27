@@ -543,6 +543,21 @@ PATCH_OF = {'VAHL_TRACE': 'vamiga-trace*.patch', 'VAHL_TRACE_RANGES': 'vamiga-tr
             'VAHL_STOP_FRAME': 'vamiga-stop-899da5d.patch'}   # 1.0.36   # 1.0.22: the mouse in VAHL_INPUTS and `mouse1 move` (the env switches it off)
 
 
+def no_trace_reason(out, breaks, watches, t_arm, t_end, patched, ended):
+    """Why a traced run wrote no trace. 1.2.1 (KRAK-amiga KIT-GAP 1): the old text asked only about the patch, also
+    when the patch was there and the game simply had not reached the breakpoint before ``--end`` (it started after
+    6.4 s, the run ended at 6 s) - and that sent the search to the emulator. ``ended``: the end picture was saved."""
+    what = ', '.join(['breakpoint $%x' % b for b in breaks] + ['watchpoint $%x' % w for w in watches])
+    if ended:
+        text = ('no trace written: %s not hit between --arm %g s and --end %g s (the run reached the end); arm earlier, '
+                'end later or check the address' % (what, t_arm, t_end))
+    else:
+        text = 'no trace written and the run did not reach --end %g s (no end picture %s.png)' % (t_end, out)
+    if not patched:
+        text += '; VAHL could not be checked for a trace patch (see docs/HEADLESS.md)'
+    return text + ' (see %s.log)' % out
+
+
 def require_patch(vahl, variables):
     """The binary must know every environment variable the run relies on; a build
     without the patch ignores it silently (or stops at the first breakpoint and hangs)."""
@@ -605,7 +620,10 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
     from . import config
     config.require(conf, 'ROM')
     # 1.0.39: nothing of an earlier run may survive into this one - a stale reglog or picture was returned as this run's
-    for old in [out, out + '.log', out + '.png', reglog, audlog, buslog]:
+    # 1.2.1: the end picture by an absolute path - VAHeadless saved a relative one into /tmp (as .raw), so it was never
+    # next to the trace; it now tells whether the run reached --end, and is kept as out.png
+    end = os.path.abspath(out)
+    for old in [out, out + '.log', end + '.png', end + '.raw', reglog, audlog, buslog]:
         if old and os.path.exists(old):
             os.unlink(old)
     for _, raw in shot_files(shots) if shots else ():
@@ -614,7 +632,7 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
                 os.unlink(old)
     arm = arm_events(t_arm, breaks, watches) if (breaks or watches) else []
     script = shot.build_script(conf, adf, list(events) + arm,
-                               t_end, out + '.png', setup)
+                               t_end, end + '.png', setup)
     with open(out + '.retrosh', 'w') as f:
         f.write(script)
     log = shot.run_script(conf, script, capture=True, timeout=timeout, env=e, log_path=out + '.log')
@@ -632,9 +650,17 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
         # 1.0.57 (SWIV): --from-frame holds for the register log too - the build logs from power-on, and a comparison with
         # a rebuild that starts at that frame counted the Kickstart's writes as frames only the original has
         reglog_from(reglog, from_frame)
+    ended = os.path.exists(end + '.raw')
+    if ended:
+        try:
+            shot.raw_to_png(end + '.raw', end + '.png')
+            os.remove(end + '.raw')
+        except shot.HeadlessError:
+            pass                                     # an odd size: keep the raw as it came
     if not os.path.exists(out):
         if not (buslog or reglog or audlog or shots or pokes):
-            raise TraceError('no trace written - is VAHL a build with a trace patch? (see %s.log)' % out)
+            patched = bool(conf.get('VAHL') and os.path.isfile(conf['VAHL']))   # require_patch above checked VAHL_TRACE
+            raise TraceError(no_trace_reason(out, breaks, watches, t_arm, t_end, patched, ended))
         open(out, 'wb').close()                      # only logs or pictures were wanted; no breakpoint was hit
     got = set()
     want = [f for a, b in shot_windows(shot_frames) for f in range(a, b + 1)] if shots else []

@@ -7,6 +7,17 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.2.1 (2026-11-27)
+
+- `arek trace run` without a written trace (KRAK-amiga KIT-GAP 1): the error said only "is VAHL a build with a trace
+  patch?", also when the patch was there and the game first passed the breakpoint after `--end` (KRAK-amiga starts at
+  6.4 s, the run ended at 6 s) - the search went to the emulator. It now names the breakpoints / watchpoints that were not
+  hit between `--arm` and `--end` when the run reached the end, says when the run stopped before `--end`, and asks about
+  the patch only when VAHL could not be checked. The end picture is saved by an absolute path as `OUT.png` (a relative OUT
+  put it into /tmp as a .raw, never next to the trace) and tells whether the run reached `--end`. Measured on KRAK-amiga's
+  disk (VBL handler $1a70): `--arm 2 --end 3` - 1.2.0 the patch question, 1.2.1 "breakpoint $1a70 not hit between --arm
+  2 s and --end 3 s (the run reached the end)"; `--end 9` - 11 records as before, OUT.png 716 x 285.
+
 ## 1.2.0 (2026-11-23)
 
 - `arek host engine --lib [--target T]` (AmiBounce for iPhone, JUMP-amiga KIT-GAP 5): the engine of a page as a static

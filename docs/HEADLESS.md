@@ -239,6 +239,13 @@ bytes). Records are read-only snapshots (`spypeek`): a trace never changes
 the run it records, so its frames line up with a plain `arek shot` of the
 same script.
 
+The machine at `--end` is saved as `OUT.png` next to the trace (1.2.1; before,
+a relative OUT put it into /tmp as a .raw). When no trace is written, the error
+says which case it was: the run reached `--end` and no breakpoint or watchpoint
+was hit after `--arm` (the game got there later: end later, or check the
+address), or the run stopped before `--end` (see OUT.log). The `std::exception`
+the log prints after each `wait` is the emulator's usual output, not the cause.
+
 ## Long parity: `arek trace compare`, `arek trace pack`
 
 Run the original with `arek trace run --inputs` and let the rebuild's engine write the

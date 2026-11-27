@@ -95,6 +95,42 @@ def test_capture_builds_script_and_reads_back(tmp_path, monkeypatch):
         trace.capture(conf, out, [], 1, 2)                           # nothing to trace
 
 
+def test_no_trace_says_whether_the_breakpoint_was_missed_or_the_run_stopped(tmp_path, monkeypatch):
+    # 1.2.1 (KRAK-amiga KIT-GAP 1): a patched build that never hit the breakpoint before --end was reported as a build
+    # without the trace patch
+    from arek.headless import shot
+    adf, rom, vahl = tmp_path / 'g.adf', tmp_path / 'k.rom', tmp_path / 'VAHeadless'
+    adf.write_bytes(bytes(901120))
+    rom.write_bytes(b'x')
+    vahl.write_bytes(b'..VAHL_TRACE..')
+    conf = {'ROM': str(rom), 'ADF1': str(adf), 'VAHL': str(vahl), 'MACHINE': 'A500_OCS_1MB'}
+    out = str(tmp_path / 'run.vtr')
+    ended = {'png': True}
+
+    def fake_run(conf, script, capture=False, env=None, timeout=0, log_path=None):
+        assert 'screenshot save %s.png' % out in script     # absolute: a relative one landed in /tmp
+        if ended['png']:                                    # the end picture: the run reached --end
+            open(out + '.raw', 'wb').write(bytes(shot.RAW_W * shot.RAW_H * 3))
+        open(log_path, 'w').write('wait\nstd::exception\n')
+        return ''
+
+    monkeypatch.setattr(shot, 'run_script', fake_run)
+    with pytest.raises(trace.TraceError) as e:
+        trace.capture(conf, out, [], 2, 3, breaks=[0x1f00])
+    msg = str(e.value)
+    assert 'breakpoint $1f00 not hit between --arm 2 s and --end 3 s' in msg and 'end later' in msg
+    assert 'patch' not in msg
+    assert open(out + '.png', 'rb').read(4) == b'\x89PNG' and not os.path.exists(out + '.raw')
+    ended['png'] = False
+    with pytest.raises(trace.TraceError, match='did not reach --end 3 s'):
+        trace.capture(conf, out, [], 2, 3, breaks=[0x1f00])
+    conf['VAHL'] = '/nonexistent/VAHeadless'
+    ended['png'] = True
+    with pytest.raises(trace.TraceError, match='not hit.*could not be checked for a trace patch'):
+        trace.capture(conf, out, [], 2, 3, breaks=[0x1f00], watches=[0x4000])
+    assert 'watchpoint $4000' in trace.no_trace_reason(out, [], [0x4000], 1, 2, True, True)
+
+
 def test_cli_and_mcp_trace(tmp_path, capsys):
     from arek import cli
     f = tmp_path / 't.vtr'
