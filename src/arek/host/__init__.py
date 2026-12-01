@@ -123,6 +123,11 @@ def state(capture, out, trace=None):
         f.write(slow[:0x80000].ljust(0x80000, b'\0'))
     with open(os.path.join(out, 'creg.bin'), 'wb') as f:
         f.write(bpstate.chip_regs(meta.get('chips', {})))
+    if meta.get('isp') is None and os.path.exists(os.path.join(capture, 'capture.log')):
+        # 1.4.0: a capture from before 1.4.0 has ISP / USP only in its log (`r cpu`)
+        with open(os.path.join(capture, 'capture.log'), errors='replace') as f:
+            regs = bpstate.parse_regs(f.read())
+        meta['isp'], meta['usp'] = regs.get('isp'), regs.get('usp')
     sr = meta.get('sr')
     if sr is None and trace:
         from ..headless import trace as tr
@@ -149,6 +154,9 @@ def state(capture, out, trace=None):
         if all(cias):                                    # 1.0.49: the timers, masks and pending bits of both CIAs
             f.write(' '.join('%x %x %x %x %x %x %x %x' % (c['LA'], c['TA'], c['CRA'], c['LB'], c['TB'], c['CRB'], c['IMR'], c['ICR'])
                              for c in cias) + '\n')
+        sp = stack_pointers(meta, sr)
+        if sp:                                           # 1.4.0 (ABTA G4): both stack pointers - user mode needs the SSP for interrupts
+            f.write('@sp %x %x\n' % sp)
         dr = meta.get('drive') or {}
         if 'cylinder' in dr and 'offset' in dr:          # 1.0.53: the drive for a host with HOST_FLOPPY - cylinder, byte under the head, colour clocks to the next byte, motor, PRB
             f.write('@drive %d %d %d %d %x\n' % (dr['cylinder'], dr['offset'] // 8, dr.get('dsk_due', 55), 1 if dr.get('motor') else 0, dr.get('prb', 0xff)))
@@ -168,6 +176,16 @@ def state(capture, out, trace=None):
                   'a game that enables a channel before writing its period runs it at 65536 there (capture with a build that '
                   'has vamiga-audstate-899da5d.patch, or add the @audio lines)', file=sys.stderr)
     return {'sr': sr, 'frame': meta['beam']['frame'], 'time': v * 227 + h, 'pc': meta['pc'], 'dir': os.path.abspath(out)}
+
+
+def stack_pointers(meta, sr):
+    """(SSP, USP) of a capture, or None when it lacks the stored ones (a capture before 1.4.0). vAmiga's ``r cpu`` prints
+    A7 (the active stack pointer) and the stored ISP and USP; the stored one of the active mode is stale, so the active
+    mode's pointer is A7 and the other mode's is its stored value."""
+    isp, usp, a7 = meta.get('isp'), meta.get('usp'), meta['a'][7]
+    if isp is None or usp is None:
+        return None
+    return (a7, usp) if sr & 0x2000 else (isp, a7)
 
 
 def audio_playing(meta):

@@ -379,6 +379,10 @@ A game that reads the disk with its own loader (DSKLEN, DSKSYNC, its own MFM dec
 `host_spend`, no measured read times - the time a read takes follows from where the disk stands.
 
 - the image: `AHD_IMG[0]` (`engine_set_disk(0, ...)` in the page, `HOST_ADF0=disk.adf` for `host_trace` and the native engine);
+- a disk change (1.4.0, Tower Assault's "INSERT DISK 2"): a new image in DF0 while the game runs - `engine_set_disk(0, ...)`
+  on a page, `ahd_set(0, ...)` / `ahd_set_file(0, ...)` natively, an empty one for an ejected disk - is read at once (the
+  track is encoded again) and /CHNG is low until the next step with a disk in, as vAmiga's drive does. Change the image
+  through these calls, not by writing `AHD_IMG[0]`: the model sees the change by `AHD_GEN[0]`;
 - the registers: DSKPT, DSKLEN, DSKSYNC, ADKCON (WORDSYNC), DMACON (DSKEN), DSKBYTR, INTREQ DSKBLK / DSKSYN; CIA-B PRB
   ($BFD100: /MTR /SEL0 /SIDE DIR /STEP) and CIA-A PRA bits 2-5 ($BFE001: /CHNG /WPRO /TK0 /RDY) - do not serve these two
   addresses in a project's `HOST_CIA_READ` / `HOST_CIA_WRITE` any more;
@@ -431,6 +435,18 @@ that is only in Paula yet (`audDR`, raised in the capture's line) is written as 
 lines need a capture made with an emulator build that has `vamiga-audstate-899da5d.patch` (docs/HEADLESS.md); without
 them a channel that is in the middle of a sample at the capture is silent in the host and takes no DMA slots until the
 game starts it again - the bus is then freer than the original's and instruction times drift within the first frame.
+
+### User mode: two stack pointers (`@sp`, 1.4.0)
+
+A game that runs in user mode (Alien Breed: Tower Assault from its loader on: USP $C7FB00, SSP $C7FF00) puts an
+interrupt's frame and its handler's pushes on the supervisor stack. The translation's `M68` has `osp`, the stack
+pointer of the other mode, and `split`, set when both are known: state.txt's `@sp SSP USP` line (`arek host state`
+writes it from the capture's `r cpu` - A7 is the active pointer, the stored ISP or USP the other one; a capture made
+before 1.4.0 has them in its capture.log, which is read) or a `move.l An,usp`. Then `move to SR`, `andi / ori / eori
+#,SR` and `rte` that change S swap a7 and `osp` (`sr_write`), an interrupt or a TRAP from user mode enters on the
+supervisor stack (`sr_super`), and `move.l usp,An` reads `osp`. A host's own code that loads SR keeps `sr_set` (no
+swap). Without `@sp` (a zeroed `M68`, an older state) there is one stack, exactly as before 1.4.0 - a game that stays
+in supervisor mode is not touched either way.
 
 ## Instruction times equal to the original's: `-DHOST_IPL_MODEL=1` (1.0.50 - 1.0.60)
 

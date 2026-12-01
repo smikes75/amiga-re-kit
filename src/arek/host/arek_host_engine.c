@@ -246,6 +246,7 @@ API int engine_init(const uint8_t *p, int n) {
     E_ENTRY = entry;
     host_init(t0);
     if (ncia == 16) host_cia_state(cia);
+    host_sp_state(&E_M, st);                                       /* 1.4.0: user and supervisor stacks */
     { const char *dv = strstr(st, "@drive"); if (dv) host_drive_state(dv); }
     host_audio_state(st);                                          /* 1.0.60: Paula's channels of a capture */
     host_display_init();

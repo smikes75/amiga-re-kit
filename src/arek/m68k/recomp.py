@@ -178,7 +178,10 @@ static uint8_t FR_KIND = 1;
 #define FR_SET(k) ((void)0)
 #endif
 
-typedef struct { uint32_t d[8], a[8]; int x, n, z, v, c; uint32_t srhi; } M68;
+/* 1.4.0 (Tower Assault, ABTA KIT-GAP G4): osp = the stack pointer of the other mode (USP while S = 1, SSP while S = 0),
+   split = both are known (a state's @sp line, a move to USP). With split = 0 (a zeroed M68, a state without @sp) there is
+   one stack as before 1.4.0. */
+typedef struct { uint32_t d[8], a[8]; int x, n, z, v, c; uint32_t srhi; uint32_t osp; int split; } M68;
 void host_spend(M68 *m, double cck, double access_every);   /* arek_host.h 1.0.8: an --extern routine spends the original's elapsed time (its interrupt handlers inside it); defined by the host, unused elsewhere */
 double host_elapsed(void);                                 /* arek_host.h 1.0.8: the host's clock in CCK, absolute */
 void exit_point(M68 *m, uint32_t at);   /* a Flow.exits routine was called: the host ends the run */
@@ -513,6 +516,17 @@ static void sr_set(M68 *m, uint32_t v, int with_hi) {
     m->x = (v >> 4) & 1; m->n = (v >> 3) & 1;
     m->z = (v >> 2) & 1; m->v = (v >> 1) & 1; m->c = v & 1;
 }
+/* 1.4.0 (ABTA G4): user and supervisor stacks. sr_set only loads SR (a state, a host's own code); an instruction that
+   writes SR (move to SR, andi / ori / eori to SR, rte) goes through sr_write, which changes a7 when S changes, and an
+   exception (an interrupt, a TRAP) enters through sr_super. Without split nothing changes a7. */
+static inline void sp_swap(M68 *m) { if (m->split) { uint32_t t = m->a[7]; m->a[7] = m->osp; m->osp = t; } }
+static inline void sr_write(M68 *m, uint32_t v) {
+    uint32_t s0 = m->srhi & 0x2000u;
+    sr_set(m, v, 1);
+    if ((m->srhi & 0x2000u) != s0) sp_swap(m);
+}
+static inline void sr_super(M68 *m) { if (!(m->srhi & 0x2000u)) { sp_swap(m); m->srhi |= 0x2000u; } }
+#define SSP_NOW(m) (((m)->split && !((m)->srhi & 0x2000u)) ? (m)->osp : (m)->a[7])
 
 static uint32_t f_logic(M68 *m, uint32_t r, int sz) {
     r &= MASK[sz];
@@ -720,7 +734,8 @@ static void jump_chain(M68 *m, uint32_t t, uint32_t e0) {
 }
 /* 1.0.26: TRAP - after the handler. A handler that popped more returns this routine too; an unknown handler whose hook
    returned leaves its frame, which is taken as an empty handler's rte. */
-#define TRAP_END(sp0, ret) do { if (m->a[7] > (sp0) + 6) return; if (m->a[7] == (sp0) && RD32_RAW((sp0) + 2) == (ret)) { sr_set(m, rd16_raw(sp0), 1); m->a[7] = (sp0) + 6; } } while (0)
+#define TRAP_END(sp0, ret) do { uint32_t ss_ = SSP_NOW(m); if (ss_ > (sp0) + 6) return; \
+    if (ss_ == (sp0) && (m->srhi & 0x2000u) && RD32_RAW((sp0) + 2) == (ret)) { uint32_t sr_ = rd16_raw(sp0); m->a[7] = (sp0) + 6; sr_write(m, sr_); } } while (0)   /* 1.4.0: on the supervisor stack */
 #ifdef AREK_RESUME
 /* 1.0.26, recomp --resume: every translated instruction is a target of call_addr (RESUME_PC tells a routine where to go
    on), so everything the run needs after a jump is on the 68000's own stacks. A jump onto another stack (a task switch
@@ -1414,7 +1429,7 @@ class Gen:
                 if i.ea.sr == 'ccr':
                     L.append('sr_set(m, (sr_get(m) & 0xff00u) | ((sr_get(m) %s 0x%xu) & 0xffu), 0);' % (opc, i.imm))
                 else:
-                    L.append('sr_set(m, (sr_get(m) %s 0x%xu) & 0xffffu, 1);' % (opc, i.imm))
+                    L.append('sr_write(m, (sr_get(m) %s 0x%xu) & 0xffffu);' % (opc, i.imm))   # 1.4.0: S may change a7
             else:
                 opc = {'ori': '|', 'andi': '&', 'eori': '^'}[nm]
                 L.append(i.ea.write(i.sz, 'f_logic(m, %s %s 0x%xu, %d)'
@@ -1554,13 +1569,16 @@ class Gen:
                     off += step
         elif k == 'rte':
             L.append('{ uint32_t sp = m->a[7]; uint32_t sr = rd16(sp); uint32_t pc_ = RD32_RAW(sp + 2);')
-            L.append('  m->srhi = sr & 0xa700; m->x = (sr >> 4) & 1; m->n = (sr >> 3) & 1;')
-            L.append('  m->z = (sr >> 2) & 1; m->v = (sr >> 1) & 1; m->c = sr & 1;')
-            L.append('  m->a[7] = sp + 6; RET_PC = NO_RET;')
+            L.append('  m->a[7] = sp + 6; sr_write(m, sr); RET_PC = NO_RET;')   # 1.4.0: the frame off the supervisor stack, then SR (S = 0: the user stack)
             L.append('  if (!RTE_PLAIN(sp, e0, pc_, p0)) { rte_jump(m, pc_, e0); return; } }')
             L.append('return;')
+        elif k == 'move_usp':                         # 1.4.0 (ABTA G4): USP is the other stack pointer while S = 1
+            if i.to_usp:
+                L.append('m->osp = m->a[%d]; m->split = 1;' % i.an)
+            else:
+                L.append('m->a[%d] = (m->split && !(m->srhi & 0x2000u)) ? m->a[7] : m->osp;' % i.an)
         elif k == 'trap':
-            L.append('{ uint32_t sr = sr_get(m), sp0; push32(m, 0x%xu); m->a[7] -= 2; wr16(m->a[7], sr); sp0 = m->a[7];' % i.end)
+            L.append('{ uint32_t sr = sr_get(m), sp0; sr_super(m); push32(m, 0x%xu); m->a[7] -= 2; wr16(m->a[7], sr); sp0 = m->a[7];' % i.end)
             L.append('  m->srhi = (m->srhi & 0x7f00u) | 0x2000u; call_addr(m, rd32(0x%xu)); TRAP_END(sp0, 0x%xu); }'
                      % (0x80 + 4 * i.vec, i.end))
         elif k == 'sr':
@@ -1568,7 +1586,7 @@ class Gen:
             if i.which == 'from_sr':
                 L.append(i.ea.write(SZ_W, 'sr_get(m)'))
             elif i.which == 'to_sr':
-                L.append('sr_set(m, %s, 1);' % i.ea.read(SZ_W))
+                L.append('sr_write(m, %s);' % i.ea.read(SZ_W))   # 1.4.0: S = 0 takes the user stack
             else:
                 L.append('sr_set(m, %s, 0);' % i.ea.read(SZ_W))
         elif k == 'addx':

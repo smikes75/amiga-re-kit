@@ -666,6 +666,7 @@ static void h_enter_pre(M68 *m, uint32_t pc, int level) {
     } else
     { ArekBus *bb = arek_glue_bus(); double tt = arek_bus_insn(bb, arek_glue_time(), H_IRQ_CYC, H_IRQ_ACC, H_IRQ_PRE);
       arek_glue_set_time(arek_bus_insn_end(bb, tt)); }
+    sr_super(m);                                   /* 1.4.0 (ABTA G4): from user mode the frame goes to the supervisor stack */
     m->a[7] -= 4; wr16_raw(m->a[7], pc >> 16); wr16_raw(m->a[7] + 2, pc & 0xffff);
     m->a[7] -= 2; wr16_raw(m->a[7], sr);
     m->srhi = (m->srhi & ~0x0700u) | 0x2000u | ((uint32_t)level << 8);
@@ -676,7 +677,7 @@ static void h_enter_post(void) { H_IRQ_DEPTH--; }
 #define H_ENTER(m, pc, level, handler) do { h_enter_pre(m, pc, level); handler(m); h_enter_post(); } while (0)
 /* rte as the translation does it; HOST_ACK_HANDLER(name, bits) = a handler that only acknowledges INTREQ bits, for a
  * level the game leaves to Kickstart (otherwise its request would be taken again and again) */
-static void h_rte(M68 *m) { uint32_t sp = m->a[7], sr = rd16_raw(sp); sr_set(m, sr, 1); m->a[7] = sp + 6; }
+static void h_rte(M68 *m) { uint32_t sp = m->a[7], sr = rd16_raw(sp); m->a[7] = sp + 6; sr_write(m, sr); }   /* 1.4.0: pop, then S */
 #define HOST_ACK_HANDLER(name, bits) void name(M68 *m) { H_INTREQ &= (uint16_t)~(bits); h_rte(m); }
 HOST_ACK_HANDLER(host_ack_audio, 0x0780)
 /* 1.0.6: HOST_VECTOR_HANDLER(name, vec) = a handler that jumps through the game's own vector in RAM (the game changes
@@ -726,6 +727,15 @@ static void h_irq_mark(void) {
     for (int level = 1; level <= 6; level++) { int on = (pend & H_LEVEL_MASK[level]) != 0;
         if (on && !H_PEND_ON[level]) H_PEND_T[level] = t;
         H_PEND_ON[level] = (uint8_t)on; }
+}
+/* 1.4.0 (ABTA G4): state.txt's "@sp SSP USP" line (arek host state, from the capture's ISP / USP and A7) - both stack
+ * pointers: a7 stays the active one of the state's SR, the other goes to m->osp, and S changes swap them from here on.
+ * Call after the state's SR is loaded (sr_set). Without the line the host keeps one stack, as before 1.4.0. */
+static inline void host_sp_state(M68 *m, const char *text) {
+    const char *line = text ? strstr(text, "@sp ") : 0; unsigned ssp, usp;
+    if (!line || sscanf(line, "@sp %x %x", &ssp, &usp) != 2) return;
+    m->split = 1;
+    if (m->srhi & 0x2000u) { m->a[7] = ssp; m->osp = usp; } else { m->a[7] = usp; m->osp = ssp; }
 }
 /* 1.0.53: state.txt's "@drive CYL BYTE DUE MOTOR PRB" line (arek host state, from the capture's `? df0` and events) - the
  * drive where the original's stood. After host_init. Without HOST_FLOPPY: ignored. */

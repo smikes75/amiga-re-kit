@@ -15,7 +15,10 @@
  *     selected); CIA-A PRA /RDY (low at full speed: 380 ms after the motor was switched on), /TK0, /WPRO (high),
  *     /CHNG; a step holds the head for 12 ms (the bytes read as 0 meanwhile).
  * Reading only: a write to the disk is refused (the controller stays off). DF0 only. The image is AHD_IMG[0]
- * (arek_host_disk.h: engine_set_disk / ahd_set_file).
+ * (arek_host_disk.h: engine_set_disk / ahd_set_file). 1.4.0 (ABTA G5): a new image in DF0 while the game runs (engine_set_disk(0,
+ * ...) on a page, ahd_set / ahd_set_file natively; no image = the disk ejected) is a disk change: the head reads the new
+ * disk at once (the track is encoded again) and /CHNG goes low until a step with a disk in - as vAmiga's FloppyDrive, whose
+ * dskchange is false from an eject to the next step with a disk. The image the run starts with is no change.
  *
  * The bus: a transferred word takes its slot from the CPU. The host runs the model up to the CPU's time at every
  * instruction and marks the slots of the next colour clocks from a copy run ahead (a CPU access inside the
@@ -41,6 +44,7 @@ typedef struct {
     double sync_t, acc, dma_done; long long next_m;
     int tcyl, tside, tvalid; uint8_t trk[HFL_TRACK];
     long words, syncs, bytes;
+    unsigned gen; int gen_on;              /* 1.4.0: the AHD_GEN[0] the model last saw */
 } HFloppy;
 static HFloppy HFL;
 
@@ -48,6 +52,11 @@ static void hfl_reset(void) {
     memset(&HFL, 0, sizeof HFL);
     HFL.prb = 0xff; HFL.dsksync = 0x4489; HFL.dskchange = 1; HFL.step_done = -1e30; HFL.last_step = -1e30; HFL.sw_t = -1e30;
     HFL.sync_t = -1e30; HFL.dma_done = -1e30; HFL.next_m = -1;
+}
+/* 1.4.0 (ABTA G5): DF0's image changed since the model last looked - a disk change (see the head of the file) */
+static void hfl_disk_sync(void) {
+    if (!HFL.gen_on) { HFL.gen = AHD_GEN[0]; HFL.gen_on = 1; return; }
+    if (HFL.gen != AHD_GEN[0]) { HFL.gen = AHD_GEN[0]; HFL.tvalid = 0; HFL.dskchange = 0; }
 }
 /* the project's start: the head's cylinder, the byte of the track under it, colour clocks from the start to the next byte */
 /* The byte clock. vAmiga starts it at power-on and serves a byte in every 56th colour clock from then on: in absolute
@@ -120,6 +129,7 @@ static void hfl_motor(HFloppy *f, int on, double t) {
 }
 /* CIA-A PRA bits 2-5 as the drive drives them: /CHNG, /WPRO, /TK0, /RDY */
 static uint8_t hfl_pra(void) {
+    hfl_disk_sync();
     const HFloppy *f = &HFL; uint8_t r = 0xff; double t = h_abs();
     if (hfl_selected(f)) {
         double sp = hfl_speed(f, t);
@@ -131,6 +141,7 @@ static uint8_t hfl_pra(void) {
     return r;
 }
 static void hfl_prb(uint8_t oldv, uint8_t newv) {
+    hfl_disk_sync();
     HFloppy *f = &HFL; double t = h_abs();
     int omtr = oldv & 0x80, osel = oldv & 0x08, ostep = oldv & 1, nmtr = newv & 0x80, nsel = newv & 0x08, nstep = newv & 1;
     f->prb = newv;
@@ -156,6 +167,7 @@ static void hfl_off(HFloppy *f) { f->state = 0; f->dsklen = 0; }
 /* one byte passes the head at time t (colour clocks, absolute); dry: a copy run ahead - no interrupt, no index */
 static void hfl_byte(HFloppy *f, double t, int dry) {
     uint8_t b = 0;
+    if (f == &HFL) hfl_disk_sync();
     if (hfl_selected(f)) {
         if (!AHD_IMG[0]) b = 0xff;
         else if (t < f->step_done) b = 0;

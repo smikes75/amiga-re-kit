@@ -221,6 +221,7 @@ int main(int argc, char **argv) {
     OUTF = fopen(argv[2], "wb"); if (!OUTF) { perror(argv[2]); return 1; }
     host_init(t0);
     if (ncia == 16) host_cia_state(cia);
+    host_sp_state(&m, rest);                                       /* 1.4.0: user and supervisor stacks */
     if (drv) host_drive_state(drv);
     host_audio_state(rest);
     host_display_init();

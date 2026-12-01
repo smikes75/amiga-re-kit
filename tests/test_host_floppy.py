@@ -106,3 +106,64 @@ def test_a_loader_reads_a_track_through_the_controller(tmp_path):
         assert info >> 24 == 0xff and (info >> 16) & 0xff == 0 and info & 0xff == 11 - s, hex(info)      # track 0, sectors to the gap
         assert data == adf[s * 512:(s + 1) * 512], s
     assert rec['ranges'][0][0x10000 + 0x700 * 2:0x10000 + 0x700 * 2 + 8] == bytes(8)                     # not a word more
+
+
+SWAP = (LOADER[:LOADER.index('4e71' '52b84010')]          # the first read of track 0 into $10000, as above, up to $105e
+        + '4e71'                    # 105e nop                     --hook swap_disk:before - a new image in DF0
+        + '13f900bfe00100004020'    # 1060 move.b $bfe001,$4020    /CHNG after the change
+        + '2d7c000200000020'        # 106a move.l #$20000,$20(a6)  DSKPT
+        + '3d7c0002009c'            # 1072 move.w #2,$9c(a6)
+        + '3d7c87000024' '3d7c87000024'   # 1078, 107e: the second read of the same track
+        + '082e0001001f' '67f8'     # 1084 btst #1,$1f(a6); beq.s 1084
+        + '3d7c40000024'            # 108c move.w #$4000,$24(a6)
+        + '4e71'                    # 1092 nop                     the tick
+        + '52b84010' '60fa')        # 1094 addq.l #1,$4010; bra.s 1094
+
+
+def test_a_disk_changed_while_the_game_runs_is_read_at_once_and_raises_chng(tmp_path):
+    """1.4.0 (Tower Assault, ABTA KIT-GAP G5): after "INSERT DISK 2" the game reads the disk's identity on track 0; the
+    model kept the encoded track of the first disk until the head moved, and knew no /CHNG - the prompt came back for
+    ever. A new image in DF0 (ahd_set, engine_set_disk(0, ...)) is a disk change: the next read gives the new disk's
+    bytes and /CHNG is low until a step."""
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    rnd = random.Random(8)
+    one = bytes(rnd.randrange(256) for _ in range(901120))
+    two = bytes(rnd.randrange(256) for _ in range(11 * 512)) + one[11 * 512:]      # another track 0
+    (tmp_path / 'one.adf').write_bytes(one)
+    (tmp_path / 'two.adf').write_bytes(two)
+    img = bytearray(0x2000)
+    img[0x1000:0x1000 + len(SWAP) // 2] = bytes.fromhex(SWAP)
+    img[0x1100:0x1102] = bytes.fromhex('4e73')
+    flow = recomp.flow_from_specs(bytes(img), 0, hook=['105e=swap_disk:before'])
+    src, _, _ = recomp.generate(bytes(img), 0, auto=[0x1000, 0x1100], timing=True, bus_table=True, flow=flow)
+    (tmp_path / 'game.c').write_text(src)
+    (tmp_path / 'drv.c').write_text('#include "arek_host_trace.c"\n'
+                                    'void swap_disk(M68 *m) { (void)m; ahd_set_file(0, getenv("DISK2")); }\n')
+    exe = tmp_path / 'host_trace'
+    subprocess.run([cc, '-O1', '-w', '-I', BUS, '-I', HOST, '-I', str(tmp_path), '-DGAME_SRC="game.c"', '-DTICK_PC=0x1092u',
+                    '-DHOST_IPL_MODEL=1', '-DHOST_FLOPPY=1', '-DHOST_ENTRY=f_001000', '-DHOST_L3=f_001100', str(tmp_path / 'drv.c'),
+                    os.path.join(BUS, 'arek_bus.c'), os.path.join(BUS, 'arek_bus_vamiga.c'), '-lm', '-o', str(exe)], check=True)
+    st = tmp_path / 'state'
+    st.mkdir()
+    ram = bytearray(0x80000)
+    ram[:len(img)] = img
+    (st / 'chip.bin').write_bytes(ram)
+    (st / 'slow.bin').write_bytes(bytes(0x80000))
+    (st / 'creg.bin').write_bytes(bytes(512))
+    (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7f000\n2700 0 0 1000\nfe 0 0 0 0 5500\n100\n')
+    out = tmp_path / 'o.vtr'
+    env = dict(os.environ, HOST_ADF0=str(tmp_path / 'one.adf'), DISK2=str(tmp_path / 'two.adf'))
+    r = subprocess.run([str(exe), str(st), str(out), '60', '--full'], capture_output=True, text=True, timeout=120, env=env)
+    assert r.returncode == 0, r.stderr
+    recs = [x for x in trace.records(str(out)) if x['pc'] == 0x1092]
+    assert len(recs) == 1, (len(recs), r.stderr[-300:])
+    mem = recs[0]['ranges'][0]
+    first, second = _sectors(mem[0x10000:0x10000 + 0x700 * 2]), _sectors(mem[0x20000:0x20000 + 0x700 * 2])
+    assert len(first) >= 2 and len(second) >= 2, (sorted(first), sorted(second))
+    for s, (_, data) in first.items():
+        assert data == one[s * 512:(s + 1) * 512], s                  # the disk the run started with: no change
+    for s, (_, data) in second.items():
+        assert data == two[s * 512:(s + 1) * 512], s                  # before 1.4.0: the first disk's track again
+    assert mem[0x4020] & 0x04 == 0                                    # /CHNG low: the disk was changed, no step since

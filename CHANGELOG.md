@@ -7,6 +7,36 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.4.0 (2026-12-01)
+
+- User mode: two stack pointers (ABTA KIT-GAP G4). Alien Breed: Tower Assault runs in user mode from its loader on
+  (SR $0004, USP $C7FB00, SSP $C7FF00; vAmiga enters its VBL with a7 = $C7FEFA); the kit had one a7, so every interrupt
+  frame and the handler's movem landed under the user stack and the state could never be 100 % equal. The translation's
+  `M68` gets `osp` (the other mode's stack pointer) and `split` (both known). `move to SR`, `andi / ori / eori #,SR`,
+  `rte` swap a7 when S changes (`sr_write`); an interrupt (`h_enter_pre`) or a TRAP from user mode enters on the
+  supervisor stack (`sr_super`; TRAP_END watches the supervisor stack); `move.l An,USP` / `move.l USP,An` are decoded and
+  translated (4 cycles). `arek bpstate` keeps vAmiga's ISP / USP in cpu.json, `arek host state` writes `@sp SSP USP`
+  (from capture.log for a capture made before 1.4.0), the native and the page engine load it (`host_sp_state`), and
+  `arek host boot` carries it over. Without `@sp` and without a `move to USP` nothing changes: one stack as before -
+  every supervisor-mode game and every host that zeroes its `M68` and loads SR with `sr_set`. Measured on Tower
+  Assault's two captures (loader entry $C00000, game entry $C00004, both SR $0004): 1.3.0 writes no stack line, 1.4.0
+  `@sp c7ff00 c7fb00`, the rest of state.txt and the RAM identical. Synthetic games (tests/test_host_stacks.py): ABTA's
+  example - supervisor a7 $8000, USP $6000, `move #0,sr`, VBL - the frame at $7FFA-$7FFF and $5FFA-$5FFF untouched;
+  a state with `@sp` in user mode the same; without `@sp` the frame under the one a7 as before; `trap #0` from user mode
+  on the SSP and back to the user stack as the game left it. Measured in Tower Assault's own translation (ABTA's sources of
+  the day, translated with 1.4.0 in a scratch copy, host_trace with HOST_FLOPPY from its loader capture, 35 VBL entries at
+  $C008CA, frames 2599-2633): with `@sp` a7 at every entry $C7FEFA as in vAmiga, the frame there SR $0004 and a PC of the
+  game; the same state without `@sp` (one stack, as up to 1.3.0) a7 $C7F9BC-$C7FAF2, under the user stack.
+- HOST_FLOPPY: a disk change while the game runs (ABTA KIT-GAP G5). The drive model kept the encoded track of the old disk
+  until the head moved and knew no /CHNG: Tower Assault read the identity of the old disk after "INSERT DISK 2" and asked
+  again for ever. `ahd_set` counts the images of each slot (`AHD_GEN`); a new image in DF0 (`engine_set_disk(0, ...)`,
+  `ahd_set_file`, an empty one = ejected) makes the model encode the track again and pull /CHNG low until a step with a
+  disk in (vAmiga's dskchange); the image a run starts with is no change. Synthetic: a loader reads track 0 twice with a
+  new image between - the second read gives the new disk's sectors and /CHNG is low (1.3.0: the first disk's sectors
+  again). Measured in Tower Assault's translation as above, its disk swap through `ahd_set` instead of ABTA's
+  workaround (`HFL.tvalid = 0; HFL.dskchange = 0`): the game takes disk 2 at frame 4100 and its pictures at frames 4300,
+  4330 and 4357 are byte for byte those of ABTA's run with the workaround.
+
 ## 1.3.0 (2026-12-01)
 
 - `arek imp` (ABTA KIT-GAP G1): the Imploder (`IMP!`) is the Atomik (`ATN!`) format under another magic, so the kit's

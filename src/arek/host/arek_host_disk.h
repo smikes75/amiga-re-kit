@@ -23,8 +23,10 @@
 #define AHD_SECTOR 512
 static uint8_t *AHD_IMG[AHD_DISKS]; static long AHD_LEN[AHD_DISKS];
 static long AHD_READS = 0, AHD_FAIL = 0; static int AHD_LAST_DISK = -1; static long AHD_LAST_SEC = 0; static int AHD_LAST_N = 0;
+static unsigned AHD_GEN[AHD_DISKS];   /* 1.4.0 (ABTA G5): counts the images set in each slot - the floppy model sees a disk change */
 static int ahd_set(int n, const uint8_t *p, long len) {
     if (n < 0 || n >= AHD_DISKS || len < 0) return -1;
+    AHD_GEN[n]++;
     free(AHD_IMG[n]); AHD_IMG[n] = 0; AHD_LEN[n] = 0;
     if (!p || !len) return 0;
     AHD_IMG[n] = (uint8_t *)malloc((size_t)len); if (!AHD_IMG[n]) return -2;

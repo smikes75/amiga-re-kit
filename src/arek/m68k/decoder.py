@@ -347,6 +347,10 @@ def decode(data, base, addr):
             return Insn(addr, r.pc, 'link', an=reg, disp=d, text='link a%d,#%d' % (reg, d))
         if (op & 0xfff8) == 0x4e58:                 # UNLK An
             return Insn(addr, r.pc, 'unlk', an=reg, text='unlk a%d' % reg)
+        if (op & 0xfff0) == 0x4e60:                 # 1.4.0: MOVE An,USP / MOVE USP,An (privileged)
+            to_usp = not (op & 8)
+            return Insn(addr, r.pc, 'move_usp', an=reg, to_usp=to_usp,
+                        text=('move.l a%d,usp' % reg) if to_usp else ('move.l usp,a%d' % reg))
         if (op & 0xffc0) == 0x4840 and (mode in (2, 5, 6) or (mode == 7 and reg <= 3)):   # PEA <control ea>
             e = ea(SZ_L)
             return Insn(addr, r.pc, 'pea', ea=e, text='pea %s' % e.text)

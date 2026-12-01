@@ -140,7 +140,7 @@ def parse_stop(out, dump, regions):
 
 
 def parse_regs(out):
-    """D0-D7, A0-A7, PC and CCR from ``r cpu`` (vAmiga 5.0 format)::
+    """D0-D7, A0-A7, PC, CCR, SR and (1.4.0) the stored ISP / USP from ``r cpu`` (vAmiga 5.0 format)::
 
         D0 - D3 : 0x00000001 0x00000027 ...
         Flags   : ttSm-<0>---Xnzvc      (upper case = set)
@@ -154,6 +154,10 @@ def parse_regs(out):
     m = re.search(r'(?<![A-Z])PC\s*:\s*0x([0-9A-Fa-f]{8})', out)
     if m:
         st['pc'] = int(m.group(1), 16)
+    for name in ('ISP', 'USP'):                                  # 1.4.0 (ABTA G4): the stored stack pointers (A7 is the active one)
+        m = re.search(r'(?<![A-Z])%s\s*:\s*0x([0-9A-Fa-f]{8})' % name, out)
+        if m:
+            st[name.lower()] = int(m.group(1), 16)
     m = re.search(r'Flags\s*:\s*(\S+)', out)
     if m:
         f = m.group(1)[-5:]
