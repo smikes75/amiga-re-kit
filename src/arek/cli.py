@@ -574,7 +574,7 @@ def cmd_host(a):
     if a.what == 'state':
         if not a.out:
             raise ValueError('arek host state CAPTURE OUT [--trace T.vtr]')
-        r = host.state(a.target, a.out, trace=a.trace)
+        r = host.state(a.target, a.out, trace=a.trace, inputs_pcs=a.inputs_pc)
         print('%s: sr %04x frame %d time %d pc %06x' % (r['dir'], r['sr'], r['frame'], r['time'], r['pc']))
         return
     if a.what == 'pack':
@@ -1414,6 +1414,8 @@ def build_parser():
     s.add_argument('--slow-base', default='c00000', help='boot: where slow RAM starts (hex)')
     s.add_argument('--json', action='store_true', help='boot: the plan as JSON')
     s.add_argument('--trace', help='state: a trace armed at the same stop (its record 0 gives SR when cpu.json has none)')
+    s.add_argument('--inputs-pc', type=A, nargs='+', help='state (1.6.1): count the input lines the original had taken (@input) by '
+                   'these breakpoints only - the run the host is compared with, when it has no breakpoint at the capture address')
     s.add_argument('--game', help='engine: the translation (arek recomp --timing --bus-table, no --main)')
     s.add_argument('--l3', help='engine: the translated level-3 handler (HOST_L3)')
     s.add_argument('--entry', help='engine: the translated routine the run starts in (HOST_ENTRY)')

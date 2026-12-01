@@ -911,9 +911,9 @@ static void host_irq(M68 *m, uint32_t pc) {
     }
 }
 
-void tick_hook(M68 *m, uint32_t pc, uint32_t clocks) {
-    /* an instruction boundary: finish the previous instruction's internal cycles first (arek_bus_insn_end is idempotent),
-       so interrupts, time events and records see the time of its end (measured: VBL only after the bmi of a wait loop) */
+/* an instruction boundary: finish the previous instruction's internal cycles first (arek_bus_insn_end is idempotent),
+   so interrupts, time events and records see the time of its end (measured: VBL only after the bmi of a wait loop) */
+static void h_boundary(void) {
     { ArekBus *bb = arek_glue_bus(); arek_glue_set_time(arek_bus_insn_end(bb, arek_glue_time()));
       bb->cpu_fast = H_CPU_NUM != 16;
       if (H_CPU_NUM != 16 && H_CPU_PREV >= 0) { double now = h_abs(), dt = now - H_CPU_PREV;
@@ -926,11 +926,24 @@ void tick_hook(M68 *m, uint32_t pc, uint32_t clocks) {
     host_events();
     arek_paula_run(&H_PAULA, h_abs());
     { int ln = (int)(h_now() / HOST_HPOS); if (ln > ARD_NEXT) ard_until(ln); }
+}
+void tick_hook(M68 *m, uint32_t pc, uint32_t clocks) {
+    h_boundary();
     H_PC = pc; H_TICKS++;
     while (H_JDEPTH && (int)((m->srhi >> 8) & 7) < H_JLEV[H_JDEPTH - 1]) H_JDEPTH--;   /* a handler entered by a jump is over */
     if (h_pc_cb) h_pc_cb(m, pc);          /* before an interrupt is accepted: as the emulator's breakpoint (pc reached) */
-    { long n0 = H_IRQS; host_irq(m, pc);
-      if (H_IRQS != n0 && h_pc_cb) h_pc_cb(m, pc); }   /* after the rte the pc is reached again: the breakpoint fires twice */
+    /* 1.6.1 (ABTA KIT-GAP G11): the handler's rte is an instruction boundary too - its end (the rte's last cycles, where
+     * it sampled the IPL pins), then a level still pending is taken at once, before the instruction at pc (Moira: the
+     * next execute() checks the IRQ first). Tower Assault's VBL handler raises COPER itself: the host ran one more
+     * instruction of the main loop first (6-9 colour clocks late, another instruction interrupted), and recorded the pc
+     * reached after the rte before the rte's end (-10) */
+    for (int k = 0; k < 16; k++) {
+        long n0 = H_IRQS; host_irq(m, pc);
+        if (H_IRQS == n0) break;
+        h_boundary(); H_PC = pc;
+        while (H_JDEPTH && (int)((m->srhi >> 8) & 7) < H_JLEV[H_JDEPTH - 1]) H_JDEPTH--;
+        if (h_pc_cb) h_pc_cb(m, pc);      /* after the rte the pc is reached again: the breakpoint fires twice */
+    }
     H_OOB_PC = pc;
     arek_glue_insn(pc, clocks);
 }

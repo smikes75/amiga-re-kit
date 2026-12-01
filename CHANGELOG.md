@@ -7,6 +7,21 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.7.0 (2026-12-01)
+
+- A level still pending at a handler's rte is taken at once (ABTA KIT-GAP G11). Tower Assault's VBL handler raises
+  COPER itself; Moira takes it before the instruction at the stacked PC, the host after one more instruction (6-9
+  colour clocks late: frames 8926, 9207-9209 - another instruction interrupted, the stacked PC the one strict-state
+  difference). tick_hook now treats the rte as a boundary (its end, its IPL sample, then host_irq again) and records the
+  pc reached after it at the rte's end (it was 10 colour clocks early: the "-10" at frame 8902). Probe
+  tests/data/irq_after_rte.s: 71 colour clocks and the same stacked PC in all 341 vAmiga records; the host had 73-100.
+- The input line at a capture (ABTA KIT-GAP G12): `trace run --capture-at` writes `inputs_taken` / `inputs_frame_taken`
+  (VAHL_INPUTS at the stop, from the run's own trace) into cpu.json, `arek host state` writes `@input N T`, host_trace
+  starts there (not in the state's frame when T = 1). `arek host state --inputs-pc PC...` counts only the comparison
+  run's breakpoints - the capture address takes lines too (V11: $C00ABC alone in frames 8562 and 8587). Measured on
+  Tower Assault V05 / V11 / V27: with the count by $C008CA / $C00ACE all records of the full-RAM comparison equal (10/10,
+  8/8, 8/8). `HOST_INPUTS_DEBUG=1` prints where host_trace takes each line.
+
 ## 1.6.0 (2026-12-01)
 
 - Input lines at the original's breakpoints (ABTA KIT-GAP G10). `arek trace run --inputs` takes the next line at the

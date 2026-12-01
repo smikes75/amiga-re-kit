@@ -501,6 +501,27 @@ interrupts too), as the original. A frame without a hit in the window takes no l
 the VBL at lines 136 and 117): from a state captured in frame F, `--inputs-index $(arek trace inputs-index ORIG.vtr
 --frame F)` starts at the line the original had reached (6 299 for Tower Assault's level 1, not F - first = 6 301).
 
+### A level still pending at the rte (1.7.0)
+
+A handler's rte is an instruction boundary: Moira's next `execute()` checks the IRQ before the instruction at the stacked
+PC, so a level still pending - Tower Assault's VBL handler raises COPER itself (`move.w #$8010,INTREQ`) - is taken at
+once. The host ran one more instruction of the interrupted code first (6-9 colour clocks late, another instruction
+interrupted; ABTA KIT-GAP G11) and recorded the pc reached after the rte before the rte's end (10 colour clocks early).
+tests/data/irq_after_rte.s: 71 colour clocks from the handler's last VHPOSR read to the next entry, the same stacked PC,
+in all 341 records on vAmiga - and now in the host.
+
+### The input line at a capture (`@input`, 1.7.0)
+
+`arek trace run --inputs ... --capture-at F` records where VAHL_INPUTS stood at the stop: cpu.json `inputs_taken` (lines
+taken, the stop's own hit included) and `inputs_frame_taken` (the stop's frame has had its line), counted in the run's
+own trace. `arek host state` writes `@input N T`; host_trace with `--inputs-v` starts there (unless `--inputs-index`):
+line N goes in at the next hit, and not in the state's frame when T = 1. EVERY breakpoint hit in the window takes a line -
+the capture address's too: in Tower Assault's V11 run $C00ABC alone took it in frames 8562 and 8587 (the VBL came below
+line 99), so a comparison run without that breakpoint was two lines behind. `arek host state CAP OUT --inputs-pc PC...`
+counts only those breakpoints' hits (the comparison run's; the state notes when the stop address took lines alone);
+the comparison run and host_trace's `--inputs-pc` then name the same set. A capture made before 1.7.0 is counted from the
+trace next to the capture folder. `HOST_INPUTS_DEBUG=1` prints where host_trace takes each line.
+
 ### `host_trace --range` (1.5.3)
 
 `host_trace STATE OUT.vtr FRAMES ... --range START:LEN[h] ...` writes these ranges instead of 0:MEMSZ and slow RAM (hex,

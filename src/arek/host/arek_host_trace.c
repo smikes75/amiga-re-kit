@@ -10,7 +10,8 @@
  * --inputs-pc PC[,PC...] (1.6.0): with --inputs-v, the line goes at the first pass of any of these pcs in the window (the
  * original's breakpoints; inside interrupts too) instead of TICK_PC / HOST_L3_PC; --inputs-index N: the lines the original
  * took before the state (`arek trace inputs-index ORIG.vtr --frame F` counts them; frames without a hit took none) instead
- * of the state's frame - --inputs-first.
+ * of the state's frame - --inputs-first. 1.6.1: a state with "@input N T" (arek host state, from a trace run --capture-at)
+ * starts at the emulator's own count - N lines taken, T = the state's frame has had its line - unless --inputs-index.
  * INPUTS: line k = the keys of frame k (R L U D F S, as arek fuzz writes them); line 0 applies from the start, or with
  * --inputs-first F in the frame numbered F (1.0.46, Turrican II: the original takes line 0 at its first breakpoint hit in the
  * input window after the trace is armed - `arek trace inputs-frame ORIG.vtr` prints that frame; a state taken lower in a
@@ -205,7 +206,10 @@ static void tick_input(void) {
     if (INP_VLO < 0 || !NINP) return;
     long fr = H_FRAME0 + H_FRAME; int v = (int)(h_now() / HOST_HPOS);
     if (v < INP_VLO || v > INP_VHI || fr == INP_LAST || (INP_FIRST >= 0 && fr < INP_FIRST)) return;
-    INP_LAST = fr; apply_row(INP_IDX++);
+    INP_LAST = fr;
+    { static int dbg = -1; if (dbg < 0) dbg = getenv("HOST_INPUTS_DEBUG") != 0;     /* 1.6.1: where each line went in */
+      if (dbg) fprintf(stderr, "input line %ld '%s' at frame %ld line %d h %d\n", INP_IDX, INP_IDX < NINP ? INP[INP_IDX] : "", fr, v, (int)(h_now() - (double)v * HOST_HPOS)); }
+    apply_row(INP_IDX++);
 }
 static void on_frame(void) {
     if (H_FRAME >= MAXFRAMES) longjmp(DONE, 1);
@@ -292,6 +296,8 @@ int main(int argc, char **argv) {
                         "first breakpoint hit on lines 0-99 (VAHL_INPUTS_V) - if that is the next frame, pass --inputs-first %ld "
                         "(arek trace inputs-frame ORIG.vtr prints it)\n", (long)(t0 / HOST_HPOS), (long)H_FRAME0, (long)H_FRAME0 + 1);
     if (INP_VLO >= 0 && INP_FIRST >= 0 && H_FRAME0 > INP_FIRST) INP_IDX = H_FRAME0 - INP_FIRST;   /* the lines the original took before the state */
+    { const char *q = strstr(rest, "@input "); long n; int tk;       /* 1.6.1 (ABTA G12): the emulator's count at the capture */
+      if (q && INP_VLO >= 0 && INP_INDEX0 < 0 && sscanf(q, "@input %ld %d", &n, &tk) == 2) { INP_IDX = n; if (tk) INP_LAST = H_FRAME0; } }
     if (INP_VLO >= 0 && INP_INDEX0 >= 0) INP_IDX = INP_INDEX0;   /* 1.6.0: counted in the original's trace (arek trace inputs-index): frames without a hit in the window took none */
     if (NINP) apply_input(0);
     if (!setjmp(DONE)) {

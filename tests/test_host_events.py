@@ -933,3 +933,48 @@ def test_the_lines_the_original_took_before_a_state():
     from arek.headless import trace
     recs = [{'kind': 'VTR2', 'frame': f, 'v': v} for f, v in ((10, 0), (10, 59), (11, 0), (12, 136), (13, 117), (14, 3), (15, 0))]
     assert trace.inputs_index(recs, 15) == 3 and trace.inputs_index(recs, 12) == 2 and trace.inputs_index(recs, 15, (0, 200)) == 5
+
+
+@pytest.mark.parametrize('taken', [0, 1])
+def test_the_states_input_line_goes_on_as_the_emulator_counted(tmp_path, taken):
+    """1.7.0 (ABTA KIT-GAP G12): `@input N T` - N lines taken at the capture, T = its frame has had its line. The state
+    starts on line 10 of frame 101 before the tick (line 50): with T = 1 that frame takes no line (the emulator's first
+    hit of the frame took it), line N goes in at frame 102's VBL; with T = 0 line N goes in at the tick of frame 101."""
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    HOST, BUS = os.path.dirname(host.__file__), os.path.dirname(bus.__file__)
+    main = ('4df900dff000' '3d7cc020009a'
+            '0c39003200dff006' '66f6'
+            '4e71'
+            '0c39003200dff006' '67f6'
+            '60e8')
+    l3 = '33f900dff00c00dff180' '33fc002000dff09c' '4e73'
+    img = bytearray(0x2000)
+    for at, hx in ((0x1000, main), (0x1100, l3)):
+        b = bytes.fromhex(hx)
+        img[at:at + len(b)] = b
+    src, _, _ = recomp.generate(bytes(img), 0, auto=[0x1000, 0x1100], timing=True, bus_table=True)
+    (tmp_path / 'game.c').write_text(src)
+    exe = tmp_path / 'host_trace'
+    subprocess.run([cc, '-O1', '-I', BUS, '-I', HOST, '-I', str(tmp_path), '-DGAME_SRC="game.c"', '-DTICK_PC=0x1016u',
+                    '-DHOST_IPL_MODEL=1', '-DHOST_ENTRY=f_001000', '-DHOST_L3=f_001100', os.path.join(HOST, 'arek_host_trace.c'),
+                    os.path.join(BUS, 'arek_bus.c'), os.path.join(BUS, 'arek_bus_vamiga.c'), '-lm', '-o', str(exe)], check=True)
+    st = tmp_path / 'state'
+    st.mkdir()
+    ram = bytearray(0x80000)
+    ram[:len(img)] = img
+    (st / 'chip.bin').write_bytes(ram)
+    (st / 'slow.bin').write_bytes(bytes(0x80000))
+    (st / 'creg.bin').write_bytes(bytes(512))
+    (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7f000\n2000 %d 0 1000\nfe 0 0 0 0 5500\n101\n@input 2 %d\n'
+                                  % (10 * 227, taken))
+    (tmp_path / 'inp.txt').write_text('\nR\nL\nU\nD\nRU\n')
+    r = subprocess.run([str(exe), str(st), str(tmp_path / 'o.vtr'), '4', str(tmp_path / 'inp.txt'), '--inputs-v', '0:99',
+                        '--inputs-pc', '1100,1016', '--reglog', str(tmp_path / 'reg.bin'), '--reglog-regs', '180'],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    seen = [(f, rv & 0xffff) for f, bv, rv, pc in struct.iter_unpack('<4I', (tmp_path / 'reg.bin').read_bytes())]
+    joy = {'L': 0x300, 'U': 0x100, 'D': 1, 'RU': 0x103}
+    want = ['L', 'U', 'D'] if taken else ['U', 'D', 'RU']       # T = 0: line 2 ('L') went in at frame 101's tick, after its VBL
+    assert [f for f, x in seen][:3] == [102, 103, 104] and [x for f, x in seen][:3] == [joy[k] for k in want], seen

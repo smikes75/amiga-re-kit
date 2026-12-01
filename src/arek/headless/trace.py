@@ -97,6 +97,25 @@ def inputs_index(src, frame, window=(0, 99)):
     return len(took)
 
 
+def inputs_state(src, window=(0, 99), pcs=None):
+    """1.6.1 (ABTA KIT-GAP G12): where the emulator's VAHL_INPUTS stood when a ``--capture-at`` run stopped, from that
+    run's own trace (its last record is the stop): ``(n, taken)`` - n lines taken (one in every frame with a breakpoint
+    hit inside the window, the stop's hit included: the patch takes the line before it stops), ``taken`` = the stop's
+    frame has already had its line. The state's ``@input n taken``; host_trace goes on from there as the emulator does.
+    None when the trace has no records. The trace must hold the hits from the arming on (no ``--skip`` / ``--from-frame``).
+    ``pcs``: count only the hits of these breakpoints - as a run without the others (the capture's own stop address,
+    which takes a line too: Tower Assault's $C00ABC in frames whose VBL came below line 99) would have."""
+    lo, hi = window
+    took, last = set(), None
+    for r in (records(src) if isinstance(src, (str, bytes, bytearray, memoryview)) else src):
+        last = r
+        if r['kind'] != 'VTW2' and lo <= r['v'] <= hi and (pcs is None or r['pc'] in pcs):
+            took.add(r['frame'])
+    if last is None:
+        return None
+    return len(took), last['frame'] in took
+
+
 def records(src):
     """Yield one dict per record from a trace file path or bytes:
     ``kind, addr, hit, frame, v, h, sr, d[8], a[8], pc, ranges{start: bytes}``,
@@ -656,8 +675,16 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
             raise TraceError('the run did not stop for the capture: no breakpoint hit in frame %d or later before the end '
                              '(see %s.log)' % (capture_at, out))
         st = bpstate.parse_stop(log, stop[1], stop[2])
+        extra = {}
+        if inputs and skip is None and from_frame is None and os.path.exists(out):     # 1.6.1 (ABTA G12): VAHL_INPUTS at the stop
+            win = tuple(inputs_v) if inputs_v else (0, 99)
+            got = inputs_state(out, win)
+            if got:
+                extra = dict(inputs_taken=got[0], inputs_frame_taken=got[1], inputs_v=list(win), trace_path=os.path.abspath(out),
+                             inputs_breaks=[b for b in breaks], capture_addr=capture_addr)
         bpstate.write_capture(capture_dir, st, conf, adf, os.path.basename(stop[1]), events=list(events), breakpoint=st.get('pc'),
-                              capture_at=capture_at, trace=os.path.basename(out), inputs=os.path.basename(inputs) if inputs else None)
+                              capture_at=capture_at, trace=os.path.basename(out), inputs=os.path.basename(inputs) if inputs else None,
+                              **extra)
         with open(os.path.join(capture_dir, 'capture.log'), 'w') as f:
             f.write(log)
     if reglog and from_frame is not None and os.path.exists(reglog):

@@ -97,7 +97,7 @@ def render(ram, cop1lc, regs=None, exe=None, lines=312):
     return pixels, rgb
 
 
-def state(capture, out, trace=None):
+def state(capture, out, trace=None, inputs_pcs=None):
     """The state folder a host driver starts from (``arek_host_trace.c``), from an ``arek bpstate`` capture folder:
     ``chip.bin`` (chip RAM from 0), ``slow.bin`` (the first extra region, zeros without one), ``creg.bin`` (the custom
     registers, ``bpstate.chip_regs``), ``state.txt`` (D0-D7, A0-A7; SR, beam time in CCK, INTREQ, PC; CIA-A PRA SDR ICR,
@@ -167,6 +167,9 @@ def state(capture, out, trace=None):
             f.write('@lof %d\n' % lof)
         if isinstance(meta['beam'].get('clock'), int):   # 1.5.3 (ABTA G8): the master clock - the E clock's phase
             f.write('@clock %d\n' % meta['beam']['clock'])
+        inp = capture_inputs(capture, meta, inputs_pcs)
+        if inp:                                          # 1.6.1 (ABTA G12): the input lines the original had taken at the stop
+            f.write('@input %d %d\n' % inp)
     playing = audio_playing(meta)
     if not meta.get('audio'):
         import sys
@@ -181,6 +184,45 @@ def state(capture, out, trace=None):
                   'a game that enables a channel before writing its period runs it at 65536 there (capture with a build that '
                   'has vamiga-audstate-899da5d.patch, or add the @audio lines)', file=sys.stderr)
     return {'sr': sr, 'frame': meta['beam']['frame'], 'time': v * 227 + h, 'pc': meta['pc'], 'dir': os.path.abspath(out)}
+
+
+def capture_inputs(capture, meta, pcs=None):
+    """1.6.1 (ABTA KIT-GAP G12): ``(n, taken)`` - the lines of ``--inputs`` the emulator had taken when a ``trace run
+    --capture-at`` stopped (cpu.json's inputs_taken; a capture from before 1.6.1: counted from that run's own trace,
+    which the run wrote next to the capture folder). Every breakpoint hit inside the window takes a line, the stop
+    address's too: ``pcs`` counts only these breakpoints' hits - the count of the run the host is compared with, when
+    that run has no breakpoint at the stop address (Tower Assault: $C00ABC alone took the line in frames 8562 and 8587
+    of a capture run, the comparison run without it was two lines behind). None for a capture without inputs."""
+    import sys
+    if not meta.get('inputs') or meta.get('capture_at') is None:
+        return None
+    path = meta.get('trace_path')
+    if not path or not os.path.exists(path):
+        path = os.path.join(os.path.dirname(os.path.abspath(capture)), meta.get('trace') or '')
+    have = bool(meta.get('trace')) and os.path.isfile(path)
+    from ..headless import trace
+    win = tuple(meta.get('inputs_v') or (0, 99))
+    if pcs:
+        if not have:
+            raise ValueError('--inputs-pc counts in the capture run\'s own trace and %s is not there' % path)
+        got = trace.inputs_state(path, win, set(pcs))
+    elif 'inputs_taken' in meta:
+        got = (int(meta['inputs_taken']), bool(meta.get('inputs_frame_taken')))
+    elif have:
+        got = trace.inputs_state(path, win)
+    else:
+        return None
+    if not got:
+        return None
+    stop = meta.get('capture_addr') if meta.get('capture_addr') is not None else meta.get('breakpoint')
+    if not pcs and have and stop is not None:
+        other = {r['pc'] for r in trace.records(path) if r['kind'] != 'VTW2'} - {stop}
+        alone = trace.inputs_state(path, win, other) if other else None
+        if alone and alone[0] != got[0]:
+            print('arek host state: the stop address %06x took %d input line(s) alone (frames whose other breakpoints were not hit '
+                  'on lines %d-%d); a comparison run without that breakpoint is at line %d - pass --inputs-pc with its breakpoints'
+                  % (stop, got[0] - alone[0], win[0], win[1], alone[0]), file=sys.stderr)
+    return got[0], 1 if got[1] else 0
 
 
 def capture_lof(capture, meta):
