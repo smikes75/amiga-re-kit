@@ -527,6 +527,14 @@ apart six frames later). tests/data/aud_irq.s: AUD3 blocks of 3 words at period 
 the handler stores VHPOSR and the stacked PC - all 512 vAmiga records (43 before). `HOST_IRQ_DEBUG=N` prints the first N
 interrupt entries (1: 12) with the request's and the IPL sample's times.
 
+A write to unmapped memory takes no slot either (1.7.2, ABTA KIT-GAP G15): vAmiga's poke of MemSrc::NONE only puts the
+word on the bus. The translation's write calls `oob_write_hook` (`recomp --oob bus`), which takes its cycle back as a
+read's; a data cycle of the same instruction the translation did not ask for - clr's read before its write, a peek of
+the same address - takes none (`arek_bus_pat_oob`). Tower Assault V33, frame 9158: `clr.b (a1)` with A1 = $8078D0A7 in a
+line with 5 lowres planes took 8 colour clocks instead of 6 and the run went apart a frame later; fixed, 730 records to
+frame 9388 equal with whole-RAM hashes. tests/data/oob_write.s: 8 kinds of write to $200000 at 128 places - 768 of 768
+(23 before). A translation made before 1.7.2 keeps the old runtime: translate again.
+
 Known: a blit's writes land earlier than vAmiga's (a record taken while a blit runs - V50's VBL at line 0 during a blit
 started on line 311 - shows its rows written; the next record agrees); a level taken inside a wait loop the translation
 runs as one step (`btst #6,DMACONR` / `bne`) can stack the loop's other instruction (same time, another PC).

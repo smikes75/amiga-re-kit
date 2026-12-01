@@ -240,6 +240,8 @@ void bus_value_hook(uint32_t v);
 #if OOB_FLOAT
 uint32_t oob_read_hook(uint32_t a);
 #define OOB_READ16(a) oob_read_hook(a)
+void oob_write_hook(uint32_t a);         /* 1.7.2 (ABTA G15): a write no memory takes waits for no slot either */
+#define OOB_WRITE(a) oob_write_hook(a)
 #else
 #define OOB_READ16(a) ((void)(a), (uint32_t)OOB_READ)
 #endif
@@ -251,6 +253,10 @@ static uint32_t OOB_LASTW = 0;
 #define OOB_READ16(a) ((void)(a), (uint32_t)OOB_READ)
 #define BUS_VALUE(v) ((void)0)
 #endif
+#ifndef OOB_WRITE
+#define OOB_WRITE(a) ((void)(a))
+#endif
+static int OOB_WR_N = 0;                 /* 1.7.2: the raw write that just ran found no memory */
 #define ADDR24(a) ((a) & 0xffffffu)
 static inline uint32_t chip_at(uint32_t a) { return a < CHIP_MIRROR ? a % MEMSZ : 0xffffffffu; }   /* chip RAM offset, or none */
 static long OOB_COUNT = 0;
@@ -410,20 +416,20 @@ static void wr8_raw(uint32_t a, uint32_t v) {
     if (c != 0xffffffffu) { MEM[c] = v; WRLOG[c] = 1; PROF_WRITE(c); return; }
     uint8_t *p = slow_at(a);
     if (!p && custom_mirror(a)) { v &= 0xff; hw_write(a & 0x1fe, (v << 8) | v); return; }
-    if (!p) { oob(a); return; }
+    if (!p) { oob(a); OOB_WR_N++; return; }
     *p = v;
 #if SLOWSZ
     SLOWLOG[a - SLOWBASE] = 1;
     PROF_WRITE(MEMSZ + (a - SLOWBASE));
 #endif
 }
-static void wr8(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xff); wr8_raw(a, v); }
+static void wr8(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xff); OOB_WR_N = 0; wr8_raw(a, v); if (OOB_WR_N) OOB_WRITE(a); }
 static void wr16_raw(uint32_t a, uint32_t v) {
     a = ADDR24(a);
     if (CUSTOM(a) || custom_mirror(a)) { hw_write(a & 0x1fe, v); return; }
     wr8_raw(a, v >> 8); wr8_raw(a + 1, v);
 }
-static void wr16(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xffff); wr16_raw(a, v); }
+static void wr16(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xffff); OOB_WR_N = 0; wr16_raw(a, v); if (OOB_WR_N) OOB_WRITE(a); }   /* 1.7.2: one bus cycle, one hook */
 static void wr32(uint32_t a, uint32_t v) { wr16(a, v >> 16); wr16(a + 2, v); }
 
 /* Blitter v rezimu oblasti: A/B/C -> D podle minterm tabulky (BLTCON0 bity 7-0),

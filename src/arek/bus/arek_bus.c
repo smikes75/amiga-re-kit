@@ -1,6 +1,7 @@
 /* arek_bus.c - model sbernice: procesor (pristupy instrukci do volnych slotu), rozpracovana instrukce, blitter a snimek (API arek_bus.h).
  * Mapa DMA snimku a blitter po taktech jsou v arek_bus_vamiga.c (odvozeno z vAmiga, MPL-2.0).
  * Overeni a kalibrace: README.md (stopy long1, long2, lv2b Alien Breed SE92 proti VAHL_BUSLOG vAmiga 899da5d). */
+#include <math.h>
 #include <string.h>
 #include "arek_bus.h"
 
@@ -100,6 +101,17 @@ static double arek_pat_access(ArekBus *b, double t) {
     if (!u0 && b->unserved) b->carry_k = k;                  /* 1.0.61: which bus cycle of the pattern is the first one carried into the next frame */
     return t;
 }
+/* 1.7.2 (ABTA KIT-GAP G15): a data cycle to unmapped memory asks Agnus for no slot (vAmiga's peek / poke of MemSrc::NONE):
+ * 2 colour clocks from the next whole one, the IPL sample where the pattern puts it. The translation's call for it is
+ * taken back by the host's hook (arek_bus_undo_last); the cycles it did not ask for - clr's read before its write -
+ * go here once the hook has marked the instruction (arek_bus_pat_oob): the same address. */
+static double arek_pat_free(ArekBus *b, double t) {
+    int k = b->pat_acc++;
+    double tc = ceil(t);
+    if (k == b->pat_pj) b->pat_poll = tc + b->pat_pd * 0.5;
+    return tc + 2;
+}
+void arek_bus_pat_oob(ArekBus *b) { if (b->pat_on) b->pat_oob = 1; }
 static double arek_pat_run(ArekBus *b, double t, int to_data) {
     while (b->pat_i < b->pat_n) {
         uint8_t x = b->pat[b->pat_i];
@@ -107,7 +119,8 @@ static double arek_pat_run(ArekBus *b, double t, int to_data) {
         b->pat_i++;
         if (x == 0x80) b->pat_np++;
         else if (x == 0x81) b->kind_next = AREK_BUS_K_DATA;   /* 1.5.0: a data cycle the translation did not ask for */
-        if (x == 0x80 || x == 0x81) t = arek_pat_access(b, t);
+        if (x == 0x81 && b->pat_oob) t = arek_pat_free(b, t);
+        else if (x == 0x80 || x == 0x81) t = arek_pat_access(b, t);
         else if (x == 0xfe) { if (b->pat_v > 0) t += b->pat_v * 0.5; }
         else t += x * 0.5;
     }
@@ -118,7 +131,7 @@ double arek_bus_pat_begin(ArekBus *b, double t, const uint8_t *p, uint32_t clock
     int fixed = 0;
     for (int i = 0; i < p[0]; i++) { uint8_t x = p[3 + i]; fixed += (x == 0x80 || x == 0x81) ? 4 : x == 0xfe ? 0 : x; }
     b->pat = p + 3; b->pat_n = p[0]; b->pat_i = 0; b->pat_pj = p[1] == 255 ? -1 : p[1]; b->pat_pd = p[2]; b->pat_acc = 0; b->pat_np = 0;
-    b->pat_v = (int)clocks - fixed; b->pat_on = 1;
+    b->pat_v = (int)clocks - fixed; b->pat_on = 1; b->pat_oob = 0;
     b->pat_poll = t + (b->pat_pj < 0 ? b->pat_pd * 0.5 : 0);
     return arek_pat_run(b, t, 1);
 }

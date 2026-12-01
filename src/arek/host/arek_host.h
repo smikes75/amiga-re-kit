@@ -474,11 +474,25 @@ uint32_t oob_read_hook(uint32_t a) {
     double t0 = b->last_t0; long prev = b->prev_slot; int pk = b->prev_kind, np = h_bus_np(b);
     arek_glue_set_time(arek_bus_undo_last(b)); if (!b->pat_on && b->in_da) b->in_da--;   /* no slot, no wait: 2 colour clocks */
     { double tc = ceil(t0); arek_glue_slow(tc + 2 - t0); }
+    arek_bus_pat_oob(b);                                  /* 1.7.2: the instruction's other data cycles there take none either */
     /* 1.7.1 (ABTA KIT-GAP G13): the read's own slot counts - Moira reads one colour clock into the bus cycle (sync(2),
      * access), Agnus has run that slot's DMA by then. Tower Assault V31, frame 8915: the prefetch in slot 108, the read
      * at 110 gives BPL5's word fetched in 110 ($199E), the host took 109's (BPL3, $0000). tests/test_host_oob.py's 768
      * reads give the same words either way. */
     return h_bus_word(b, (long)ceil(t0) + b->slotoff, prev, pk, np);
+}
+/* 1.7.2 (ABTA KIT-GAP G15): a write no memory takes - vAmiga's poke to MemSrc::NONE only puts the word on the bus (the
+ * translation's BUS_VALUE did); it asks Agnus for no slot. The host took one and waited for a free one: Tower Assault
+ * V33, frame 9158 - clr.b (a1) with A1 = $8078D0A7 (read and write unmapped) 8 colour clocks instead of 6, every such
+ * clear 2 more, the next read of $2A25xx 36 later and another word. */
+void oob_write_hook(uint32_t a) {
+    (void)a;
+    ArekBus *b = arek_glue_bus();
+    if (!AREK_GLUE.ready || b->last_slot < 0) return;
+    double t0 = b->last_t0;
+    arek_glue_set_time(arek_bus_undo_last(b)); if (!b->pat_on && b->in_da) b->in_da--;   /* no slot, no wait: 2 colour clocks */
+    { double tc = ceil(t0); arek_glue_slow(tc + 2 - t0); }
+    arek_bus_pat_oob(b);                                  /* clr.b (a1): the translation's call took the read's cycle, the write is the pattern's rest */
 }
 #endif
 /* 1.5.2 (Alien Breed: Tower Assault, ABTA KIT-GAP G7): a read of a write-only custom register (all but $002-$01E and

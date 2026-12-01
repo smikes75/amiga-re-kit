@@ -1,4 +1,4 @@
-"""1.7.1 (Alien Breed: Tower Assault, ABTA KIT-GAPS G13 and G14).
+"""1.7.1 / 1.7.2 (Alien Breed: Tower Assault, ABTA KIT-GAPS G13, G14 and G15).
 
 G13: a read of unmapped memory sees the DMA of its own slot. Moira reads one colour clock into the bus cycle (sync(2),
 then the access); Agnus has run that slot by then. V31, frame 8915: the prefetch in slot 108, the read at 110 - BPL5's
@@ -100,4 +100,45 @@ def test_the_audio_request_comes_at_its_time(tmp_path):
         want = rec(f.read())
     got = rec(bytes(table))
     assert all(w[2] for w in want)
+    assert [i for i, (g, w) in enumerate(zip(got, want)) if g != w] == []
+
+
+def test_a_write_to_unmapped_memory_takes_no_slot(tmp_path):
+    """1.7.2 (ABTA KIT-GAP G15): vAmiga's poke of MemSrc::NONE only puts the word on the bus, and clr's read before
+    its write is a peek of the same address: neither asks Agnus for a slot. The host took slots for both and waited -
+    Tower Assault V33, frame 9158: clr.b (a1) with A1 = $8078D0A7 in a line with 5 lowres planes, 8 colour clocks
+    instead of 6, and the run apart a frame later. tests/data/oob_write.s: clr.b / clr.w / clr.l / move.b / move.w /
+    move.l / st / clr.b (a3)+ of $200000 at 128 places of such lines - VHPOSR after each as vAmiga's (23 of 768 before)."""
+    if not bus.compiler():
+        pytest.skip('no C compiler')
+    PROBE, L3, TABLE = 0x40000, 0x3f000, 0x60000
+    SLED_ENDS = (0x401dc, 0x40202, 0x40228, 0x4024e, 0x40274, 0x4029a, 0x402c0, 0x402e6)
+    BACK, DISPATCH = 0x40184, 0x40162
+    rec = lambda b: [struct.unpack('>HHHH', b[8 * i:8 * i + 8]) for i in range(len(b) // 8)]
+    with open(os.path.join(DATA, 'oob_write.bin'), 'rb') as f:
+        pay = f.read()
+    with open(os.path.join(DATA, 'oob_write_vamiga.bin'), 'rb') as f:
+        want = rec(f.read())
+    img = bytearray(0x80000)
+    img[PROBE:PROBE + len(pay)] = pay
+    img[L3:L3 + 2] = bytes.fromhex('4e73')
+    roots = [PROBE, L3, BACK] + [v - 2 * d for v in SLED_ENDS for d in range(16)]
+    src, _, _ = recomp.generate(bytes(img), 0, auto=roots, timing=True, bus_table=True, oob='bus',
+                                flow=decoder.Flow(dynamic={DISPATCH}))
+    assert 'oob_write_hook(a)' in src
+    (tmp_path / 'game.c').write_text(src)
+    st = tmp_path / 'state'
+    st.mkdir()
+    (st / 'chip.bin').write_bytes(img)
+    (st / 'creg.bin').write_bytes(bytes(512))
+    (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7f000\n2700 0 0 40000\nfe 0 0 0 0 5500\n100\n')
+    host.pack(str(st), str(tmp_path / 'state.bin'))
+    host.engine_build(str(tmp_path / 'n'), str(tmp_path / 'game.c'), 'f_%06x' % L3, 'f_%06x' % PROBE, native=True,
+                      defines=['HOST_IPL_MODEL=1'])
+    r = subprocess.run([str(tmp_path / 'n' / 'arek_host_engine'), str(tmp_path / 'state.bin'), '12', '--dump',
+                        str(tmp_path / 'out.bin')], capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    mem = (tmp_path / 'out.bin').read_bytes()
+    got = rec(mem[TABLE:struct.unpack('>I', mem[0x5fffc:0x60000])[0]])
+    assert len(got) == 768 and len({w[3] >> 8 for w in want}) == 8
     assert [i for i, (g, w) in enumerate(zip(got, want)) if g != w] == []

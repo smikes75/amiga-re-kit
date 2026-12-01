@@ -7,6 +7,16 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.7.2 (2026-12-02)
+
+- A write to unmapped memory takes no bus slot (ABTA KIT-GAP G15). vAmiga's poke of MemSrc::NONE only puts the word on
+  the bus; the host took a slot and waited, and clr's read before its write (a peek of the same address, which the
+  translation does not make) took one too. New: the runtime's `oob_write_hook` (`recomp --oob bus`) takes the write's
+  cycle back, and an instruction's other data cycles there take none (`arek_bus_pat_oob`). Tower Assault V33, frame
+  9158: `clr.b (a1)` with A1 = $8078D0A7, 8 colour clocks instead of 6; fixed, 730 records to frame 9388 equal with
+  whole-RAM hashes. tests/data/oob_write.s: 768 of 768 vAmiga records (23 before). Translate again: the runtime is in
+  the translation.
+
 ## 1.7.1 (2026-12-01)
 
 - A read of unmapped memory sees the DMA of its own slot (ABTA KIT-GAP G13). Moira reads one colour clock into the bus

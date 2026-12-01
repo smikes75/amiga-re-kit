@@ -73,6 +73,7 @@ typedef struct ArekBus {
                            /* 1.0.56: accesses that found no slot before the cap past the frame's end (arek_bus_frame_carry) */
     int pat_off;                         /* the host's switch: 1 = do not use the patterns (HOST_BUS_PAT=0) */
     const uint8_t *pat; int pat_on, pat_n, pat_i, pat_pj, pat_pd, pat_acc, pat_v, poll_valid; double pat_poll;
+    int pat_oob;                        /* 1.7.2: this instruction's data cycles go to unmapped memory: no slot (arek_bus_pat_oob) */
     int order2;                          /* 1.0.53: honour the bus table's fourth byte (the host's timing model) */
     uint32_t in_defer;                   /* 1.0.53: the instruction's last prefetch is still to come - 1 at its end, 2 / 3 before the data access after one / two (timing.bus_order) */
     int cpu_fast;                        /* 1.0.51: a faster CPU (the host moves its time back): a slot the CPU itself took is free for it */
@@ -118,6 +119,7 @@ double arek_bus_access(ArekBus *b, double t);   /* jeden pristup procesoru (pouz
 /* 1.0.51: take the last CPU access back (its slot is free again) and return the time it was asked for - for an access the
  * 68000 makes AFTER something the model has not done yet (the prefetch behind a CIA access); the caller makes it again. Two calls take the last two back. */
 double arek_bus_undo_last(ArekBus *b);
+void arek_bus_pat_oob(ArekBus *b);      /* 1.7.2: the rest of the instruction's data cycles take no slot */
 /* 1.0.55: an instruction by its pattern p = { n items, poll cycle (255: before the first), poll delta, items } with
  * items 1-127 = clocks without the bus, 0x80 = a read of the program stream, 0x81 = a data access, 0xfe = the clocks
  * that depend on the data (clocks - everything else). Runs up to the first data access; arek_bus_data / arek_bus_slow
