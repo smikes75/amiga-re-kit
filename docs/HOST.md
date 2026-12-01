@@ -470,6 +470,13 @@ after each as vAmiga 899da5d. Without HOST_IPL_MODEL the program-stream reads ar
 (coarser). A translation without a host (the verification driver) gives the last data word the CPU moved. Limits: a
 Copper write to a bitplane pointer on the read's own line, before the read, is not seen.
 
+What answers where (1.5.1, vAmiga's A500 map): chip RAM and its mirrors up to $1FFFFF, the CIAs at $A00000-$BFFFFF
+(their mirror $A0-$BE included), slow RAM, the custom chips at $DFF000 and their mirrors - from the end of the
+translation's slow RAM to $D7FFFF, $D80000-$DBFFFF and $DE0000-$DFFFFF (the register: address & $1FE, reads and writes;
+Tower Assault reads JOY0DAT as $C8xx0C). A translation without `--slow` keeps $C00000-$D7FFFF outside, so a missing
+`--slow` still stops. Outside: $200000-$9FFFFF, $DC0000-$DDFFFF (the clock), the ROM and its mirror ($E00000-$E7FFFF,
+$F80000-$FFFFFF - no ROM in a translation) and the rest.
+
 ## Instruction times equal to the original's: `-DHOST_IPL_MODEL=1` (1.0.50 - 1.0.60)
 
 Without the switch a host is exact in frames and close in lines: an interrupt is taken at the first instruction end

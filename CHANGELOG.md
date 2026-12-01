@@ -7,6 +7,18 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.5.1 (2026-12-01)
+
+- The custom chips' and the CIAs' mirrors (ABTA, after 1.5.0). Alien Breed: Tower Assault reads $C8xx0C about 70 000
+  times in level 20; on an A500 with 512 KB slow RAM that is no unmapped memory but the custom chips' mirror (vAmiga:
+  MemSrc::CUSTOM_MIRROR from the end of slow RAM to $D7FFFF; CUSTOM at $D80000-$DBFFFF and $DE0000-$DFFFFF; CIA_MIRROR at
+  $A00000-$BEFFFF) - 1.5.0 gave it the floating bus. The runtime now answers there as vAmiga: the custom register
+  address & $1FE (reads and writes), the CIAs (CIA() = $A00000-$BFFFFF). Measured on vAmiga with a synthetic disk:
+  DMACONR read through $C8, $D0, $D8, $DE and $DF0000 after a DMACON write through $C80096 ($2200 everywhere),
+  $A0E001 = $BFE001, $A0D100 = $BFD100, JOY0DAT through $C8000C = $DFF00C. A translation without `--slow` keeps
+  $C00000-$D7FFFF outside (a missing `--slow` still stops). Tower Assault's level 20 (scratch copy, `--oob bus`,
+  11000 frames): reads outside RAM 70 193 -> 47, the run as before (1647 records), the 43 reads at $C0E6D4 unchanged.
+
 ## 1.5.0 (2026-12-01)
 
 - The floating bus (ABTA KIT-GAP G6): `arek recomp --oob bus`. Alien Breed: Tower Assault reads $2A25E0 in levels 20,

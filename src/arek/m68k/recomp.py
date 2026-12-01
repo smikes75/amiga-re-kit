@@ -209,7 +209,7 @@ void hw_write_hook(uint32_t off, uint32_t v);    /* every CPU write to a custom 
 #ifdef CIA_HOOK                          /* the host models the CIAs ($bfxxxx): every byte access goes to it (-DCIA_HOOK) */
 uint8_t cia_read_hook(uint32_t a);       /* a = the full address; the host decodes CIA-A (A12 low, odd bytes) and CIA-B */
 void cia_write_hook(uint32_t a, uint8_t v);   /* (A13 low, even bytes), register = (a >> 8) & 15 - e.g. CIA-B TOD as a seed */
-#define CIA(a) (((a) & 0xff0000u) == 0xbf0000u)
+#define CIA(a) (((a) & 0xe00000u) == 0xa00000u)   /* 1.5.1: $A00000-$BFFFFF - vAmiga's CIA and its mirror $A0-$BE */
 #endif
 #ifndef OOB_ZERO
 #define OOB_ZERO 0                      /* generate(oob='zero'): reads outside the modelled RAM give 0, writes are dropped */
@@ -281,6 +281,18 @@ static uint8_t *slow_at(uint32_t a) {   /* NULL outside slow RAM */
 
 /* --- model hardwaru: jen to, co hra pouziva (docs/RECOMP.md 8) ------------ */
 #define CUSTOM(a) (((a) & 0xfff000u) == 0xdff000u)
+/* 1.5.1 (Alien Breed: Tower Assault): the rest of vAmiga's A500 map - from the end of the modelled slow RAM to $D7FFFF
+   (its mirror), $D80000-$DBFFFF and $DE0000-$DFFFFF answer as the custom chips (the register: address & $1FE), reads
+   and writes.
+   Measured on vAmiga: DMACONR read through $C8, $D0, $D8, $DE, $DF0000, a DMACON write through $C80096 (Tower Assault
+   reads $C8xx0C - JOY0DAT - 70 000 times in level 20). */
+static inline int custom_mirror(uint32_t a) {
+    uint32_t p = a >> 16;
+    if (p == 0xde || p == 0xdf) return 1;
+    if (p < 0xc0 || p > 0xdb) return 0;
+    if (p >= 0xd8) return 1;
+    return SLOWSZ && !(a - SLOWBASE < SLOWSZ);   /* without slow RAM in the translation $C00000-$D7FFFF stays outside: a missing --slow still stops */
+}
 static uint16_t CREG[0x100];            /* $dff000-$dff1fe po slovech */
 static uint8_t  HW_UNMODELLED[0x100];   /* registry, ktere jsme jen predstirali */
 static char HW_NOTE[16][80];
@@ -342,6 +354,7 @@ static uint32_t rd8_raw(uint32_t a) {
     uint32_t c = chip_at(a);
     if (c != 0xffffffffu) { FR_MARK(c, WRLOG[c]); return MEM[c]; }
     uint8_t *p = slow_at(a);
+    if (!p && custom_mirror(a)) { uint32_t w = hw_read(a & 0x1fe); return (a & 1) ? (w & 0xff) : (w >> 8); }
     if (!p) { oob(a); return OOB_READ16(a) & 0xff; }
 #if SLOWSZ
     FR_MARK(MEMSZ + (uint32_t)(p - SLOW), SLOWLOG[p - SLOW]);
@@ -353,6 +366,7 @@ static uint32_t rd16_raw(uint32_t a) {   /* the blitter's own reads (run_blit) g
     a = ADDR24(a);
     if (CUSTOM(a)) return hw_read(a & 0x1fe);
     if (a + 1 < MEMSZ) { FR_MARK(a, WRLOG[a]); FR_MARK(a + 1, WRLOG[a + 1]); return (MEM[a] << 8) | MEM[a + 1]; }
+    if (custom_mirror(a)) return hw_read(a & 0x1fe);
 #if OOB_FLOAT
     if (chip_at(a) == 0xffffffffu && !slow_at(a)
 #ifdef CIA_HOOK
@@ -391,6 +405,7 @@ static void wr8_raw(uint32_t a, uint32_t v) {
     uint32_t c = chip_at(a);
     if (c != 0xffffffffu) { MEM[c] = v; WRLOG[c] = 1; PROF_WRITE(c); return; }
     uint8_t *p = slow_at(a);
+    if (!p && custom_mirror(a)) { v &= 0xff; hw_write(a & 0x1fe, (v << 8) | v); return; }
     if (!p) { oob(a); return; }
     *p = v;
 #if SLOWSZ
@@ -401,7 +416,7 @@ static void wr8_raw(uint32_t a, uint32_t v) {
 static void wr8(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xff); wr8_raw(a, v); }
 static void wr16_raw(uint32_t a, uint32_t v) {
     a = ADDR24(a);
-    if (CUSTOM(a)) { hw_write(a & 0x1fe, v); return; }
+    if (CUSTOM(a) || custom_mirror(a)) { hw_write(a & 0x1fe, v); return; }
     wr8_raw(a, v >> 8); wr8_raw(a + 1, v);
 }
 static void wr16(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xffff); wr16_raw(a, v); }
