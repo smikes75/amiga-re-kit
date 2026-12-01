@@ -173,6 +173,13 @@ Other masters may need the three hunks transplanted by hand; they are small.
   `joystick 1 press fire` is a syntax error, `joystick2 press fire` "not a
   number"; `mouse1` and `keyboard` take no `release` (a repeated `mouse1 press left` is another click - measured by the Turrican II project). After an error the
   script stops (see the first point).
+- Disks: `df0 eject`, then `df0 insert "PATH"` (`df0`-`df3`). RetroShell groups only **double quotes**: a path with
+  spaces unquoted, in single quotes or with backslashes stops the script ("Too many arguments"), a missing file says
+  only "Unsupported file type". 1.3.0 (ABTA KIT-GAP G2): the kit checks the file before the run (exists, ADF size)
+  and hands the path on absolute in double quotes, whichever of those spellings was given - TOSEC names with spaces
+  and brackets work as they are in `local.conf`. Measured on Tower Assault: disk B inserted by its full name at 80 s
+  gives the same picture at 100 s as through a link without spaces. Check a drive in the debugger with `? df0`
+  (`Disk : yes`).
 - In warp mode Denise swaps its frame buffer only every 17th frame
   (`DENISE_FRAME_SKIPPING = 16`); a screenshot could be 16 frames older than
   the RAM dump. The kit always sets `denise set FRAME_SKIPPING 0`.

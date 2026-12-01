@@ -53,6 +53,14 @@ def test_js_unpack_equals_python(seed):
     assert bytes(js("Array.from(ATNUNPACK.unpack(Uint8Array.from(%s), 0))" % list(lit))) == data[:100]
 
 
+def test_js_unpacks_the_imploder_too():
+    data = sample(7)
+    packed = atomik.pack(data, prime=5, magic=b'IMP!')            # 1.3.0: IMP! = the ATN! format
+    assert bytes(js("Array.from(ATNUNPACK.unpack(Uint8Array.from(%s), 0))" % list(packed))) == data
+    assert js("ATNUNPACK.header(Uint8Array.from(%s), 0)" % list(packed[:12]))['magic'] == 'IMP!'
+    assert js("ATNUNPACK.header(Uint8Array.from(%s), 0)" % list(b'IMPX' + packed[4:12])) is None
+
+
 def test_payload_and_content_key(tmp_path):
     a, b = sample(10, 1500), sample(11, 2500)
     pa, pb = atomik.pack(a), atomik.pack(b)

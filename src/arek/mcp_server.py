@@ -158,7 +158,7 @@ def scan_packed(path: str, deep: bool = False) -> dict:
 
 @mcp.tool()
 def unpack(path: str, out: str, kind: str = 'auto', offset: str = '0', end: str = None) -> dict:
-    """Unpack a block to ``out``. kind: auto | pp20 | atn | rnc (Rob Northen method 1) | bytekiller (B or BK by checksum) | bytekiller_b | bytekiller_bk | bytekiller_a | t2 |
+    """Unpack a block to ``out``. kind: auto | pp20 | atn | imp (the Imploder, IMP!: the ATN! format, 1.3.0) | rnc (Rob Northen method 1) | bytekiller (B or BK by checksum) | bytekiller_b | bytekiller_bk | bytekiller_a | t2 |
     bytekiller_tail (the unpacked length and the first bit word are the LAST two longs of the block, as in a crunched
     executable: ``offset`` = its start, ``end`` = the offset behind it; checksum_ok then means the bit stream was used up exactly;
     two code tables share the layout - bytekiller_tail takes the one that fits exactly and returns its name in ``kind``,
@@ -168,10 +168,11 @@ def unpack(path: str, out: str, kind: str = 'auto', offset: str = '0', end: str 
     off = _addr(offset)
     if kind == 'auto':
         magic = data[off:off + 4]
-        kind = 'pp20' if magic == b'PP20' else 'atn' if magic == b'ATN!' else 'rnc' if magic[:3] == b'RNC' else 'bytekiller'
+        kind = ('pp20' if magic == b'PP20' else 'atn' if magic == b'ATN!' else 'imp' if magic == b'IMP!'
+                else 'rnc' if magic[:3] == b'RNC' else 'bytekiller')
     if kind == 'pp20':
         res, ok = pp20.unpack(data[off:]), True
-    elif kind == 'atn':
+    elif kind in ('atn', 'imp'):
         res, ok = atomik.unpack(data[off:]), True
     elif kind == 'rnc':                           # 1.0.21: both CRCs verified, a mismatch raises
         res, ok = rnc.unpack(data, off), True

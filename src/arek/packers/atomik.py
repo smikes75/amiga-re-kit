@@ -23,6 +23,11 @@ reference: length (unary 2..5, or escape: 3 bits -> 6..13, or a raw byte ->
 (category-dependent widths and bases) and the distance (widths and bases
 from the trailer tables).
 
+1.3.0 (Tower Assault, ABTA KIT-GAP G1): ``ATN!`` is the Imploder's format under another magic. ``IMP!`` (the
+Imploder, Tower Assault's main program at $98800 of disk A) decodes with the same decoder: $22266 packed ->
+$3B2BC bytes, the stream used up exactly (source pointer 0) and the result a HUNK file with no trailing bytes.
+``MAGICS`` holds the two measured magics; other Imploder clones are not accepted until one is measured.
+
 ``pack`` is a greedy test encoder (literals + back references) and
 ``pack_literal`` the single-run variant. They exist so the decoder can be
 round-trip tested on synthetic data; the tables they write are their own
@@ -32,6 +37,7 @@ import bisect
 import struct
 
 MAGIC = b'ATN!'
+MAGICS = (b'ATN!', b'IMP!')                    # 1.3.0: the Imploder (IMP!) is the same format
 TRAILER = 46
 LITERAL_BITS = (1, 1, 1, 1, 2, 3, 3, 4, 4, 5, 7, 14)
 LITERAL_BASE_HI = (6, 10, 10, 18)
@@ -43,29 +49,30 @@ class FormatError(ValueError):
 
 
 def is_atomik(data):
-    return data[:4] == MAGIC
+    return data[:4] in MAGICS
 
 
 def header(data):
     """``{'unpacked', 'packed', 'length'}`` of the block starting at 0, or None.
     ``length`` is the whole block including the trailer."""
-    if len(data) < 12 or data[:4] != MAGIC:
+    if len(data) < 12 or data[:4] not in MAGICS:
         return None
     unpacked, packed = struct.unpack_from('>II', data, 4)
     return {'unpacked': unpacked, 'packed': packed, 'length': packed + TRAILER}
 
 
 def unpack(data, max_output=16 * 1024 * 1024):
-    """Decode the ATN! block at the start of ``data`` (trailing bytes are
+    """Decode the ATN! or IMP! block at the start of ``data`` (trailing bytes are
     ignored, so a slice of a disk image works). Raises FormatError on any
     inconsistency: bounds, final source pointer, sizes."""
-    if len(data) < 12 + TRAILER or data[:4] != MAGIC:
-        raise FormatError('missing ATN! header')
+    if len(data) < 12 + TRAILER or data[:4] not in MAGICS:
+        raise FormatError('missing ATN! or IMP! header')
+    name = data[:4].decode()
     output_size, packed_size = struct.unpack_from('>II', data, 4)
     if packed_size < 12 or packed_size + TRAILER > len(data):
-        raise FormatError('truncated ATN! stream/trailer')
+        raise FormatError('truncated %s stream/trailer' % name)
     if not 0 < output_size <= max_output:
-        raise FormatError('invalid ATN! output size')
+        raise FormatError('invalid %s output size' % name)
     source = bytearray(data[:packed_size])
     # Three MOVE.L (a2)+,-(a0) restore the overwritten stream header.
     for i in range(3):
@@ -83,7 +90,7 @@ def unpack(data, max_output=16 * 1024 * 1024):
         nonlocal cursor
         cursor -= 1
         if cursor < 0:
-            raise FormatError('ATN! source underrun')
+            raise FormatError('%s source underrun' % name)
         return source[cursor]
 
     def bit():
@@ -98,7 +105,7 @@ def unpack(data, max_output=16 * 1024 * 1024):
 
     def bits(count):
         if not 1 <= count <= 32:
-            raise FormatError('invalid ATN! bit count')
+            raise FormatError('invalid %s bit count' % name)
         value = 0
         for _ in range(count):
             value = (value << 1) | bit()
@@ -106,7 +113,7 @@ def unpack(data, max_output=16 * 1024 * 1024):
 
     while True:
         if literal_count > dest:
-            raise FormatError('ATN! literal run exceeds output')
+            raise FormatError('%s literal run exceeds output' % name)
         for _ in range(literal_count):
             dest -= 1
             result[dest] = pop()
@@ -143,12 +150,12 @@ def unpack(data, max_output=16 * 1024 * 1024):
         # SUBQ.B loops 256 times for an initial zero length.
         length = length or 256
         if length > dest or distance < 1 or dest + distance > output_size:
-            raise FormatError('invalid ATN! back reference')
+            raise FormatError('invalid %s back reference' % name)
         for _ in range(length):
             dest -= 1
             result[dest] = result[dest + distance]
     if cursor != 0:
-        raise FormatError('ATN! final source pointer %d, expected 0' % cursor)
+        raise FormatError('%s final source pointer %d, expected 0' % (name, cursor))
     return bytes(result)
 
 
@@ -325,27 +332,29 @@ def _fit_literal_runs(first, matches):
 
 
 def _assemble(out_len, stream, first_literals, initial_bits, bases=TEST_OFFSET_BASES,
-              widths=TEST_OFFSET_BITS):
+              widths=TEST_OFFSET_BITS, magic=MAGIC):
     packed = len(stream)
     if packed < 12:
         raise ValueError('stream shorter than 12 bytes cannot carry the header')
-    return (MAGIC + struct.pack('>II', out_len, packed) + stream[12:]
+    if magic not in MAGICS:
+        raise ValueError('magic must be one of %s' % ', '.join(m.decode() for m in MAGICS))
+    return (magic + struct.pack('>II', out_len, packed) + stream[12:]
             + stream[8:12] + stream[4:8] + stream[0:4]
             + struct.pack('>IH', first_literals, initial_bits)
             + struct.pack('>8h', *bases) + bytes(widths))
 
 
-def pack_literal(data, skip_last=False):
+def pack_literal(data, skip_last=False, magic=MAGIC):
     """One literal run, no control bits (valid, inefficient). ``skip_last``
     exercises the loader state where the trailer's initial-buffer word has
     bit 15 clear and the last stream byte is not consumed."""
     if len(data) < 12:
         raise ValueError('ATN! needs at least 12 stream bytes')
     stream = bytes(data) + (b'\0' if skip_last else b'')
-    return _assemble(len(data), stream, len(data), 0x80 | (0 if skip_last else 0x8000))
+    return _assemble(len(data), stream, len(data), 0x80 | (0 if skip_last else 0x8000), magic=magic)
 
 
-def pack(data, prime=0, window=MAX_DISTANCE):
+def pack(data, prime=0, window=MAX_DISTANCE, magic=MAGIC):
     """Greedy LZ test encoder: literals and back references, ``prime`` control
     bits (0..7) stored in the trailer's initial buffer."""
     n = len(data)
@@ -369,5 +378,5 @@ def pack(data, prime=0, window=MAX_DISTANCE):
     assert dest == 0
     stream = w.finish()
     if len(stream) < 12:
-        return pack_literal(data)
-    return _assemble(n, stream, first, 0x8000 | w.initial)
+        return pack_literal(data, magic=magic)
+    return _assemble(n, stream, first, 0x8000 | w.initial, magic=magic)

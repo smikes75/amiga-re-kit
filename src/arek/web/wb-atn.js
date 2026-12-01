@@ -1,4 +1,4 @@
-// wb-atn.js - the Atomik (ATN!) decruncher for a page (amiga-re-kit): a line-by-line port of arek.packers.atomik.unpack
+// wb-atn.js - the Atomik (ATN!) and Imploder (IMP!, 1.3.0) decruncher for a page (amiga-re-kit): a line-by-line port of arek.packers.atomik.unpack
 // (verified against the games' own unpackers: Superfrog, Alien Breed, Alien Breed II - 0 differences), so a page can
 // rebuild the game's files from the visitor's disks (wb-content.js, the payload key of wb-seal.js). No game data.
 // ATNUNPACK.unpack(u8, offset) -> Uint8Array or throws; ATNUNPACK.header(u8, offset) -> {unpacked, packed} | null.
@@ -9,12 +9,15 @@ const ATNUNPACK = (() => {
     const u32 = (d, o) => ((d[o] << 24) | (d[o + 1] << 16) | (d[o + 2] << 8) | d[o + 3]) >>> 0;
     function header(d, o) {
         o = o || 0;
-        if (o + 12 > d.length || d[o] !== 0x41 || d[o + 1] !== 0x54 || d[o + 2] !== 0x4e || d[o + 3] !== 0x21) return null;
-        return { unpacked: u32(d, o + 4), packed: u32(d, o + 8) };
+        if (o + 12 > d.length || d[o + 3] !== 0x21) return null;
+        // 1.3.0: the Imploder (IMP!) is the same format as ATN! (arek.packers.atomik, Tower Assault)
+        const atn = d[o] === 0x41 && d[o + 1] === 0x54 && d[o + 2] === 0x4e, imp = d[o] === 0x49 && d[o + 1] === 0x4d && d[o + 2] === 0x50;
+        if (!atn && !imp) return null;
+        return { magic: atn ? 'ATN!' : 'IMP!', unpacked: u32(d, o + 4), packed: u32(d, o + 8) };
     }
     function unpack(d, o, maxOut) {
         o = o || 0; maxOut = maxOut || (16 << 20);
-        const h = header(d, o); if (!h) throw new Error('missing ATN! header');
+        const h = header(d, o); if (!h) throw new Error('missing ATN! or IMP! header');
         const outSize = h.unpacked, P = h.packed;
         if (P < 12 || o + P + TRAILER > d.length) throw new Error('truncated ATN! stream/trailer');
         if (!(outSize > 0 && outSize <= maxOut)) throw new Error('invalid ATN! output size');

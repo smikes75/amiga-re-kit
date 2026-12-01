@@ -39,7 +39,8 @@ sectors, the game keeps AmigaDOS files (OFS data blocks): `arek adf ls` lists
 them, `arek adf cat` reassembles one with every block verified, and only the
 reassembled file is a packer's input.
 
-`arek scan` finds packers. A *signature* (PP20, RNC, ATN!, IMP!, …) is a hint;
+`arek scan` finds packers. A *signature* (PP20, RNC, ATN!, IMP!, …) is a hint; an `ATN!` or `IMP!` block (the
+Imploder: the same format, `arek imp`, 1.3.0) is verified by a full unpack that must use the stream up exactly;
 a *verified* Bytekiller block (header plausible - the 8-byte B or the classic 12-byte BK layout - XOR checksum zero, full
 unpack succeeds) is evidence. When neither fires, the game has its own
 packer — read the decrunch routine (it is always short, always near the

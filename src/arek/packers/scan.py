@@ -5,8 +5,8 @@ Three kinds of evidence, reported separately so nothing is over-claimed:
 * **signatures** - magic words of packers the Amiga scene used (PP20, RNC,
   ATN!, IMP!, XPKF, CrM!, S404, TPWM, PX20), plus HUNK headers and DOS boot
   blocks. A signature is a *hint*; the kit itself can unpack PP20, Atomik
-  (ATN!) and the Bytekiller family.
-* **atomik** - every ``ATN!`` signature is checked by a full unpack; the
+  (ATN!), the Imploder (IMP!, the same format; 1.3.0) and the Bytekiller family.
+* **atomik**, **imploder** - every ``ATN!`` / ``IMP!`` signature is checked by a full unpack; the
   block length is in its header, so a verified hit has an exact extent.
 * **bytekiller_b** - the format has no magic, but it has an 8-byte header and
   an XOR checksum over the whole stream that must come out 0; a header that
@@ -28,7 +28,7 @@ SIGNATURES = {
     b'RNC\x01': 'Rob Northen Compression method 1 (unpack: arek rnc)',
     b'RNC\x02': 'Rob Northen Compression method 2 (recognised; only method 1 unpacks here)',
     b'ATN!': 'Atomik packer (unpack: arek atn)',
-    b'IMP!': 'Imploder (no unpacker here)',
+    b'IMP!': 'Imploder (unpack: arek imp)',
     b'XPKF': 'XPK container (no unpacker here)',
     b'CrM!': 'Crunch Mania (no unpacker here)',
     b'CrM2': 'Crunch Mania 2 (no unpacker here)',
@@ -175,14 +175,14 @@ def pp20_blocks(data):
     return out
 
 
-def atomik_blocks(data, align=2, max_output=4 << 20):
-    """Every ``ATN!`` signature with its header sizes, verified by a full
-    unpack. ``end`` is the first offset after the block (header + stream +
-    46-byte trailer), so verified blocks can be cut out of an image."""
+def atomik_blocks(data, align=2, max_output=4 << 20, magic='ATN!'):
+    """Every ``ATN!`` signature (``magic='IMP!'``: every Imploder signature, 1.3.0) with its header sizes, verified
+    by a full unpack. ``end`` is the first offset after the block (header + stream + 46-byte trailer), so verified
+    blocks can be cut out of an image."""
     out = []
     dos = amigados.dostype(data) is not None and len(data) % amigados.BSIZE == 0
     for h in signatures(data, align):
-        if h['magic'] != 'ATN!':
+        if h['magic'] != magic:
             continue
         off = h['offset']
         rec = {'offset': off}
@@ -210,6 +210,7 @@ def scan(data, deep=False, align=2):
            'signatures': signatures(data, align),
            'pp20': pp20_blocks(data),
            'atomik': atomik_blocks(data, align),
+           'imploder': atomik_blocks(data, align, magic='IMP!'),
            'bytekiller_b': bytekiller_b(data, align),
            'bytekiller_bk': bytekiller_bk(data, align)}
     if deep:
@@ -234,14 +235,17 @@ def format_report(rep):
         L.append('bytekiller A blocks (full unpack ok): %d' % len(rep['bytekiller_a']))
         for h in rep['bytekiller_a']:
             L.append('  %08x  packed %6d -> unpacked %6d' % (h['offset'], h['packed'], h['unpacked']))
-    at = rep.get('atomik', [])
-    L.append('atomik (ATN!) blocks: %d, verified %d' % (len(at), sum(1 for h in at if h['verified'])))
-    for h in at:
-        L.append('  %08x  packed %6d -> unpacked %6d  end %08x  %s' % (
-            h['offset'], h['packed'], h['unpacked'], h['end'],
-            'ok' if h['verified'] else 'FAILED: ' + h.get('error', '')))
-        if 'hint' in h:
-            L.append('            ' + h['hint'])
+    for key, title in (('atomik', 'atomik (ATN!)'), ('imploder', 'imploder (IMP!)')):
+        at = rep.get(key, [])
+        if key == 'imploder' and not at:
+            continue
+        L.append('%s blocks: %d, verified %d' % (title, len(at), sum(1 for h in at if h['verified'])))
+        for h in at:
+            L.append('  %08x  packed %6d -> unpacked %6d  end %08x  %s' % (
+                h['offset'], h['packed'], h['unpacked'], h['end'],
+                'ok' if h['verified'] else 'FAILED: ' + h.get('error', '')))
+            if 'hint' in h:
+                L.append('            ' + h['hint'])
     for h in rep['pp20']:
         if 'unpacked' in h:
             L.append('pp20 file: unpacked %d, verified=%s' % (h['unpacked'], h.get('verified')))

@@ -41,6 +41,27 @@ def test_shot_script_takes_the_measured_spellings(cmd):
     assert cmd in shot.build_script({'ROM': '/r'}, '/a.adf', [(1, cmd)], 2, '/o.png')
 
 
+def test_disk_insert_goes_absolute_in_double_quotes_and_is_checked(tmp_path, monkeypatch):
+    # 1.3.0 (ABTA KIT-GAP G2): RetroShell groups only double quotes; unquoted / single-quoted / escaped paths with spaces
+    # stopped the script ("Too many arguments"), a missing file said only "Unsupported file type"
+    d = tmp_path / 'Alien Breed (Team 17) B.adf'
+    d.write_bytes(bytes(901120))
+    want = 'df0 insert "%s"' % d
+    for spelled in ('"%s"' % d, "'%s'" % d, str(d), str(d).replace(' ', '\\ ').replace('(', '\\(').replace(')', '\\)')):
+        s = shot.build_script({'ROM': '/r'}, '/a.adf', [(1, 'df0 eject'), (1, 'df0 insert ' + spelled)], 2, '/o.png')
+        assert want in s.splitlines(), spelled
+    monkeypatch.chdir(tmp_path)
+    assert shot.insert_event('df1 insert "Alien Breed (Team 17) B.adf"') == 'df1 insert "%s"' % d   # relative -> absolute
+    with pytest.raises(shot.HeadlessError, match='no such disk image'):
+        shot.build_script({'ROM': '/r'}, '/a.adf', [(1, 'df0 insert "%s"' % (tmp_path / 'missing.adf'))], 2, '/o.png')
+    with pytest.raises(shot.HeadlessError, match='no such disk image'):
+        shot.insert_event('df0 insert')
+    (tmp_path / 'short.adf').write_bytes(bytes(1000))
+    with pytest.raises(shot.HeadlessError, match='1000 bytes'):
+        shot.insert_event('df0 insert short.adf')
+    assert shot.insert_event('df0 eject') is None and shot.insert_event('joystick2 press 1') is None
+
+
 def test_missing_disk_names_the_resolved_path(tmp_path):
     conf = tmp_path / 'sub' / 'x.conf'
     conf.parent.mkdir()

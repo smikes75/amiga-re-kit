@@ -200,7 +200,18 @@ def cmd_t2(a):
 
 def cmd_atn(a):
     from .packers import atomik
-    wr(a.out, atomik.unpack(rd(a.file)[a.offset:]))
+    data = rd(a.file)[a.offset:]
+    out = atomik.unpack(data)
+    if a.fn is cmd_imp or data[:4] == b'IMP!':
+        h = atomik.header(data)
+        print('%s: block %d bytes (stream %d) -> %d bytes, the stream used up exactly'
+              % (data[:4].decode(), h['length'], h['packed'], len(out)), file=sys.stderr)
+    wr(a.out, out)
+
+
+def cmd_imp(a):
+    """1.3.0 (ABTA KIT-GAP G1): the Imploder (IMP!) - the same format and decoder as ATN!."""
+    return cmd_atn(a)
 
 
 def cmd_rnc(a):
@@ -1079,11 +1090,17 @@ def build_parser():
     s.add_argument('-o', '--out', required=True)
     s.set_defaults(fn=cmd_t2)
 
-    s = sp.add_parser('atn', help='unpack an Atomik (ATN!) block')
+    s = sp.add_parser('atn', help='unpack an Atomik (ATN!) block (an IMP! block too: the same format)')
     s.add_argument('file')
     s.add_argument('-o', '--out', required=True)
     s.add_argument('--offset', type=A, default=0, help='block offset inside an image')
     s.set_defaults(fn=cmd_atn)
+
+    s = sp.add_parser('imp', help='unpack an Imploder (IMP!) block - the ATN! format under another magic (1.3.0)')
+    s.add_argument('file')
+    s.add_argument('-o', '--out', required=True)
+    s.add_argument('--offset', type=A, default=0, help='block offset inside an image')
+    s.set_defaults(fn=cmd_imp)
 
     s = sp.add_parser('rnc', help='unpack a Rob Northen Compression block (RNC method 1 / ProPack; CRCs verified)')
     s.add_argument('file')

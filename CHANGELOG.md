@@ -7,6 +7,24 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.3.0 (2026-12-01)
+
+- `arek imp` (ABTA KIT-GAP G1): the Imploder (`IMP!`) is the Atomik (`ATN!`) format under another magic, so the kit's
+  decoder takes both (`arek.packers.atomik.MAGICS`; `pack(..., magic=b'IMP!')` for tests). `arek scan` verifies IMP!
+  blocks by a full unpack (`imploder` in the report, "unpack: arek imp" at the signature), MCP `unpack` takes
+  kind `imp` (auto by the magic), `wb-atn.js` and so `wb-content.js` / `arek web payload` take IMP! blocks too.
+  Measured on Tower Assault's disk A: the main program at $98800, a 139 924-byte block -> 242 364 bytes, the stream used
+  up exactly, a HUNK file (CODE 199 076, BSS, DATA, BSS, BSS) with no trailing bytes; the block at $2D88 1 964 ->
+  25 017; the AGA program at $C0800 runs past the end of the image (its stream continues elsewhere); the two other
+  `IMP!` hits ($232A, $2C22) are not blocks (sizes of a gigabyte, refused). Only the two measured magics are taken.
+- `dfN insert PATH` events (ABTA KIT-GAP G2): RetroShell groups only double quotes - an unquoted path with spaces, a
+  single-quoted or backslash-escaped one stopped the run ("Too many arguments", `VAHeadless ended with status 1`), a
+  missing file said only "Unsupported file type". The kit checks the disk before the run (exists, ADF size) and hands
+  the path on absolute in double quotes, whichever spelling was given (`shot.insert_event`). Measured on Tower
+  Assault (disk A booted, disk B at 80 s, fire at 82 s): 1.2.1 with the unquoted TOSEC path - status 1; 1.3.0 unquoted
+  and single-quoted - the same picture at 100 s as through a link without spaces (the credits). The double-quoted
+  path worked already in 1.2.1 (the same picture).
+
 ## 1.2.1 (2026-11-27)
 
 - `arek trace run` without a written trace (KRAK-amiga KIT-GAP 1): the error said only "is VAHL a build with a trace

@@ -33,6 +33,39 @@ _SPACED = re.compile(r'^(joystick|mouse)\s+\d')
 _NAMED_BUTTON = re.compile(r'^joystick\d\s+(press|unpress)\s+\D')
 _MOUSE_MOVE = re.compile(r'^mouse\d\s+move\s+(.*)$')
 _MOUSE_MOVE_OK = re.compile(r'^dx=-?\d+\s+dy=-?\d+$')
+_INSERT = re.compile(r'^\s*(df[0-3])\s+insert(?:\s+(.*?))?\s*$')
+
+
+def _disk_size_ok(path):
+    return not path.lower().endswith('.adf') or os.path.getsize(path) in (901120, 1802240)
+
+
+def insert_event(cmd):
+    """``dfN insert PATH`` as RetroShell takes it, or None for another command. 1.3.0 (ABTA KIT-GAP G2): RetroShell
+    groups only double quotes - an unquoted path with spaces, single quotes or backslashes stop the script ("Too many
+    arguments"), a missing file says only "Unsupported file type", and the emulator resolves a relative path on its own
+    (it saved a relative screenshot into /tmp, 1.2.1). The path is checked before the run and handed on absolute in
+    double quotes; the spellings tried
+    are the text as given, without one pair of quotes (" or '), and without backslash escapes."""
+    m = _INSERT.match(cmd)
+    if not m:
+        return None
+    arg = (m.group(2) or '').strip()
+    tried = [arg]
+    if len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in '"\'':
+        tried.append(arg[1:-1])
+    tried.append(re.sub(r'\\(.)', r'\1', tried[-1]))
+    for t in tried:
+        if t and os.path.isfile(t):
+            path = os.path.abspath(t)
+            if '"' in path:
+                raise HeadlessError('%r: RetroShell cannot take a path with a double quote in it - use a link' % cmd)
+            if not _disk_size_ok(path):
+                raise HeadlessError('%r: %s has %d bytes; an ADF has 901120 (DD) or 1802240 (HD)'
+                                    % (cmd, path, os.path.getsize(path)))
+            return '%s insert "%s"' % (m.group(1), path)
+    raise HeadlessError('%r: no such disk image %s (RetroShell would say only "Unsupported file type" or "Too many '
+                        'arguments" and stop the script)' % (cmd, tried[-1] or '(no path)'))
 
 
 def check_event(cmd):
@@ -46,6 +79,9 @@ def check_event(cmd):
     m = _MOUSE_MOVE.match(cmd)
     if m and not _MOUSE_MOVE_OK.match(m.group(1).strip()):
         raise HeadlessError('%r: mouse movement is "mouse1 move dx=5 dy=-3" (key=value: RetroShell reads a bare -3 as a flag; kit 1.0.22, vamiga-mouse-899da5d.patch)' % cmd)
+    ins = insert_event(cmd)
+    if ins:
+        return ins                                    # 1.3.0: absolute, in double quotes, the file checked
     return cmd
 
 

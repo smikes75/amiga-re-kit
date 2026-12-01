@@ -168,6 +168,32 @@ def test_scan_finds_and_verifies_atomik(rnd):
     assert 'atomik (ATN!) blocks: 2, verified 1' in txt
 
 
+def test_imploder_is_the_atn_format(rnd, tmp_path, capsys):
+    # 1.3.0 (ABTA KIT-GAP G1): IMP! decodes with the ATN! decoder (Tower Assault's main program, measured)
+    from arek import cli
+    d = rnd(60) + b'imploder' * 40 + rnd(60)
+    blk = atomik.pack(d, prime=3, magic=b'IMP!')
+    assert blk[:4] == b'IMP!' and atomik.unpack(blk) == d and atomik.header(blk)['packed'] == len(blk) - 46
+    assert atomik.unpack(b'ATN!' + blk[4:]) == d                  # only the magic differs
+    with pytest.raises(atomik.FormatError, match='truncated IMP!'):
+        atomik.unpack(blk[:-10])
+    with pytest.raises(atomik.FormatError, match='missing ATN! or IMP!'):
+        atomik.unpack(b'IMPX' + blk[4:])
+    with pytest.raises(ValueError):
+        atomik.pack(d, magic=b'XPKF')
+    img = bytearray(rnd(20000))
+    img[4000:4000 + len(blk)] = blk
+    rep = scan.scan(bytes(img))
+    assert rep['atomik'] == [] and rep['imploder'][0]['offset'] == 4000 and rep['imploder'][0]['verified']
+    txt = scan.format_report(rep)
+    assert 'imploder (IMP!) blocks: 1, verified 1' in txt and 'Imploder (unpack: arek imp)' in txt
+    f, out = tmp_path / 'img.bin', tmp_path / 'out.bin'
+    f.write_bytes(bytes(img))
+    assert cli.main(['imp', str(f), '--offset', '4000', '-o', str(out)]) == 0
+    assert out.read_bytes() == d and 'IMP!: block %d bytes (stream %d) -> %d bytes' % (len(blk), len(blk) - 46, len(d)) in capsys.readouterr().err
+    assert cli.main(['atn', str(f), '--offset', '4000', '-o', str(out)]) == 0 and out.read_bytes() == d
+
+
 # ----------------------------------------------------------------- RNC method 1 (1.0.21, Xenon 2 KIT-GAP 1)
 from arek.packers import rnc  # noqa: E402
 
