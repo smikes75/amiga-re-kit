@@ -7,6 +7,10 @@
  *              [--pclog FILE PCS.txt] [--reglog FILE] [--reglog-regs SPEC] [--audlog FILE] [--shots PREFIX FIRST:LAST]
  * A record at every pass of TICK_PC outside an interrupt (the game's tick) and, with HOST_L3_PC, at every entry of the
  * level-3 handler; ranges 0:MEMSZ and SLOWBASE:SLOWSZ as FNV-1a 64 hashes (like --range ...h), with --full the bytes.
+ * --inputs-pc PC[,PC...] (1.6.0): with --inputs-v, the line goes at the first pass of any of these pcs in the window (the
+ * original's breakpoints; inside interrupts too) instead of TICK_PC / HOST_L3_PC; --inputs-index N: the lines the original
+ * took before the state (`arek trace inputs-index ORIG.vtr --frame F` counts them; frames without a hit took none) instead
+ * of the state's frame - --inputs-first.
  * INPUTS: line k = the keys of frame k (R L U D F S, as arek fuzz writes them); line 0 applies from the start, or with
  * --inputs-first F in the frame numbered F (1.0.46, Turrican II: the original takes line 0 at its first breakpoint hit in the
  * input window after the trace is armed - `arek trace inputs-frame ORIG.vtr` prints that frame; a state taken lower in a
@@ -49,6 +53,7 @@ static struct { uint32_t start, len; int hashed; } RNG[32]; static int NRNG = 0;
 static uint32_t H_SLOW_SKIP = 0;
 static char **INP = 0; static long NINP = 0, INP_FIRST = -1;
 static int INP_VLO = -1, INP_VHI = -1; static long INP_IDX = 0, INP_LAST = -1;   /* 1.0.61: --inputs-v */
+static uint32_t INP_PCS[16]; static int NINP_PCS = 0; static long INP_INDEX0 = -1;   /* 1.6.0: --inputs-pc, --inputs-index */
 static void tick_input(void);
 
 static uint64_t fnv(const uint8_t *p, size_t n) {
@@ -129,10 +134,14 @@ static int pc_listed(uint32_t pc) {
 }
 static void on_pc(M68 *m, uint32_t pc) {
     if (R_PCLOG && pc_listed(pc)) { long tt = (long)h_now(); fprintf(R_PCLOG, "%ld %06x %ld %ld\n", H_FRAME0 + H_FRAME, pc, tt / HOST_HPOS, tt % HOST_HPOS); }
+    /* 1.6.0 (ABTA KIT-GAP G10): --inputs-pc - the line at the first pass of any of these pcs in the window, inside an
+     * interrupt too: the original's breakpoints (VAHL_INPUTS takes it at the first hit of any). Tower Assault's VBL
+     * handler reads JOY1DAT before the tick: the line taken at the tick came a frame late */
+    if (NINP_PCS) for (int i = 0; i < NINP_PCS; i++) if (pc == INP_PCS[i]) { tick_input(); break; }
 #ifdef HOST_L3_PC
-    if (pc == HOST_L3_PC) { tick_input(); record(m, pc); return; }
+    if (pc == HOST_L3_PC) { if (!NINP_PCS) tick_input(); record(m, pc); return; }
 #endif
-    if (pc == TICK_PC && !H_IN_IRQ) { tick_input(); record(m, pc); }
+    if (pc == TICK_PC && !H_IN_IRQ) { if (!NINP_PCS) tick_input(); record(m, pc); }
 }
 static FILE *R_AUD = 0;
 static void r_aud(int ch, double t, int value) {
@@ -212,6 +221,11 @@ int main(int argc, char **argv) {
     for (int i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "--full")) { FULL = 1; continue; }
         if (!strcmp(argv[i], "--inputs-first") && i + 1 < argc) { INP_FIRST = atol(argv[++i]); continue; }
+        if (!strcmp(argv[i], "--inputs-pc") && i + 1 < argc) {   /* 1.6.0: hex pcs, comma-separated */
+            char *p = argv[++i];
+            while (*p && NINP_PCS < 16) { char *e; unsigned long x = strtoul(p, &e, 16); if (e == p) break; INP_PCS[NINP_PCS++] = (uint32_t)x; p = *e == ',' ? e + 1 : e; }
+            continue; }
+        if (!strcmp(argv[i], "--inputs-index") && i + 1 < argc) { INP_INDEX0 = atol(argv[++i]); continue; }   /* 1.6.0: the lines the original took before the state */
         if (!strcmp(argv[i], "--inputs-v") && i + 1 < argc) { const char *w = argv[++i], *c = strchr(w, ':'); INP_VLO = atoi(w); INP_VHI = c ? atoi(c + 1) : INP_VLO; continue; }
         if (!strcmp(argv[i], "--skip-stack") && i + 1 < argc) { H_SLOW_SKIP = (uint32_t)strtoul(argv[++i], 0, 0); continue; }
         if (!strcmp(argv[i], "--range")) {                       /* 1.5.3: one or more START:LEN[h] */
@@ -278,6 +292,7 @@ int main(int argc, char **argv) {
                         "first breakpoint hit on lines 0-99 (VAHL_INPUTS_V) - if that is the next frame, pass --inputs-first %ld "
                         "(arek trace inputs-frame ORIG.vtr prints it)\n", (long)(t0 / HOST_HPOS), (long)H_FRAME0, (long)H_FRAME0 + 1);
     if (INP_VLO >= 0 && INP_FIRST >= 0 && H_FRAME0 > INP_FIRST) INP_IDX = H_FRAME0 - INP_FIRST;   /* the lines the original took before the state */
+    if (INP_VLO >= 0 && INP_INDEX0 >= 0) INP_IDX = INP_INDEX0;   /* 1.6.0: counted in the original's trace (arek trace inputs-index): frames without a hit in the window took none */
     if (NINP) apply_input(0);
     if (!setjmp(DONE)) {
         if (entry != TICK_PC) fprintf(stderr, "note: the state's pc %x is not TICK_PC %x; the run starts in HOST_ENTRY\n", entry, (unsigned)TICK_PC);

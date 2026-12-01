@@ -949,6 +949,11 @@ def cmd_trace(a):
             return 1
         print(f)
         return
+    if a.what == 'inputs-index':                  # 1.6.0 (ABTA G10): the lines the original took before a frame (host_trace --inputs-index)
+        if a.frame is None:
+            raise ValueError('trace inputs-index ORIG.vtr --frame F')
+        print(trace.inputs_index(a.file, a.frame, [int(x) for x in a.inputs_v.split(':')] if a.inputs_v else (0, 99)))
+        return
     if a.what == 'pack':
         if not a.other:
             raise ValueError('trace pack IN OUT')
@@ -1302,7 +1307,8 @@ def build_parser():
     s.set_defaults(fn=cmd_diff)
 
     s = sp.add_parser('trace', help='continuous trace of the original (patched VAHeadless)')
-    s.add_argument('what', choices=['run', 'show', 'regs', 'audio', 'compare', 'pack', 'bus', 'targets', 'pcs', 'filter', 'pairdiff', 'inputs-frame'])
+    s.add_argument('what', choices=['run', 'show', 'regs', 'audio', 'compare', 'pack', 'bus', 'targets', 'pcs', 'filter', 'pairdiff', 'inputs-frame',
+                                    'inputs-index'])
     s.add_argument('file', help='trace file (written by run, read by show); regs: a reglog, audio: an audlog')
     s.add_argument('other', nargs='?', help='compare/pairdiff: the rebuild trace; pack/filter: the output file; targets: the code image; pcs: the host\'s --pclog file')
     s.add_argument('--base', type=A, default=0, help='targets/pcs: address of the image')
@@ -1334,7 +1340,7 @@ def build_parser():
     s.add_argument('--reg', nargs='*', help='regs: only these registers, e.g. DMACON AUD0VOL')
     s.add_argument('--buslog', help='run: chip bus use per line, CPU waits and blits here (buslog patch)')
     s.add_argument('--bus-frames', metavar='FIRST:LAST', help='run: frames the bus log covers (default all)')
-    s.add_argument('--frame', type=int, help='bus: the slot map of this frame, one line per raster line')
+    s.add_argument('--frame', type=int, help='bus: the slot map of this frame, one line per raster line; inputs-index: the state\'s frame')
     s.add_argument('--reglog-regs', metavar='SPEC', help='run: registers --reglog records, hex, e.g. 0e0-0f6,08e,090,180-1be')
     s.add_argument('--shots', metavar='PREFIX', help='run: the picture of every frame in --shot-frames (PREFIX_<frame>.png)')
     s.add_argument('--shot-frames', metavar='FIRST:LAST[:STEP][,N,...]', help='run: frames --shots covers; 1.0.36: several windows or single '

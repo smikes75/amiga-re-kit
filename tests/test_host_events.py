@@ -880,3 +880,56 @@ def test_a_copper_interrupt_has_the_coppers_time_with_the_model(tmp_path, monkey
         assert w(0x4002) >= 4 and w(0x4010) >> 8 == 0x50, (w(0x4002), hex(w(0x4010)))
         at.append(w(0x4010) & 0xff)
     assert 0x44 + 22 <= at[0] <= 0x44 + 22 + 30 and 28 <= at[1] - at[0] <= 52, at   # entry: 44 clocks after the request reached the pins and an instruction ended
+
+
+@pytest.mark.parametrize('at_l3', [False, True])
+def test_input_lines_at_the_originals_breakpoints(tmp_path, at_l3):
+    """1.6.0 (ABTA KIT-GAP G10): the emulator takes an input line at the first hit of ANY of its breakpoints on lines 0-99 -
+    Tower Assault's VBL entry ($C008CA, line 0), whose handler reads JOY1DAT before the tick ($C00ACE, line ~59). The host
+    took it at TICK_PC: the handler saw every input a frame late. `--inputs-pc` names the pcs (the original's breakpoints).
+    Here the handler (line 0) copies JOY1DAT into COLOR00, the tick is at line 50."""
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    HOST, BUS = os.path.dirname(host.__file__), os.path.dirname(bus.__file__)
+    main = ('4df900dff000' '3d7cc020009a'                 # lea $dff000,a6; move.w #$c020,$9a(a6)
+            '0c39003200dff006' '66f6'                     # loop: cmpi.b #50,$dff006; bne.s loop
+            '4e71'                                        # tick: nop                                 TICK_PC $1016
+            '0c39003200dff006' '67f6'                     # w: cmpi.b #50,$dff006; beq.s w
+            '60e8')                                       # bra.s loop
+    l3 = '33f900dff00c00dff180' '33fc002000dff09c' '4e73'   # move.w JOY1DAT,COLOR00; ack VERTB; rte
+    img = bytearray(0x2000)
+    for at, hx in ((0x1000, main), (0x1100, l3)):
+        b = bytes.fromhex(hx)
+        img[at:at + len(b)] = b
+    src, _, _ = recomp.generate(bytes(img), 0, auto=[0x1000, 0x1100], timing=True, bus_table=True)
+    (tmp_path / 'game.c').write_text(src)
+    exe = tmp_path / 'host_trace'
+    subprocess.run([cc, '-O1', '-I', BUS, '-I', HOST, '-I', str(tmp_path), '-DGAME_SRC="game.c"', '-DTICK_PC=0x1016u',
+                    '-DHOST_IPL_MODEL=1', '-DHOST_ENTRY=f_001000', '-DHOST_L3=f_001100', os.path.join(HOST, 'arek_host_trace.c'),
+                    os.path.join(BUS, 'arek_bus.c'), os.path.join(BUS, 'arek_bus_vamiga.c'), '-lm', '-o', str(exe)], check=True)
+    st = tmp_path / 'state'
+    st.mkdir()
+    ram = bytearray(0x80000)
+    ram[:len(img)] = img
+    (st / 'chip.bin').write_bytes(ram)
+    (st / 'slow.bin').write_bytes(bytes(0x80000))
+    (st / 'creg.bin').write_bytes(bytes(512))
+    (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7f000\n2000 300 0 1000\nfe 0 0 0 0 5500\n100\n')
+    (tmp_path / 'inp.txt').write_text('\nR\nL\nU\nD\nRU\n')
+    r = subprocess.run([str(exe), str(st), str(tmp_path / 'o.vtr'), '6', str(tmp_path / 'inp.txt'), '--inputs-first', '101',
+                        '--inputs-v', '0:99', '--reglog', str(tmp_path / 'reg.bin'), '--reglog-regs', '180']
+                       + (['--inputs-pc', '1100,1016'] if at_l3 else []), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    seen = [(f, rv & 0xffff) for f, bv, rv, pc in struct.iter_unpack('<4I', (tmp_path / 'reg.bin').read_bytes())]
+    joy = {'': 0, 'R': 3, 'L': 0x300, 'U': 0x100, 'D': 1, 'RU': 0x103}
+    want = ['', 'R', 'L', 'U', 'D'] if at_l3 else ['', '', 'R', 'L', 'U']   # at the tick: a frame late
+    assert [f for f, x in seen][:5] == [101, 102, 103, 104, 105] and [x for f, x in seen][:5] == [joy[k] for k in want], seen
+
+
+def test_the_lines_the_original_took_before_a_state():
+    """1.6.0: `arek trace inputs-index` - one line in every frame with a hit inside the window, none in a frame without
+    (Tower Assault frames 8513 and 8514: the VBL at lines 136 and 117)."""
+    from arek.headless import trace
+    recs = [{'kind': 'VTR2', 'frame': f, 'v': v} for f, v in ((10, 0), (10, 59), (11, 0), (12, 136), (13, 117), (14, 3), (15, 0))]
+    assert trace.inputs_index(recs, 15) == 3 and trace.inputs_index(recs, 12) == 2 and trace.inputs_index(recs, 15, (0, 200)) == 5

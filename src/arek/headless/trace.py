@@ -83,6 +83,20 @@ def inputs_first_frame(src, window=(0, 99)):
     return None
 
 
+def inputs_index(src, frame, window=(0, 99)):
+    """1.6.0 (ABTA KIT-GAP G10): how many lines of ``--inputs`` the original took before ``frame`` - one in every frame
+    with a breakpoint hit inside the input window, none in a frame without (Tower Assault's VBL at line 136 in frame 8513).
+    For ``host_trace --inputs-index`` from a state captured in ``frame``. The trace must hold the hits from the arming on."""
+    lo, hi = window
+    took = set()
+    for r in (records(src) if isinstance(src, (str, bytes, bytearray, memoryview)) else src):
+        if r['frame'] >= frame:
+            break
+        if r['kind'] != 'VTW2' and lo <= r['v'] <= hi:
+            took.add(r['frame'])
+    return len(took)
+
+
 def records(src):
     """Yield one dict per record from a trace file path or bytes:
     ``kind, addr, hit, frame, v, h, sr, d[8], a[8], pc, ranges{start: bytes}``,

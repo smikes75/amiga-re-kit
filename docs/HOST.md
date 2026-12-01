@@ -491,6 +491,16 @@ Measured on Tower Assault's level 1 (state at frame 8900, `lv1.st`; ABTA KIT-GAP
 frame 8902 equal to vAmiga (the VBL took `beq` instead of `tst.w`, the stacked PC $C0A39E for $C0A398) - 1 282 passes
 of the loop, the VBL and the tick equal (1.5.2: 2); the next difference is in frame 8902's VBL handler (10 colour clocks).
 
+### Input lines at the original's breakpoints (`--inputs-pc`, `--inputs-index`, 1.6.0)
+
+`arek trace run --inputs` takes the next line at the first hit of ANY of its breakpoints on lines 0-99 of a frame. Tower
+Assault traces with breakpoints at its VBL entry ($C008CA, line 0) and its tick ($C00ACE, line ~59); the VBL handler
+reads JOY1DAT before the tick, so a host that took the line at TICK_PC saw every input a frame late (ABTA KIT-GAP G10).
+`host_trace ... --inputs-v 0:99 --inputs-pc c008ca,c00ace` takes it at the first pass of any of these pcs (inside
+interrupts too), as the original. A frame without a hit in the window takes no line (Tower Assault frames 8513 and 8514,
+the VBL at lines 136 and 117): from a state captured in frame F, `--inputs-index $(arek trace inputs-index ORIG.vtr
+--frame F)` starts at the line the original had reached (6 299 for Tower Assault's level 1, not F - first = 6 301).
+
 ### `host_trace --range` (1.5.3)
 
 `host_trace STATE OUT.vtr FRAMES ... --range START:LEN[h] ...` writes these ranges instead of 0:MEMSZ and slow RAM (hex,

@@ -7,6 +7,17 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.6.0 (2026-12-01)
+
+- Input lines at the original's breakpoints (ABTA KIT-GAP G10). `arek trace run --inputs` takes the next line at the
+  first hit of any of its breakpoints on lines 0-99; Tower Assault's VBL entry ($C008CA, line 0) reads JOY1DAT before
+  the tick ($C00ACE, line ~59), and host_trace, taking the line at TICK_PC, saw every input a frame late (frame 8908:
+  another branch at $C1BA1C). New: `host_trace --inputs-pc PC[,PC...]` - the line at the first pass of any of them in
+  the window, inside interrupts too; `--inputs-index N` - the lines the original took before the state, counted by the
+  new `arek trace inputs-index ORIG.vtr --frame F` (a frame without a hit in the window takes none: Tower Assault's
+  level-1 state has 6 299, not frame - first = 6 301). Tests: the handler sees the line of its own frame with
+  --inputs-pc and the previous one at the tick; the count over frames without a hit.
+
 ## 1.5.3 (2026-12-01)
 
 - Bitplane DMA switched on within a line (ABTA KIT-GAP G7, part 2). Tower Assault's logo: the Copper writes BPLCON0
