@@ -302,7 +302,10 @@ static void h_voices_bus(void) {                                /* 1.0.93: the v
     H_VBUS.rd16 = h_vrd16; H_VBUS.ctx = 0; H_VBUS.chipmask = 0xfffffffeu;   /* 1.0.94: the whole address (chip RAM or the host's memory) */
     memset(H_VOWN, 0, sizeof H_VOWN);
 }
-static void h_audio_irq(void *ctx, int ch, double t) { (void)ctx; (void)t; H_INTREQ |= (uint16_t)(0x80 << ch); }   /* AUDx: level 4 (HOST_L4) */
+/* AUDx: level 4 (HOST_L4). 1.7.1 (ABTA KIT-GAP G14): at the model's time t (vAmiga's AUDxIR + DMA_CYCLES(1)), not at the
+ * instruction boundary where the host ran Paula up to now - the request looked up to an instruction late on the IPL
+ * pins, and the level-4 handler came an instruction later (Tower Assault V50, frame 8930: after the jsr, +16 colour clocks) */
+static void h_audio_irq(void *ctx, int ch, double t) { (void)ctx; h_irq_mark(); H_INTREQ |= (uint16_t)(0x80 << ch); H_EVT_T = t; h_irq_mark(); }
 
 /* 1.0.64 (SWIV: a wave table the game rewrites while a channel loops over it): Paula's events were run at instruction
  * boundaries, so a word whose slot lies inside an instruction was fetched after that instruction's stores - also the
@@ -446,11 +449,17 @@ static uint32_t h_bus_word(ArekBus *b, long rs, long prev, int pk, int np) {
     { int ln = (int)(rs / HOST_HPOS); if (ln > ARD_NEXT) ard_until(ln); }
     long lo = prev >= 0 && prev < rs ? prev : rs - 16;   /* no earlier cycle in this frame: 16 slots back */
     if (lo < -1) lo = -1;
+    static int dbg = -1; if (dbg < 0) dbg = getenv("HOST_OOB_DEBUG") ? atoi(getenv("HOST_OOB_DEBUG")) : 0;   /* 1.7.1: the slots the word was looked for in */
+    if (dbg) fprintf(stderr, "oob frame %ld read slot %ld (line %ld h %ld) prev %ld kind %d np %d:", H_FRAME0 + H_FRAME, rs, rs / b->hpos, rs % b->hpos, prev, pk, np);
+    if (dbg > 1) { fprintf(stderr, " [around"); for (long s = rs - 6; s <= rs + 4; s++) { uint32_t w = 0; int r = h_oob_dma(b, s, &w); fprintf(stderr, " %ld:%d%s%04x", s % b->hpos, b->own[s], r > 0 ? "=" : r < 0 ? "?" : "-", w); }
+                   fprintf(stderr, " fpt_v %d next %d bpl", ARD_FPT_V, ARD_NEXT); for (int k = 0; k < 6; k++) fprintf(stderr, " %06x/%06x", ARD_FPT[k], ARD_BPL[k]); fprintf(stderr, "]"); }
     for (long s = rs; s > lo; s--) {
-        uint32_t w; int r = h_oob_dma(b, s, &w);
-        if (r > 0) { H_DBUS = w; return w; }
+        uint32_t w = 0; int r = h_oob_dma(b, s, &w);
+        if (dbg) fprintf(stderr, " %ld:%d%s%04x", s % b->hpos, b->own[s], r > 0 ? "=" : r < 0 ? "?" : "-", r > 0 ? w : 0);
+        if (r > 0) { H_DBUS = w; if (dbg) fprintf(stderr, "\n"); return w; }
         if (r < 0) H_OOB_GUESS++;
     }
+    if (dbg) fprintf(stderr, " -> %s\n", prev >= 0 && pk == AREK_BUS_K_DATA ? "data word" : "prefetch");
     if (prev >= 0 && pk == AREK_BUS_K_DATA) return H_DBUS;
     H_DBUS = rd16_raw(H_OOB_PC + 2u + 2u * (uint32_t)np) & 0xffffu;   /* the prefetched word */
     return H_DBUS;
@@ -465,7 +474,11 @@ uint32_t oob_read_hook(uint32_t a) {
     double t0 = b->last_t0; long prev = b->prev_slot; int pk = b->prev_kind, np = h_bus_np(b);
     arek_glue_set_time(arek_bus_undo_last(b)); if (!b->pat_on && b->in_da) b->in_da--;   /* no slot, no wait: 2 colour clocks */
     { double tc = ceil(t0); arek_glue_slow(tc + 2 - t0); }
-    return h_bus_word(b, (long)ceil(t0) + b->slotoff - 1, prev, pk, np);   /* the last slot whose DMA came before the read */
+    /* 1.7.1 (ABTA KIT-GAP G13): the read's own slot counts - Moira reads one colour clock into the bus cycle (sync(2),
+     * access), Agnus has run that slot's DMA by then. Tower Assault V31, frame 8915: the prefetch in slot 108, the read
+     * at 110 gives BPL5's word fetched in 110 ($199E), the host took 109's (BPL3, $0000). tests/test_host_oob.py's 768
+     * reads give the same words either way. */
+    return h_bus_word(b, (long)ceil(t0) + b->slotoff, prev, pk, np);
 }
 #endif
 /* 1.5.2 (Alien Breed: Tower Assault, ABTA KIT-GAP G7): a read of a write-only custom register (all but $002-$01E and
@@ -772,7 +785,9 @@ static void h_enter_pre(M68 *m, uint32_t pc, int level) {
     m->a[7] -= 4; wr16_raw(m->a[7], pc >> 16); wr16_raw(m->a[7] + 2, pc & 0xffff);
     m->a[7] -= 2; wr16_raw(m->a[7], sr);
     m->srhi = (m->srhi & ~0x0700u) | 0x2000u | ((uint32_t)level << 8);
-    if (getenv("HOST_IRQ_DEBUG") && H_IRQS < 12) fprintf(stderr, "irq level %d frame %ld t %.1f intreq %04x pc %06x\n", level, H_FRAME, h_now(), H_INTREQ, pc);
+    { static long dbg = -1; if (dbg < 0) dbg = getenv("HOST_IRQ_DEBUG") ? (atol(getenv("HOST_IRQ_DEBUG")) > 1 ? atol(getenv("HOST_IRQ_DEBUG")) : 12) : 0;   /* 1.7.1: HOST_IRQ_DEBUG=N, the first N (1: 12) */
+      if (H_IRQS < dbg) { double t = h_now(); fprintf(stderr, "irq level %d frame %ld line %d h %.1f intreq %04x pc %06x pend_t %.1f poll_t %.1f\n", level, H_FRAME0 + H_FRAME,
+                                (int)(t / HOST_HPOS), t - (double)(int)(t / HOST_HPOS) * HOST_HPOS, H_INTREQ, pc, H_PEND_T[level] - H_PAULA.frame_base, H_POLL_T - H_PAULA.frame_base); } }
     H_IRQS++; H_IRQ_DEPTH++;
 }
 static void h_enter_post(void) { H_IRQ_DEPTH--; }

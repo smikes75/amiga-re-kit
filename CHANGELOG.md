@@ -7,6 +7,21 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.7.1 (2026-12-01)
+
+- A read of unmapped memory sees the DMA of its own slot (ABTA KIT-GAP G13). Moira reads one colour clock into the bus
+  cycle; the host took the slot before. Tower Assault V31, frame 8915: BPL5's $199E in vAmiga, BPL3's $0000 in the host,
+  two object tables apart a frame later; fixed: all 111 records to frame ~8956 equal with whole-RAM hashes.
+  tests/data/floating_bus5.s (5 lowres planes: reads in a bitplane's slot): 767 of 768 vAmiga words (650 before); the
+  one left, a read on the frame's last line, is open.
+- An audio interrupt request comes at the Paula model's time (ABTA KIT-GAP G14). h_audio_irq set INTREQ without a time,
+  so the request counted from the instruction boundary where the host ran Paula up to now - the level-4 handler up to an
+  instruction late. V50, frame 8930: after a jsr instead of before it (+16 colour clocks), an object's graphics apart in
+  frame 8936; fixed: the run goes the original's way to frame 9190 (442 records). tests/data/aud_irq.s: all 512 vAmiga
+  records (time and stacked PC; 43 before).
+- `HOST_OOB_DEBUG=1|2` (where a floating-bus read looked), `HOST_IRQ_DEBUG=N` (the first N interrupt entries with the
+  request's and the IPL sample's times).
+
 ## 1.7.0 (2026-12-01)
 
 - A level still pending at a handler's rte is taken at once (ABTA KIT-GAP G11). Tower Assault's VBL handler raises

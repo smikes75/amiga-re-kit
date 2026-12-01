@@ -510,6 +510,27 @@ interrupted; ABTA KIT-GAP G11) and recorded the pc reached after the rte before 
 tests/data/irq_after_rte.s: 71 colour clocks from the handler's last VHPOSR read to the next entry, the same stacked PC,
 in all 341 records on vAmiga - and now in the host.
 
+### A read in a DMA slot; an audio request's time (1.7.1)
+
+A read of unmapped memory sees the DMA of its own slot: Moira reads one colour clock into the bus cycle (`sync(2)`, then
+the access), and Agnus has run that slot by then (ABTA KIT-GAP G13: Tower Assault V31, frame 8915 - the prefetch in slot
+108, the read at 110 gives BPL5's word fetched there, $199E; the host took slot 109's, BPL3's $0000, and two object tables
+went apart a frame later). With 4 lowres planes a read never starts in a bitplane's slot (tests/data/floating_bus.s: the
+same 768 words either way); tests/data/floating_bus5.s has 5: 767 of 768 (650 with the slot before). The one left reads
+on the frame's last line (vAmiga $0000, the host the prefetched word) and is open. `HOST_OOB_DEBUG=1` prints the slots
+each read looked in, `=2` the words around it and the bitplane pointers.
+
+An audio interrupt request (level 4) is on the IPL pins from the Paula model's time (vAmiga's AUDxIR + DMA_CYCLES(1)) -
+it was taken from the instruction boundary where the host ran Paula up to now, up to an instruction late (ABTA KIT-GAP
+G14: V50, frame 8930 - the level-4 handler after a jsr instead of before it, +16 colour clocks, an object's graphics
+apart six frames later). tests/data/aud_irq.s: AUD3 blocks of 3 words at period 123, a main loop of mixed instructions,
+the handler stores VHPOSR and the stacked PC - all 512 vAmiga records (43 before). `HOST_IRQ_DEBUG=N` prints the first N
+interrupt entries (1: 12) with the request's and the IPL sample's times.
+
+Known: a blit's writes land earlier than vAmiga's (a record taken while a blit runs - V50's VBL at line 0 during a blit
+started on line 311 - shows its rows written; the next record agrees); a level taken inside a wait loop the translation
+runs as one step (`btst #6,DMACONR` / `bne`) can stack the loop's other instruction (same time, another PC).
+
 ### The input line at a capture (`@input`, 1.7.0)
 
 `arek trace run --inputs ... --capture-at F` records where VAHL_INPUTS stood at the stop: cpu.json `inputs_taken` (lines
