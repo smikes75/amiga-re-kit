@@ -7,6 +7,23 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.5.0 (2026-12-01)
+
+- The floating bus (ABTA KIT-GAP G6): `arek recomp --oob bus`. Alien Breed: Tower Assault reads $2A25E0 in levels 20,
+  30, 31, 33, 41, 46 and 47 (`move.w (a3),d0 / andi.w #63,d0 / cmp.w #59,d0`); nothing answers there on an A500 and
+  vAmiga gives the word last on the bus ($0240, $FFFF, $E7FF in frames 8445-8465). `--oob stop` ended the run, `--oob
+  zero` gave 0 and the state went apart. Now a read of unmapped memory gives what vAmiga gives (Memory::dataBus): the
+  CPU's last bus cycle - the prefetched word at pc + 2 + 2 * (program-stream reads before the access, from the bus
+  pattern) or the value of its last operand read or write - unless DMA moved a word after it: bitplane (the display
+  model's pointers at that line's fetch), sprite and Copper (the bus map records each slot's address, `ArekBus.dma_at`),
+  audio (Paula's word), disk. The read takes no slot and does not wait (2 colour clocks); a byte read takes the low
+  byte. The bus model keeps the kind of the CPU's last two cycles (`kind_next / last_kind / prev_kind`) and the
+  instruction's program-stream reads (`pat_np`); the runtime calls `BUS_VALUE` on every CPU access and `OOB_READ16`
+  for an unmapped word (only in `--oob bus` builds; `stop` and `zero` translations are as before). Measured with a
+  synthetic disk (tests/data/floating_bus.s: 4 bitplanes, a sprite, audio, the Copper; 768 reads of $200000 in eight
+  forms, one per line, across the frame) on vAmiga: prefetch 214, bitplane 355, the written word 33, sprite 8, audio 2,
+  byte and Copper 156 - the host (HOST_IPL_MODEL) gives all 768 words and the VHPOSR after each equal.
+
 ## 1.4.0 (2026-12-01)
 
 - User mode: two stack pointers (ABTA KIT-GAP G4). Alien Breed: Tower Assault runs in user mode from its loader on

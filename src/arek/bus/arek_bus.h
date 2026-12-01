@@ -80,7 +80,17 @@ typedef struct ArekBus {
     struct { int on, busy, phase, pc, lockD; uint32_t left, bt; const uint8_t *prog; } bl;
     int bls;
     uint32_t in_n, in_l, in_da, in_pre, in_tail;   /* in_tail (1.0.47): accesses the instruction makes at its END, after its remaining internal clocks */
+    /* 1.5.0 (Alien Breed: Tower Assault, ABTA KIT-GAP G6 - the floating bus): what the CPU's last bus cycles were and
+     * what DMA moved in a slot, for a read of unmapped memory (it gives the word last on the bus, arek_host.h) */
+    uint8_t kind_next, last_kind, prev_kind;   /* AREK_BUS_K_*: the next access's kind (the caller sets it), the last two accesses' */
+    int pat_np;                /* 0x80 items (program-stream reads) of the instruction's pattern run so far */
+    uint32_t *dma_at;          /* NULL, or the caller's maxlines * hpos array: per slot the address a DMA word came from
+                                  (the frame map: Copper, sprites; the caller: audio, disk), AREK_BUS_AT_* */
 } ArekBus;
+#define AREK_BUS_K_PREFETCH 0      /* a read of the program stream */
+#define AREK_BUS_K_DATA 1          /* an operand read or write */
+#define AREK_BUS_AT_NONE 0xffffffffu   /* the slot is held without a transfer (the Copper's COP_JMP1, COP_VBLANK) */
+#define AREK_BUS_AT_VAL 0x80000000u    /* bit 31: the low 16 bits are the word itself (a disk word, an audio word) */
 
 /* Zalozeni: own = pole maxlines * hpos bajtu volajiciho, regs = registry volajiciho (0x100 slov), rd16 + ctx = cteni chip RAM. */
 void arek_bus_init(ArekBus *b, int hpos, int lines, int maxlines, uint8_t *own, uint16_t *regs, arek_bus_rd16_fn rd16, void *ctx);
@@ -126,6 +136,8 @@ static inline void arek_bus_cpu_write(ArekBus *b, uint32_t off) { uint32_t i = (
  * map was worked out again. Needs journal_on. */
 int arek_bus_cpu_reg(ArekBus *b, uint32_t off, uint16_t v, uint32_t now);
 static inline void arek_bus_mark(ArekBus *b, uint32_t k, uint8_t who) { if (k < (uint32_t)(b->maxlines * b->hpos) && !b->own[k]) b->own[k] = who; }
+/* 1.5.0: a slot's DMA word (an address or AREK_BUS_AT_VAL | word) for the floating bus - kept when dma_at is set */
+static inline void arek_bus_at(ArekBus *b, uint32_t k, uint32_t at) { if (b->dma_at && k < (uint32_t)(b->maxlines * b->hpos)) b->dma_at[k] = at; }
 
 /* vnitrni (arek_bus_vamiga.c) */
 void arek_bus_frame_map(ArekBus *b);

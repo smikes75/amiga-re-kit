@@ -61,6 +61,7 @@ static uint8_t ARD_HR[ARD_LINES];                      /* 1 = the line was drawn
 static int ARD_PICTURE = 1;                            /* 1.0.86 (SWIV KIT-GAPS 19): 0 = no pixels - the Copper, the DMA slots, the sprite lines and the
                                                           hooks (ard_line_cb, ard_spr_cb, ard_fetch_cb) run on, ARD_PIX / ARD_PIXH keep the last picture */
 static int ARD_NEXT = 0;                               /* the next line to draw */
+static uint32_t ARD_FPT[6]; static int ARD_FPT_V = -1;  /* 1.5.0: the bitplane pointers the last drawn line's fetch started from, and its line (the floating bus) */
 static uint8_t ARD_RGB[ARD_SHOT_W * ARD_SHOT_H * 3];
 static uint8_t ARD_PAL[0x2000][3];
 static int ARD_READY = 0;
@@ -343,7 +344,8 @@ static void ard_line(int v) {
                 nw = (ddfstop - ddfstrt) / 8 + 1; if (hr) nw *= 2; if (nw > 64) nw = 64;
                 if (n > (hr ? 4 : 6)) n = hr ? 4 : 6;
                 for (int k = 0; k < n; k++) for (int i = 0; i < nw; i++) words[k][i] = ard_rd(ARD_BPL[k] + 2 * i);
-                uint32_t pt[6]; for (int k = 0; k < n; k++) pt[k] = ARD_BPL[k];
+                uint32_t pt[6]; for (int k = 0; k < n; k++) pt[k] = ARD_FPT[k] = ARD_BPL[k];
+                ARD_FPT_V = v;
                 for (int k = 0; k < n; k++) { int16_t mod = (int16_t)ARD_R[((k % 2 == 0) ? 0x108 : 0x10a) >> 1]; ARD_BPL[k] = (ARD_BPL[k] + 2 * nw + mod) & 0x1ffffe; }
                 uint16_t con1 = ARD_R[0x102 >> 1]; int start = 2 * ddfstrt + 17, ofs = 2 * (ddfstrt & 7);
                 if (hr) { start = 2 * ddfstrt + 9; ofs = 0; }   /* hires $3C = lowres $38: the same first pixel */

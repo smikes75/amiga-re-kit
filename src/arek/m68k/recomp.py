@@ -225,6 +225,28 @@ void cia_write_hook(uint32_t a, uint8_t v);   /* (A13 low, even bytes), register
 #ifndef OOB_READ
 #define OOB_READ 0u
 #endif
+/* 1.5.0 (Alien Breed: Tower Assault, ABTA KIT-GAP G6): generate(oob='bus') - a read of unmapped memory gives the word
+   last on the bus, as vAmiga's floating bus does (MEM.UNMAPPING_TYPE FLOATING, its default): the CPU's last bus cycle
+   (the prefetched word or the data it read or wrote) or a word DMA moved in a slot between. The host works it out
+   (oob_read_hook, arek_host.h, -DOOB_HOOK); a runtime without a host gives the last data word the CPU moved. A byte
+   read takes the word's low byte (vAmiga peek8 of unmapped memory: (u8)dataBus); a write is dropped, its word stays
+   on the bus. */
+#ifndef OOB_FLOAT
+#define OOB_FLOAT 0
+#endif
+#if OOB_FLOAT && defined(OOB_HOOK)
+uint32_t oob_read_hook(uint32_t a);
+void bus_value_hook(uint32_t v);
+#define OOB_READ16(a) oob_read_hook(a)
+#define BUS_VALUE(v) bus_value_hook(v)
+#elif OOB_FLOAT
+static uint32_t OOB_LASTW = 0;
+#define OOB_READ16(a) ((void)(a), OOB_LASTW)
+#define BUS_VALUE(v) (OOB_LASTW = (uint32_t)(v) & 0xffffu)
+#else
+#define OOB_READ16(a) ((void)(a), (uint32_t)OOB_READ)
+#define BUS_VALUE(v) ((void)0)
+#endif
 #define ADDR24(a) ((a) & 0xffffffu)
 static inline uint32_t chip_at(uint32_t a) { return a < CHIP_MIRROR ? a % MEMSZ : 0xffffffffu; }   /* chip RAM offset, or none */
 static long OOB_COUNT = 0;
@@ -236,8 +258,13 @@ static void oob(uint32_t a) {
     for (int i = 0; i < n; i++) if (seen[i] == (a & ~0x3ffu)) return;      /* one line per KB */
     if (n >= 64) return;                                                   /* at most 64 lines */
     seen[n++] = a & ~0x3ffu;
+#if OOB_FLOAT
+    fprintf(stderr, "access outside the modelled RAM (MEMSZ %x, SLOWBASE %x SLOWSZ %x): %08x - reads the floating bus, writes dropped\n",
+            MEMSZ, SLOWBASE, SLOWSZ, a);
+#else
     fprintf(stderr, "access outside the modelled RAM (MEMSZ %x, SLOWBASE %x SLOWSZ %x): %08x - reads %x, writes dropped\n",
             MEMSZ, SLOWBASE, SLOWSZ, a, OOB_READ);
+#endif
 #else
     fprintf(stderr, "access outside the modelled RAM (MEMSZ %x, SLOWBASE %x SLOWSZ %x): %08x\n",
             MEMSZ, SLOWBASE, SLOWSZ, a);
@@ -315,17 +342,24 @@ static uint32_t rd8_raw(uint32_t a) {
     uint32_t c = chip_at(a);
     if (c != 0xffffffffu) { FR_MARK(c, WRLOG[c]); return MEM[c]; }
     uint8_t *p = slow_at(a);
-    if (!p) { oob(a); return OOB_READ & 0xff; }
+    if (!p) { oob(a); return OOB_READ16(a) & 0xff; }
 #if SLOWSZ
     FR_MARK(MEMSZ + (uint32_t)(p - SLOW), SLOWLOG[p - SLOW]);
 #endif
     return *p;
 }
-static uint32_t rd8(uint32_t a) { BUS_ACCESS(a); return rd8_raw(a); }
+static uint32_t rd8(uint32_t a) { BUS_ACCESS(a); uint32_t v = rd8_raw(a); BUS_VALUE(v); return v; }
 static uint32_t rd16_raw(uint32_t a) {   /* the blitter's own reads (run_blit) go through here: they are not CPU accesses */
     a = ADDR24(a);
     if (CUSTOM(a)) return hw_read(a & 0x1fe);
     if (a + 1 < MEMSZ) { FR_MARK(a, WRLOG[a]); FR_MARK(a + 1, WRLOG[a + 1]); return (MEM[a] << 8) | MEM[a + 1]; }
+#if OOB_FLOAT
+    if (chip_at(a) == 0xffffffffu && !slow_at(a)
+#ifdef CIA_HOOK
+        && !CIA(a)
+#endif
+       ) { oob(a); return OOB_READ16(a) & 0xffffu; }   /* 1.5.0: one word off the bus, not two bytes */
+#endif
     return (rd8_raw(a) << 8) | rd8_raw(a + 1);
 }
 #ifdef AREK_FIRSTREAD
@@ -345,7 +379,7 @@ static void arek_fr_dump(void) {          /* "lo hi kinds" per run of bytes with
 }
 __attribute__((constructor)) static void arek_fr_init(void) { if (getenv("AREK_FIRSTREAD")) atexit(arek_fr_dump); }
 #endif
-static uint32_t rd16(uint32_t a) { BUS_ACCESS(a); return rd16_raw(a); }
+static uint32_t rd16(uint32_t a) { BUS_ACCESS(a); uint32_t v = rd16_raw(a); BUS_VALUE(v); return v; }
 static uint32_t rd32(uint32_t a) { return (rd16(a) << 16) | rd16(a + 2); }
 static void wr8_raw(uint32_t a, uint32_t v) {
     a = ADDR24(a);
@@ -364,13 +398,13 @@ static void wr8_raw(uint32_t a, uint32_t v) {
     PROF_WRITE(MEMSZ + (a - SLOWBASE));
 #endif
 }
-static void wr8(uint32_t a, uint32_t v) { BUS_ACCESS(a); wr8_raw(a, v); }
+static void wr8(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xff); wr8_raw(a, v); }
 static void wr16_raw(uint32_t a, uint32_t v) {
     a = ADDR24(a);
     if (CUSTOM(a)) { hw_write(a & 0x1fe, v); return; }
     wr8_raw(a, v >> 8); wr8_raw(a + 1, v);
 }
-static void wr16(uint32_t a, uint32_t v) { BUS_ACCESS(a); wr16_raw(a, v); }
+static void wr16(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xffff); wr16_raw(a, v); }
 static void wr32(uint32_t a, uint32_t v) { wr16(a, v >> 16); wr16(a + 2, v); }
 
 /* Blitter v rezimu oblasti: A/B/C -> D podle minterm tabulky (BLTCON0 bity 7-0),
@@ -2101,8 +2135,10 @@ def generate(data, base, funcs=(), auto=(), lo=0, hi=None, with_main=False, flow
     (timing.bus_table_entry) for the bus model (bus/arek_bus_glue.h, -DTICK_HOOK -DBUS_HOOK); the
     runtime always has the hooks BUS_ACCESS (every CPU access to the chip bus), BUS_BLIT and
     BUS_BBUSY, empty unless BUS_HOOK is defined. Not for lib modules.
-    ``oob``: what an access outside the modelled RAM does - ``'stop'`` (exit 3, the default) or
-    ``'zero'`` (reads give 0, writes are dropped, one note per KB, the driver reports ``oob N``).
+    ``oob``: what an access outside the modelled RAM does - ``'stop'`` (exit 3, the default),
+    ``'zero'`` (reads give 0, writes are dropped, one note per KB, the driver reports ``oob N``) or
+    ``'bus'`` (1.5.0: as ``'zero'``, but a read gives the word last on the bus - the A500's floating
+    bus as vAmiga has it; the host works it out, docs/HOST.md).
     A refusal raises Unsupported with the first frontier as its text and all of them in
     ``.frontiers`` (decoder.frontier), so one run lists every place that needs a Flow entry.
     ``memsz``: chip RAM bytes from 0 (default 512 KB); ``slow``: (base, size) of slow RAM, e.g.
@@ -2170,8 +2206,8 @@ def generate(data, base, funcs=(), auto=(), lo=0, hi=None, with_main=False, flow
             cfg[e] = ins
         if found:
             raise Unsupported(first, found)
-    if oob not in ('stop', 'zero'):
-        raise ValueError("oob is 'stop' or 'zero'")
+    if oob not in ('stop', 'zero', 'bus'):
+        raise ValueError("oob is 'stop', 'zero' or 'bus'")
     if resume and profile:
         raise ValueError('--profile counts through the C frames that --resume drops')
     g = Gen(data, base, list(funcs), cfg, flow, timing, profile, cover is not None, cover_in_tick, bus_table, resume)
@@ -2200,8 +2236,10 @@ def generate(data, base, funcs=(), auto=(), lo=0, hi=None, with_main=False, flow
     mem = ''
     if flow.lib and (memsz is not None or slow is not None):
         raise ValueError('memsz/slow belong to the main translation, not to a --lib module')
-    if oob == 'zero' and not flow.lib:
+    if oob in ('zero', 'bus') and not flow.lib:
         mem += '#define OOB_ZERO 1\n'
+    if oob == 'bus' and not flow.lib:
+        mem += '#define OOB_FLOAT 1\n'
     if resume and not flow.lib:
         mem += '#define AREK_RESUME 1\n'
     if memsz is not None:

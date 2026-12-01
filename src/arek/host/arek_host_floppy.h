@@ -192,7 +192,7 @@ static void hfl_dma(HFloppy *f, double t, long slot, int dry) {
     if ((f->dmacon & 0x0210) != 0x0210) return;
     if (!(f->dsklen & 0x3fff) || f->state != 2 || f->fifocnt < 2) return;
     f->fifocnt -= 2; uint16_t w = (uint16_t)((f->fifo >> (8 * f->fifocnt)) & 0xffff);
-    if (slot >= 0) arek_bus_mark(arek_glue_bus(), (uint32_t)slot, AREK_BUS_DISK);
+    if (slot >= 0) { arek_bus_mark(arek_glue_bus(), (uint32_t)slot, AREK_BUS_DISK); arek_bus_at(arek_glue_bus(), (uint32_t)slot, AREK_BUS_AT_VAL | w); }   /* 1.5.0: the word for the floating bus */
     if (!dry) { wr8_raw(f->dskpt, (uint32_t)(w >> 8)); wr8_raw(f->dskpt + 1, (uint32_t)(w & 0xff)); f->words++; }
     f->dskpt += 2;
     if (!(--f->dsklen & 0x3fff)) {

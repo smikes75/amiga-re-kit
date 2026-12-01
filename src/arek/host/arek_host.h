@@ -103,6 +103,7 @@ static uint32_t H_IRQ_PRE = 0, H_IRQ_CYC = 44, H_IRQ_ACC = 7;   /* interrupt ent
 static int    H_CIA_A = 4, H_CIA_B = 4, H_IRQ_E = -1;           /* E clock: a CIA access costs H_CIA_A + ((H_CIA_B - phase) mod 10) CPU clocks */
 static FILE  *H_CIA_LOG = 0, *H_OWN_DUMP = 0;
 static uint32_t H_PC = 0;
+static uint32_t H_OOB_PC = 0;            /* 1.5.0: the instruction the bus model runs (H_PC moves into a handler taken at its start) */
 static void (*h_frame_cb)(void) = 0;
 static void (*h_frame_done_cb)(void) = 0;
 static void (*h_wr_cb)(uint32_t off, uint32_t v) = 0;
@@ -329,6 +330,9 @@ static void host_init(double t0) {
     if (getenv("HOST_IRQ_E")) H_IRQ_E = atoi(getenv("HOST_IRQ_E"));
     if (getenv("HOST_LINES")) { H_LINES = atoi(getenv("HOST_LINES")); H_LOF = H_LINES == 313; H_LINES_FORCED = 1; }
     arek_glue_init(HOST_HPOS, H_LINES, HOST_MAXLINES, OWN, CREG, h_rd16cb, 0);
+#if OOB_FLOAT
+    { static uint32_t AT[HOST_MAXLINES * HOST_HPOS]; memset(AT, 0xff, sizeof AT); arek_glue_bus()->dma_at = AT; }   /* 1.5.0: the DMA words for the floating bus */
+#endif
     arek_glue_frame(H_LINES);
     arek_glue_set_time(t0);
     { ArekBus *b = arek_glue_bus(); if (b->cop_int >= 0 && t0 >= b->cop_int) H_COP_DONE = 1;
@@ -391,6 +395,66 @@ static void host_display_init(void) {
         if ((off >= 0x080 && off <= 0x086) || (off >= 0x08e && off <= 0x094) || (off >= 0x0e0 && off <= 0x10a) || (off >= 0x120 && off <= 0x1be)) ard_write(off, CREG[i]); }
     ard_frame_start(); ARD_NEXT = (int)(h_now() / HOST_HPOS); ARD_LAST = H_LINES - 1;
 }
+
+/* 1.5.0 (Alien Breed: Tower Assault, ABTA KIT-GAP G6): the floating bus. A read of an address no memory answers
+ * (recomp --oob bus) gives what vAmiga gives (MEM.UNMAPPING_TYPE FLOATING, its default): Memory::dataBus, the word the
+ * last bus cycle moved - the CPU's (a prefetch, an operand read or write) or Agnus's (a bitplane, sprite, Copper, audio
+ * or disk word). The access does not wait for a free slot (vAmiga does not ask Agnus for the bus) and takes 2 colour
+ * clocks. The word: the last DMA transfer in the slots after the CPU's previous bus cycle and before the read's own
+ * slot (whether that slot counts the measurement does not tell: both gave the same 768 words), else that cycle's - a
+ * prefetch read the word at pc + 2 + 2 * (the instruction's program-stream reads so far), a data cycle moved the word
+ * bus_value_hook kept. A bitplane word comes from the display
+ * model (its pointers at the fetch of that line; the Copper's writes on the current line before the slot are not seen),
+ * the others from the bus map (ArekBus.dma_at). A blitter's slot is not known: the word before it is taken and the read
+ * counted (H_OOB_GUESS). Measured: a synthetic disk reads $200000 in 768 places of a frame with 4 bitplanes, a sprite,
+ * an audio channel and the Copper (tests/test_host_oob.py) - every word equal to vAmiga's. */
+#if OOB_FLOAT
+static uint32_t H_DBUS = 0;              /* the last word a CPU data cycle moved */
+static long H_OOB_N = 0, H_OOB_GUESS = 0;
+void bus_value_hook(uint32_t v) { H_DBUS = v & 0xffffu; }
+static int h_oob_dma(ArekBus *b, long s, uint32_t *w) {   /* the word DMA moved in slot s: 1 a word, 0 none, -1 not known */
+    uint8_t o = b->own[s];
+    if (o >= AREK_BUS_BITPLANE && o < AREK_BUS_BITPLANE + 6) {
+        int H = b->hpos, v = (int)(s / H), k = o - AREK_BUS_BITPLANE, n = 0;
+        for (long q = (long)v * H; q <= s; q++) if (b->own[q] == o) n++;
+        uint32_t pt;
+        if (v == ARD_FPT_V) pt = ARD_FPT[k];
+        else if (v >= ARD_NEXT) pt = ARD_BPL[k];
+        else return -1;
+        *w = rd16_raw((pt + 2u * (uint32_t)(n - 1)) & b->chipmask) & 0xffffu; return 1;
+    }
+    if (o == AREK_BUS_COPPER || (o >= AREK_BUS_SPRITE && o < AREK_BUS_SPRITE + 8) || (o >= AREK_BUS_AUDIO && o < AREK_BUS_AUDIO + 4) || o == 3) {
+        uint32_t at = b->dma_at ? b->dma_at[s] : AREK_BUS_AT_NONE;
+        if (at == AREK_BUS_AT_NONE) return o == AREK_BUS_COPPER ? 0 : -1;
+        *w = (at & AREK_BUS_AT_VAL) ? (at & 0xffffu) : (rd16_raw(at & b->chipmask) & 0xffffu); return 1;
+    }
+    if (o == AREK_BUS_BLITTER) return -1;
+    return 0;                                            /* free, refresh, the CPU, the Copper's blocked clock */
+}
+uint32_t oob_read_hook(uint32_t a) {
+    (void)a;
+    ArekBus *b = arek_glue_bus();
+    H_OOB_N++;
+    if (!AREK_GLUE.ready || b->last_slot < 0) return H_DBUS;
+    double t0 = b->last_t0; long prev = b->prev_slot; int pk = b->prev_kind, np = b->pat_on ? b->pat_np : (b->in_l > 0 ? (int)b->in_l - 1 : 0);   /* without the patterns: the instruction's words before it */
+    arek_glue_set_time(arek_bus_undo_last(b)); if (!b->pat_on && b->in_da) b->in_da--;   /* no slot, no wait: 2 colour clocks */
+    { double tc = ceil(t0); arek_glue_slow(tc + 2 - t0); }
+    long rs = (long)ceil(t0) + b->slotoff - 1;           /* the last slot whose DMA came before the read */
+    { long cap = (long)b->maxlines * b->hpos; if (rs >= cap) rs = cap - 1; }
+    { double ta = H_PAULA.frame_base + (double)rs + 1; arek_paula_run(&H_PAULA, ta); }
+    { int ln = (int)(rs / HOST_HPOS); if (ln > ARD_NEXT) ard_until(ln); }
+    long lo = prev >= 0 && prev < rs ? prev : rs - 16;   /* no earlier cycle in this frame: 16 slots back */
+    if (lo < -1) lo = -1;
+    for (long s = rs; s > lo; s--) {
+        uint32_t w; int r = h_oob_dma(b, s, &w);
+        if (r > 0) { H_DBUS = w; return w; }
+        if (r < 0) H_OOB_GUESS++;
+    }
+    if (prev >= 0 && pk == AREK_BUS_K_DATA) return H_DBUS;
+    H_DBUS = rd16_raw(H_OOB_PC + 2u + 2u * (uint32_t)np) & 0xffffu;   /* the prefetched word */
+    return H_DBUS;
+}
+#endif
 
 /* the runtime's hooks: custom registers it does not model, every register write, the CIAs */
 #ifdef HOST_FLOPPY                       /* 1.0.53: drive DF0 and the disk controller, for a game that reads the disk with its own loader */
@@ -825,6 +889,7 @@ void tick_hook(M68 *m, uint32_t pc, uint32_t clocks) {
     if (h_pc_cb) h_pc_cb(m, pc);          /* before an interrupt is accepted: as the emulator's breakpoint (pc reached) */
     { long n0 = H_IRQS; host_irq(m, pc);
       if (H_IRQS != n0 && h_pc_cb) h_pc_cb(m, pc); }   /* after the rte the pc is reached again: the breakpoint fires twice */
+    H_OOB_PC = pc;
     arek_glue_insn(pc, clocks);
 }
 

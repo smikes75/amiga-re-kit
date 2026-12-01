@@ -448,6 +448,28 @@ supervisor stack (`sr_super`), and `move.l usp,An` reads `osp`. A host's own cod
 swap). Without `@sp` (a zeroed `M68`, an older state) there is one stack, exactly as before 1.4.0 - a game that stays
 in supervisor mode is not touched either way.
 
+### Reads of unmapped memory: the floating bus (`recomp --oob bus`, 1.5.0)
+
+On an A500 nothing answers at $200000-$BFFFFF (outside chip, slow RAM, the CIAs and the custom chips); vAmiga gives
+such a read `Memory::dataBus` - the word the last bus cycle moved (MEM.UNMAPPING_TYPE FLOATING, its default). Tower
+Assault reads $2A25E0 in some levels and gets $0240 (the prefetched `andi.w`), $FFFF or $E7FF (bitplane words).
+`--oob stop` (the default) ends the run there, `--oob zero` gives 0, `--oob bus` gives the same word as vAmiga:
+
+- the CPU's last bus cycle: a prefetch read the word at pc + 2 + 2 * (the instruction's program-stream reads before
+  this access) - `move.w (a3),d0` the next word, `move.w $200000,d0` the word after its address; an operand read or
+  write moved its value (`move.w d2,-(a1)` then a read gives D2), a byte its low half;
+- unless DMA moved a word after that cycle and before the read: a bitplane word (the display model's pointers), a
+  sprite or Copper word (the bus map's `dma_at`), an audio word (Paula), a disk word. A blitter's word is not known: the
+  model takes the word before it and counts the read in `H_OOB_GUESS`;
+- the read takes no slot and does not wait (vAmiga does not ask Agnus for the bus): 2 colour clocks. A byte read gives
+  the word's low byte; a write is dropped and its word stays on the bus.
+
+Measured with `tests/data/floating_bus.s` (4 bitplanes, a sprite, an audio channel, the Copper; 768 reads of $200000 in
+8 forms across the frame, one per line): the host with `-DHOST_IPL_MODEL=1` gives the same 768 words and the same VHPOSR
+after each as vAmiga 899da5d. Without HOST_IPL_MODEL the program-stream reads are counted from the instruction's words
+(coarser). A translation without a host (the verification driver) gives the last data word the CPU moved. Limits: a
+Copper write to a bitplane pointer on the read's own line, before the read, is not seen.
+
 ## Instruction times equal to the original's: `-DHOST_IPL_MODEL=1` (1.0.50 - 1.0.60)
 
 Without the switch a host is exact in frames and close in lines: an interrupt is taken at the first instruction end

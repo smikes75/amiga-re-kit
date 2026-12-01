@@ -1255,8 +1255,9 @@ def build_parser():
                    'the instruction bodies stay as without --cover')
     s.add_argument('--bus-table', action='store_true', help='the bus table (words, extra accesses, flags per translated instruction, in segments) for the bus model '
                    '(bus/arek_bus_glue.h, build with -DTICK_HOOK -DBUS_HOOK)')
-    s.add_argument('--oob', choices=['stop', 'zero'], default='stop',
-                   help="an access outside the modelled RAM: stop (exit 3) or zero (reads 0, writes dropped, 'oob N' reported)")
+    s.add_argument('--oob', choices=['stop', 'zero', 'bus'], default='stop',
+                   help="an access outside the modelled RAM: stop (exit 3), zero (reads 0, writes dropped, 'oob N' reported) "
+                        "or bus (1.5.0: as zero, a read gives the word last on the bus - the floating bus, docs/HOST.md)")
     s.add_argument('--memsz', type=AH, help='chip RAM bytes from 0 (default 0x80000)')
     s.add_argument('--slow', metavar='BASE:SIZE', help='slow RAM, hex, e.g. c00000:80000; the driver '
                    'takes SLOW.bin SLOWOUT.bin as arguments 5 and 6')

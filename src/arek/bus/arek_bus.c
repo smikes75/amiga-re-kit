@@ -32,6 +32,7 @@ double arek_bus_access(ArekBus *b, double tt) {
     { uint32_t lim = (uint32_t)(b->lines * b->hpos) + (uint32_t)b->hpos; if (lim < cap) cap = lim; }
     uint32_t t = (uint32_t)tt; if ((double)t < tt) t++; t += b->slotoff;
     b->prev_t0 = b->last_t0; b->prev_slot = b->last_slot; b->last_t0 = tt; b->last_slot = -1;
+    b->prev_kind = b->last_kind; b->last_kind = b->kind_next; b->kind_next = AREK_BUS_K_PREFETCH;   /* 1.5.0 */
     b->acc_t[3] = b->acc_t[2]; b->acc_t[2] = b->acc_t[1]; b->acc_t[1] = b->acc_t[0]; b->acc_t[0] = tt;
     /* 1.0.56: the host's other DMA (the disk's slots, marked a little ahead of the CPU's time) must be in the map before
      * the blitter passes - a CPU access can wait for a blit for lines, and the blit then took the disk's slots */
@@ -86,7 +87,7 @@ double arek_bus_frame_carry(ArekBus *b, double t) {
 
 double arek_bus_undo_last(ArekBus *b) {
     if (b->last_slot >= 0 && b->own[b->last_slot] == AREK_BUS_CPU) { b->own[b->last_slot] = AREK_BUS_FREE; b->cpu_n--; }
-    double t = b->last_t0; b->last_t0 = b->prev_t0; b->last_slot = b->prev_slot; b->prev_slot = -1;
+    double t = b->last_t0; b->last_t0 = b->prev_t0; b->last_slot = b->prev_slot; b->prev_slot = -1; b->last_kind = b->prev_kind;
     b->acc_t[0] = b->acc_t[1]; b->acc_t[1] = b->acc_t[2]; b->acc_t[2] = b->acc_t[3]; return t;
 }
 
@@ -103,6 +104,8 @@ static double arek_pat_run(ArekBus *b, double t, int to_data) {
         uint8_t x = b->pat[b->pat_i];
         if (x == 0x81 && to_data) return t;
         b->pat_i++;
+        if (x == 0x80) b->pat_np++;
+        else if (x == 0x81) b->kind_next = AREK_BUS_K_DATA;   /* 1.5.0: a data cycle the translation did not ask for */
         if (x == 0x80 || x == 0x81) t = arek_pat_access(b, t);
         else if (x == 0xfe) { if (b->pat_v > 0) t += b->pat_v * 0.5; }
         else t += x * 0.5;
@@ -113,7 +116,7 @@ double arek_bus_pat_begin(ArekBus *b, double t, const uint8_t *p, uint32_t clock
     t = arek_bus_insn_end(b, t);
     int fixed = 0;
     for (int i = 0; i < p[0]; i++) { uint8_t x = p[3 + i]; fixed += (x == 0x80 || x == 0x81) ? 4 : x == 0xfe ? 0 : x; }
-    b->pat = p + 3; b->pat_n = p[0]; b->pat_i = 0; b->pat_pj = p[1] == 255 ? -1 : p[1]; b->pat_pd = p[2]; b->pat_acc = 0;
+    b->pat = p + 3; b->pat_n = p[0]; b->pat_i = 0; b->pat_pj = p[1] == 255 ? -1 : p[1]; b->pat_pd = p[2]; b->pat_acc = 0; b->pat_np = 0;
     b->pat_v = (int)clocks - fixed; b->pat_on = 1;
     b->pat_poll = t + (b->pat_pj < 0 ? b->pat_pd * 0.5 : 0);
     return arek_pat_run(b, t, 1);
@@ -141,11 +144,11 @@ double arek_bus_insn(ArekBus *b, double t, uint32_t cycles, uint32_t accesses, u
 double arek_bus_data(ArekBus *b, double t) {
     if (b->pat_on) {                                         /* 1.0.55: the pattern's next data cycle (none left: the translation made an access the 68000 does not) */
         t = arek_pat_run(b, t, 1);
-        if (b->pat_i < b->pat_n) { b->pat_i++; t = arek_pat_access(b, t); }
+        if (b->pat_i < b->pat_n) { b->pat_i++; b->kind_next = AREK_BUS_K_DATA; t = arek_pat_access(b, t); }
         return t;
     }
     if (b->in_defer >= 2 && b->in_da == b->in_defer - 1) { b->in_defer = 0; b->in_l++; t = arek_bus_access(b, t); }   /* read, PREFETCH, write */
-    b->in_da++; return arek_bus_access(b, t);
+    b->in_da++; b->kind_next = AREK_BUS_K_DATA; return arek_bus_access(b, t);
 }
 double arek_bus_slow(ArekBus *b, double t, double cck) {
     if (b->pat_on) return t + cck;                           /* 1.0.55: the host took the pattern's data cycle back (arek_bus_undo_last) and spends its own time */

@@ -141,7 +141,7 @@ static inline void arek_paula_step(ArekPaula *p, ArekPaulaChan *c, int ch, doubl
             c->req = c->req2; c->req2 = AREK_PAULA_NONE;
             if (quiet) { arek_paula_mark_at(p, ch, tf - p->bus->hpos); }
             uint16_t w = quiet ? c->dat : p->bus->rd16(p->bus->ctx, c->ptr & p->bus->chipmask);
-            if (!quiet) p->fetches++;
+            if (!quiet) { p->fetches++; double rel = tf - p->frame_base; if (rel >= 0) arek_bus_at(p->bus, (uint32_t)rel, AREK_BUS_AT_VAL | w); }   /* 1.5.0: the word for the floating bus */
             c->ptr += 2;
             arek_paula_dat(p, c, ch, tf, w, quiet);
         } else {                                              /* the period event */

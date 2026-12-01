@@ -41,7 +41,7 @@ void arek_bus_frame_map(ArekBus *b) {
         if (((od_ ^ nd_) & 0x30) && (nd_ & 0x20) && (v < 25 || v >= NL - 1)) for (int n_ = 0; n_ < 8; n_++) { BSpr *p_ = &S[n_]; \
             for (int q_ = 0; q_ < 2; q_++) { int s_ = 0x15 + 4 * n_ + 2 * q_; \
                 if (s_ < (int)(hh) + 2 || (int)v != (p_->st ? p_->ve : b->spr_ve0[n_])) continue; \
-                uint32_t w_ = b->rd16(b->ctx, p_->ptr); p_->ptr += 2; L[s_] = (uint8_t)(16 + n_); \
+                uint32_t w_ = b->rd16(b->ctx, p_->ptr); arek_bus_at(b, v * H + (uint32_t)s_, p_->ptr); p_->ptr += 2; L[s_] = (uint8_t)(16 + n_); \
                 if (!q_) p_->vs = (p_->vs < 0 ? 0 : (p_->vs & 0x100)) | (int)(w_ >> 8); \
                 else { p_->vs = (p_->vs < 0 ? 0 : (p_->vs & 0xff)) | (int)((w_ & 4) << 6); p_->ve = (int)((w_ >> 8) | ((w_ & 2) << 7)); p_->st = 1; p_->on = 0; } } } } while (0)
 #define AREK_JOURNAL(at) while (ji < b->jn && b->jt[ji] <= (uint32_t)(at)) { uint32_t jr = b->jreg[ji]; uint16_t jv = b->jval[ji]; ji++; \
@@ -78,11 +78,11 @@ void arek_bus_frame_map(ArekBus *b) {
             else {
                 if (p->st && (int)v == p->vs) p->on = 1;
                 if (p->st && (int)v == p->ve) { p->on = 0; fetch = 1; }   /* at VSTOP whatever the sprite did (1.0.62) */
-                else if (p->on) { if (s1 < sp_lim) { L[s1] = 16 + n; p->ptr += 2; } if (s2 < sp_lim) { L[s2] = 16 + n; p->ptr += 2; } continue; }
+                else if (p->on) { if (s1 < sp_lim) { L[s1] = 16 + n; arek_bus_at(b, v * H + s1, p->ptr); p->ptr += 2; } if (s2 < sp_lim) { L[s2] = 16 + n; arek_bus_at(b, v * H + s2, p->ptr); p->ptr += 2; } continue; }
             }
             if (fetch) {
                 uint32_t pos = b->rd16(b->ctx, p->ptr), ctl = b->rd16(b->ctx, p->ptr + 2); p->ptr += 4;
-                if (s1 < sp_lim) L[s1] = 16 + n; if (s2 < sp_lim) L[s2] = 16 + n;
+                if (s1 < sp_lim) { L[s1] = 16 + n; arek_bus_at(b, v * H + s1, p->ptr - 4); } if (s2 < sp_lim) { L[s2] = 16 + n; arek_bus_at(b, v * H + s2, p->ptr - 2); }
                 p->vs = (pos >> 8) | ((ctl & 4) << 6); p->ve = (ctl >> 8) | ((ctl & 2) << 7); p->st = 1; p->on = 0;
                 if (v >= 26) { if (p->vs == (int)v) p->on = 1; if (p->ve == (int)v) p->on = 0; }   /* the registers compare at once (1.0.62): VSTART on this very line - data from the next one */
             }
@@ -111,7 +111,7 @@ void arek_bus_frame_map(ArekBus *b) {
                 }
             }
             /* copper (vAmiga CopperEvents): kazdy krok ceka na volnou sbernici, FETCH/REQ jen v sudem taktu, dalsi krok za 2 takty */
-            if (v == 0 && h == 0 && den && (dma & 0x80)) { L[0] = 24; cst = 1; cnext = 2; continue; }   /* COP_VBLANK: copper list 1 */
+            if (v == 0 && h == 0 && den && (dma & 0x80)) { L[0] = 24; arek_bus_at(b, 0, AREK_BUS_AT_NONE); cst = 1; cnext = 2; continue; }   /* COP_VBLANK: copper list 1 */
             if (!(den && (dma & 0x80)) || cst == 0 || (int)(v * H + h) < cnext) continue;
             int freeb = (L[h] == 0);
             if (h == 0xe0 && freeb && cst != 6) { L[h] = 26; freeb = 0; }
@@ -119,10 +119,10 @@ void arek_bus_frame_map(ArekBus *b) {
             case 1:   /* FETCH */
                 if (!freeb) { cnext = v * H + h + 1; break; }
                 cact = 1;
-                L[h] = 24; c1 = b->rd16(b->ctx, cp); cp += 2; cst = (c1 & 1) ? 3 : 2; cnext = v * H + h + 2; break;
+                L[h] = 24; arek_bus_at(b, v * H + h, cp); c1 = b->rd16(b->ctx, cp); cp += 2; cst = (c1 & 1) ? 3 : 2; cnext = v * H + h + 2; break;
             case 2:   /* MOVE */
                 if (!freeb) { cnext = v * H + h + 1; break; }
-                L[h] = 24; c2 = b->rd16(b->ctx, cp); cp += 2; cst = 1; cnext = v * H + h + 2;
+                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = b->rd16(b->ctx, cp); cp += 2; cst = 1; cnext = v * H + h + 2;
                 { uint32_t reg = c1 & 0x1fe;
                   /* 1.0.47 (SWIV KIT-GAP 1; vAmiga Copper::isIllegalAddress, OCS): a MOVE below $40 stops the Copper until the
                    * next frame, one to $40-$7E does unless CDANG is set - a list of zeros (MOVE #0,$000) took every other
@@ -146,9 +146,9 @@ void arek_bus_frame_map(ArekBus *b) {
                 break;
             case 3:   /* WAIT_OR_SKIP: druhe slovo */
                 if (!freeb) { cnext = v * H + h + 1; break; }
-                L[h] = 24; c2 = b->rd16(b->ctx, cp); cp += 2; cst = (c2 & 1) ? 7 : 4; cnext = v * H + h + 2; break;
+                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = b->rd16(b->ctx, cp); cp += 2; cst = (c2 & 1) ? 7 : 4; cnext = v * H + h + 2; break;
             case 10:  /* COP_JMP1: the bus is allocated (when it is free), not needed; from $E0 the next step comes a clock later */
-                if (freeb) L[h] = 24;
+                if (freeb) { L[h] = 24; arek_bus_at(b, v * H + h, AREK_BUS_AT_NONE); }
                 cst = 11; cnext = v * H + h + (h == 0xe0 ? 1 : 2); break;
             case 11:  /* COP_JMP2: a free cycle, then the list's address */
                 if (!freeb) { cnext = v * H + h + 1; break; }

@@ -27,7 +27,7 @@ demo, [About](https://smikes75.github.io/amiga-re-kit/about.html),
 - **Superfrog** (Team17, 1993): the whole game playable at
   https://arek.fun/superfrog/ with your own four disks; Magic Woods 1–2
   verified against the original with a recorded run.
-- **The kit:** version 1.4.0 on PyPI, 2910 tests. Extracted from five game
+- **The kit:** version 1.5.0 on PyPI, 2914 tests. Extracted from five game
   rebuilds (S.W.I.V., Turrican II, Superfrog, Alien Breed, Alien Breed II)
   and made game-agnostic: one Python package (`arek`), one command line
   (`arek`), and an **MCP server** (`arek-mcp`) so an AI assistant can drive
@@ -47,7 +47,7 @@ stay on your machine, referenced from a git-ignored `local.conf`.
 
 ```sh
 pip install "amiga-re-kit[mcp,web]"  # from PyPI; or from a checkout: pip install -e ".[mcp,dev]"
-python -m pytest                    # 2910 tests: synthetic data + CPU timings measured on Moira
+python -m pytest                    # 2914 tests: synthetic data + CPU timings measured on Moira
 arek --help
 ```
 
@@ -101,6 +101,7 @@ arek recomp  intro.bin --base 0x41d5c --auto 0x41d5c --lib --prefix in_:41d5c:4c
 arek recomp  main.bin --base 0x20700 --auto 0x20700 --timing --profile --main -o game.c   # then AREK_PROFILE=p.txt ./game ...
 arek profile p.txt --by clocks                         # which routines to rewrite or replace (--extern) first
 arek recomp  main.bin --base c00000 --auto c00000 --cover --oob zero --out game.c   # coverage bitmap; reads outside RAM give 0
+arek recomp  main.bin --base c00000 --auto c00000 --timing --bus-table --oob bus --out game.c   # 1.5.0: unmapped reads give the floating bus (vAmiga's word)
 arek cover   run1.cov run2.cov game.c.cover.json       # what the runs never executed (union of seeds; routines least covered first)
 arek fuzz    --seed 3 --frames 30000 --start 320 --out build/in3.txt   # random input: the emulator (--inputs) and the rebuild alike
 arek recomp  main.bin --base 0x20700 --auto 0x21234 --timing \

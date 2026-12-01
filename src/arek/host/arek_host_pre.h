@@ -8,6 +8,7 @@
 #define BUS_HOOK 1
 #define HW_HOOK 1
 #define CIA_HOOK 1
+#define OOB_HOOK 1                       /* 1.5.0: recomp --oob bus reads the floating bus from the host (oob_read_hook) */
 #define AREK_GLUE_NO_TICK 1
 #define main recomp_main
 #endif
