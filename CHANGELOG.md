@@ -7,6 +7,29 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.5.3 (2026-12-01)
+
+- Bitplane DMA switched on within a line (ABTA KIT-GAP G7, part 2). Tower Assault's logo: the Copper writes BPLCON0
+  $C204 in slot 132 of line 0 (after 32 sprite MOVEs), vAmiga fetches hires 4 planes from 136 to the window's end; the
+  bus map decided the line's fetch at DDFSTRT (no planes then). The window now opens at DDFSTRT without planes too and a
+  BPLCON0 written inside it (Copper or CPU, + 4) changes the planes from there. Tower Assault's boot to frame 2599:
+  113 358 of 113 361 passes equal to vAmiga (1.5.2: 1 806); the rest is the loader's disk timing and frame 2599's VBL.
+- The field and the master clock of a capture (ABTA KIT-GAP G8). Tower Assault's level 1 from a capture: the VBL took
+  `beq` instead of `tst.w` of a wait loop (stacked PC $C0A39E for $C0A398, entry at (0,34) on both). Three causes, all
+  measured: the host made every field long again without LACE (G35) - vAmiga keeps LOF, Tower Assault plays on
+  312-line frames after its logo's interlace (now as vAmiga; HOST_LOF_LONG=1 for the old rule); the E clock's phase was
+  worked out as 2 x frame (every frame long) - now on the absolute axis, put on the emulator's master clock by the
+  state's `@clock` (SWIV's captures: 0 apart, nothing changes; Tower Assault's: 1 591 951 colour clocks, the phase 2
+  off); `@audio`'s PERFIN was the master clock taken as the host's axis (1.6 million colour clocks back, channel 0's
+  words a line early) - now its distance from the capture's clock. `arek host state` writes `@lof N` and `@clock C`.
+  Measured: Tower Assault's level 1, 1 282 passes of the loop, the VBL and the tick equal to vAmiga (1.5.2: 2); frame
+  8902's VBL equal; the next difference is in its VBL handler (10 colour clocks).
+- `host_trace --range START:LEN[h] ...` (ABTA KIT-GAP G9): the record holds the ranges asked for, as `arek trace run
+  --range` - Tower Assault's stacks at the top of slow RAM can be left out (`0:80000h c00000:7f000h c7f000:1000`).
+- Synthetic tests: tests/test_bus_g7.py (BPLCON0 within the window, the state's `@lof` / `@clock`), the audio state
+  with a clock off frame x 71 051, `host_trace --range` (tests/test_host_core.py), the field rule with and without
+  HOST_LOF_LONG.
+
 ## 1.5.2 (2026-12-01)
 
 - Register writes as vAmiga times them (ABTA KIT-GAP G7). Tower Assault's boot went apart from vAmiga at

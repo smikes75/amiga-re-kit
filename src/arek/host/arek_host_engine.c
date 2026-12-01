@@ -244,6 +244,7 @@ API int engine_init(const uint8_t *p, int n) {
     while (ncia < 16 && sscanf(st + k, "%x%n", &cia[ncia], &used) == 1) { ncia++; k += used; }
     sr_set(&E_M, sr, 1); H_INTREQ = (uint16_t)intreq; H_LED_OFF = (pra >> 1) & 1;
     E_ENTRY = entry;
+    H_LOF0 = -1; H_CLOCK0 = -1; host_lof_state(st); host_clock_state(st);   /* 1.5.3: the captured field and master clock (before host_init) */
     host_init(t0);
     if (ncia == 16) host_cia_state(cia);
     host_sp_state(&E_M, st);                                       /* 1.4.0: user and supervisor stacks */

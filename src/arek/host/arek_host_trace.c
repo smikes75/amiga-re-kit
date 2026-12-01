@@ -3,15 +3,18 @@
  *
  *   cc -O2 -I lib -DGAME_SRC='"game.c"' -DTICK_PC=0xc01c72u -DHOST_ENTRY=f_c01c72 -DHOST_L3=f_c13e1c \
  *      arek_host_trace.c arek_bus.c arek_bus_vamiga.c -lm -o host_trace
- *   host_trace STATE_DIR OUT.vtr FRAMES [INPUTS.txt] [--full] [--skip-stack N] [--own FILE] [--pclog FILE PCS.txt]
- *              [--reglog FILE] [--reglog-regs SPEC] [--audlog FILE] [--shots PREFIX FIRST:LAST]
+ *   host_trace STATE_DIR OUT.vtr FRAMES [INPUTS.txt] [--full] [--skip-stack N] [--range START:LEN[h] ...] [--own FILE]
+ *              [--pclog FILE PCS.txt] [--reglog FILE] [--reglog-regs SPEC] [--audlog FILE] [--shots PREFIX FIRST:LAST]
  * A record at every pass of TICK_PC outside an interrupt (the game's tick) and, with HOST_L3_PC, at every entry of the
  * level-3 handler; ranges 0:MEMSZ and SLOWBASE:SLOWSZ as FNV-1a 64 hashes (like --range ...h), with --full the bytes.
  * INPUTS: line k = the keys of frame k (R L U D F S, as arek fuzz writes them); line 0 applies from the start, or with
  * --inputs-first F in the frame numbered F (1.0.46, Turrican II: the original takes line 0 at its first breakpoint hit in the
  * input window after the trace is armed - `arek trace inputs-frame ORIG.vtr` prints that frame; a state taken lower in a
  * frame starts one frame before it, and the lines ran a frame early). Before F the state's own inputs hold.
- * --skip-stack N: the slow RAM hash starts N bytes in (the stack below is not compared). --own: the slot map of every
+ * --skip-stack N: the slow RAM hash starts N bytes in (the stack below is not compared). --range START:LEN[h] ... (1.5.3,
+ * ABTA KIT-GAP G9): the record holds these ranges instead (hex, `h` = an FNV-1a 64 hash, as `arek trace run --range`;
+ * several after one --range or comma-separated; chip and slow RAM, anything else reads 0) - Tower Assault keeps its
+ * stacks at the top of slow RAM: 0:80000h c00000:7f000h c7f000:1000. --own: the slot map of every
  * frame (bus_compare). --pclog: the time of every pass of the listed pcs (per-instruction timing against the original's
  * breakpoints). --reglog / --audlog: the host's register writes and samples in the VAHL_REGLOG / VAHL_AUDLOG layouts
  * (arek parity). --shots: the picture of frames FIRST..LAST as PREFIX_frame.raw (716 x 285 RGB24). No game data. */
@@ -42,6 +45,7 @@ static jmp_buf DONE;
 static FILE *OUTF;
 static long MAXFRAMES, HITS = 0;
 static int FULL = 0;
+static struct { uint32_t start, len; int hashed; } RNG[32]; static int NRNG = 0;   /* 1.5.3: --range */
 static uint32_t H_SLOW_SKIP = 0;
 static char **INP = 0; static long NINP = 0, INP_FIRST = -1;
 static int INP_VLO = -1, INP_VHI = -1; static long INP_IDX = 0, INP_LAST = -1;   /* 1.0.61: --inputs-v */
@@ -53,6 +57,27 @@ static uint64_t fnv(const uint8_t *p, size_t n) {
     return h;
 }
 static void put32(uint32_t v) { fwrite(&v, 4, 1, OUTF); }       /* little endian host */
+static uint8_t rng_byte(uint32_t a) {                            /* chip or slow RAM, else 0 */
+    if (a < MEMSZ) return MEM[a];
+#if SLOWSZ
+    if (a - SLOWBASE < SLOWSZ) return SLOW[a - SLOWBASE];
+#endif
+    return 0;
+}
+static int rng_parse(const char *spec) {                         /* "START:LEN[h][,START:LEN[h]...]": 1 when it was one */
+    const char *p = spec;
+    while (*p) {
+        char *e; unsigned long a = strtoul(p, &e, 16);
+        if (e == p || *e != ':') return 0;
+        const char *q = e + 1; unsigned long n = strtoul(q, &e, 16);
+        if (e == q || !n) return 0;
+        int h = *e == 'h'; if (h) e++;
+        if (*e && *e != ',') return 0;
+        if (NRNG < (int)(sizeof RNG / sizeof RNG[0])) { RNG[NRNG].start = (uint32_t)a; RNG[NRNG].len = (uint32_t)n; RNG[NRNG].hashed = h; NRNG++; }
+        p = *e ? e + 1 : e;
+    }
+    return 1;
+}
 static void record(M68 *m, uint32_t addr) {
     long tt = (long)h_now();
     uint32_t head[24] = { 0x32525456u, addr, (uint32_t)HITS++, (uint32_t)(H_FRAME0 + H_FRAME), (uint32_t)(tt / HOST_HPOS),
@@ -63,7 +88,24 @@ static void record(M68 *m, uint32_t addr) {
 #else
     head[23] = 1;
 #endif
+    if (NRNG) head[23] = (uint32_t)NRNG;
     fwrite(head, 4, 24, OUTF);
+    if (NRNG) {                                                  /* 1.5.3: the ranges asked for */
+        for (int i = 0; i < NRNG; i++) {
+            uint32_t a = RNG[i].start, n = RNG[i].len;
+            put32(a); put32(n | (RNG[i].hashed ? 0x80000000u : 0));
+            if (RNG[i].hashed) {
+                uint64_t h = 0xcbf29ce484222325ull;
+                if (a + n <= MEMSZ) h = fnv(MEM + a, n);
+#if SLOWSZ
+                else if (a >= SLOWBASE && a - SLOWBASE + n <= SLOWSZ) h = fnv(SLOW + (a - SLOWBASE), n);
+#endif
+                else for (uint32_t k = 0; k < n; k++) { h ^= rng_byte(a + k); h *= 0x100000001b3ull; }
+                fwrite(&h, 8, 1, OUTF);
+            } else for (uint32_t k = 0; k < n; k++) { uint8_t b = rng_byte(a + k); fwrite(&b, 1, 1, OUTF); }
+        }
+        return;
+    }
     if (FULL) {
         put32(0); put32(MEMSZ); fwrite(MEM, 1, MEMSZ, OUTF);
 #if SLOWSZ
@@ -165,13 +207,17 @@ static void rdfile(const char *dir, const char *n, void *buf, size_t len) {
     FILE *f = fopen(p, "rb"); if (!f || fread(buf, 1, len, f) != len) { fprintf(stderr, "read %s\n", p); exit(1); } fclose(f);
 }
 int main(int argc, char **argv) {
-    if (argc < 4) { fprintf(stderr, "host_trace STATE_DIR OUT.vtr FRAMES [INPUTS.txt] [--inputs-first FRAME] [--inputs-v LO:HI] [--full] [--skip-stack N] [--own F] [--pclog F PCS] [--reglog F] [--reglog-regs SPEC] [--audlog F] [--shots P A:B]\n"); return 1; }
+    if (argc < 4) { fprintf(stderr, "host_trace STATE_DIR OUT.vtr FRAMES [INPUTS.txt] [--inputs-first FRAME] [--inputs-v LO:HI] [--full] [--skip-stack N] [--range START:LEN[h] ...] [--own F] [--pclog F PCS] [--reglog F] [--reglog-regs SPEC] [--audlog F] [--shots P A:B]\n"); return 1; }
     MAXFRAMES = atol(argv[3]);
     for (int i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "--full")) { FULL = 1; continue; }
         if (!strcmp(argv[i], "--inputs-first") && i + 1 < argc) { INP_FIRST = atol(argv[++i]); continue; }
         if (!strcmp(argv[i], "--inputs-v") && i + 1 < argc) { const char *w = argv[++i], *c = strchr(w, ':'); INP_VLO = atoi(w); INP_VHI = c ? atoi(c + 1) : INP_VLO; continue; }
         if (!strcmp(argv[i], "--skip-stack") && i + 1 < argc) { H_SLOW_SKIP = (uint32_t)strtoul(argv[++i], 0, 0); continue; }
+        if (!strcmp(argv[i], "--range")) {                       /* 1.5.3: one or more START:LEN[h] */
+            int n = 0; while (i + 1 < argc && argv[i + 1][0] != '-' && strchr(argv[i + 1], ':') && rng_parse(argv[i + 1])) { i++; n++; }
+            if (!n) { fprintf(stderr, "--range: START:LEN[h] (hex), e.g. 0:80000h c00000:7f000h c7f000:1000\n"); return 1; }
+            continue; }
         if (!strcmp(argv[i], "--own") && i + 1 < argc) { H_OWN_DUMP = fopen(argv[++i], "wb"); continue; }
         if (!strcmp(argv[i], "--pclog") && i + 2 < argc) {
             R_PCLOG = fopen(argv[++i], "w"); R_PCSET = calloc((MEMSZ >> 1) + (SLOWSZ >> 1) + 1, 1);
@@ -219,6 +265,7 @@ int main(int argc, char **argv) {
     sr_set(&m, sr, 1); H_INTREQ = (uint16_t)intreq;
     H_LED_OFF = (pra >> 1) & 1;
     OUTF = fopen(argv[2], "wb"); if (!OUTF) { perror(argv[2]); return 1; }
+    host_lof_state(rest); host_clock_state(rest);                  /* 1.5.3: the captured field and master clock (before host_init) */
     host_init(t0);
     if (ncia == 16) host_cia_state(cia);
     host_sp_state(&m, rest);                                       /* 1.4.0: user and supervisor stacks */

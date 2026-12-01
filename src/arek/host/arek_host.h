@@ -38,6 +38,8 @@
 #endif
 static int    H_LINES = 313;             /* PAL long frame (LOF 1, VPOSR bit 15); 312 for a short one; with BPLCON0 LACE the fields alternate */
 static int    H_LOF = 1;
+static int    H_LOF0 = -1;               /* 1.5.3: the field of the state (state.txt "@lof N", set by the driver before host_init), -1 = not known */
+static int    H_LOF_LONG = 0;            /* 1.5.3: HOST_LOF_LONG=1 - every field long without LACE, as up to 1.5.2 (G35) */
 static int    H_LINES_FORCED = 0;        /* HOST_LINES given: the frame length stays */
 static uint16_t H_INTREQ = 0;            /* Paula INTREQ (read back as INTREQR) */
 static long   H_FRAME = 0;               /* frames since the host started */
@@ -147,8 +149,13 @@ static inline double h_abs(void) { return H_PAULA.frame_base + h_now(); }
  * is already behind the cycle. What happens in a later slot (the disk's DMA word that raises DSKBLK in slot 7, 9 or 11)
  * is not visible to a read in the slot before it: SWIV's poll loop left its 31st read one pass (13 colour clocks) early */
 static inline double h_acc_abs(void) { return H_CIA_SYNC ? h_abs() - 2 + arek_glue_bus()->slotoff : h_abs(); }
-static double h_ephase(void) { double t2 = 2.0 * h_abs(); return fmod(floor(t2), 10.0); }
-static int64_t h_eticks(void) { return (int64_t)floor(h_abs() / 5.0); }   /* E clock cycles: 10 CPU clocks = 5 CCK; 64 bits - in wasm32 a long passed 2^31 after ~151 000 frames (G47) */
+/* 1.5.3 (ABTA G8): the E clock runs on the emulator's master clock since power-on (vAmiga syncWithEClock: (clock >> 2) % 10);
+ * the host's absolute axis counts frames of 71 051 colour clocks. With "@clock" in state.txt (the capture's master clock)
+ * H_EOFF puts the axis onto the emulator's clock - 0 for a game whose frames were all long, 1 591 951 colour clocks for
+ * Tower Assault's level (short frames after the logo's interlace): its E phase was 2 off */
+static double H_EOFF = 0, H_CLOCK0 = -1;
+static double h_ephase(void) { double t2 = 2.0 * (h_abs() + H_EOFF); return fmod(floor(t2), 10.0); }
+static int64_t h_eticks(void) { return (int64_t)floor((h_abs() + H_EOFF) / 5.0); }   /* E clock cycles: 10 CPU clocks = 5 CCK; 64 bits - in wasm32 a long passed 2^31 after ~151 000 frames (G47) */
 /* the CIAs' timers: counted lazily in E ticks; an underflow reloads the latch, sets the ICR bit and, with the mask bit,
  * raises PORTS (CIA-A) or EXTER (CIA-B); one-shot mode stops the timer */
 static uint8_t *h_cia_icr(int i) { return i ? &H_CIAB_ICR : &H_CIAA_ICR; }
@@ -328,6 +335,8 @@ static void host_init(double t0) {
     if (getenv("HOST_CIA_A")) H_CIA_A = atoi(getenv("HOST_CIA_A"));
     if (getenv("HOST_CIA_B")) H_CIA_B = atoi(getenv("HOST_CIA_B"));
     if (getenv("HOST_IRQ_E")) H_IRQ_E = atoi(getenv("HOST_IRQ_E"));
+    if (H_LOF0 >= 0) { H_LOF = H_LOF0; H_LINES = H_LOF ? 313 : 312; }   /* 1.5.3: the captured field */
+    H_LOF_LONG = getenv("HOST_LOF_LONG") && atoi(getenv("HOST_LOF_LONG"));
     if (getenv("HOST_LINES")) { H_LINES = atoi(getenv("HOST_LINES")); H_LOF = H_LINES == 313; H_LINES_FORCED = 1; }
     arek_glue_init(HOST_HPOS, H_LINES, HOST_MAXLINES, OWN, CREG, h_rd16cb, 0);
     { static uint32_t AT[HOST_MAXLINES * HOST_HPOS]; memset(AT, 0xff, sizeof AT); arek_glue_bus()->dma_at = AT; }   /* 1.5.0: the DMA words for the floating bus (1.5.2: in every build) */
@@ -338,7 +347,8 @@ static void host_init(double t0) {
     arek_paula_init(&H_PAULA, arek_glue_bus(), h_sample, 0);
     H_PAULA.irq_cb = h_audio_irq;
     AREK_GLUE_ACCESS_CB = H_CIA_SYNC ? h_access_cb : 0;
-    arek_paula_frame(&H_PAULA, (double)H_FRAME0 * H_LINES * HOST_HPOS);
+    arek_paula_frame(&H_PAULA, (double)H_FRAME0 * (H_LINES_FORCED ? H_LINES : 313) * HOST_HPOS);   /* 1.5.3: the absolute axis of state.txt (frames of 71 051, as @audio) - a short first field must not move it */
+    H_EOFF = H_CLOCK0 >= 0 ? H_CLOCK0 / 8.0 - h_abs() : 0;            /* 1.5.3: the capture's master clock */
     memset(&H_VBUS, 0, sizeof H_VBUS); h_voices_bus();             /* 1.0.93: the host's voices start silent */
     arek_paula_init(&H_VOICES, &H_VBUS, h_vsample, 0);
     H_VOICES.state_cb = h_vstate;
@@ -485,7 +495,7 @@ int hw_read_hook(uint32_t off, uint32_t *v) {
      * colour clock, the value 4 too low, another branch nine frames later */
     if (H_CIA_SYNC) { ArekBus *bb = arek_glue_bus(); long sl = bb->last_slot >= 0 ? bb->last_slot : tt - 2 + bb->slotoff; if (sl < 0) sl = 0;
         vp = (int)(sl / HOST_HPOS); hp = (int)(sl % HOST_HPOS); }
-    if (vp >= H_LINES) { vp -= H_LINES; if (ARD_R[0x100 >> 1] & 0x0004) lof ^= 1; else if (!H_LINES_FORCED) lof = 1; }
+    if (vp >= H_LINES) { vp -= H_LINES; if (ARD_R[0x100 >> 1] & 0x0004) lof ^= 1; else if (!H_LINES_FORCED && H_LOF_LONG) lof = 1; }
     if (H_CIA_SYNC) { int v0 = vp; hp += 5; if (hp >= HOST_HPOS) { hp -= HOST_HPOS; vp++; } if (vp >= H_LINES) vp = 0; if (hp <= 1) vp = v0; }
     switch (off) {
     case 0x004: *v = (lof << 15) | ((vp >> 8) & 1); return 1;                   /* VPOSR (OCS PAL Agnus id 0) */
@@ -526,6 +536,7 @@ void hw_write_hook(uint32_t off, uint32_t v) {
         if (H_CIA_SYNC && h_now() >= (double)H_LINES * HOST_HPOS && H_LATE_N < (int)(sizeof H_LATE / sizeof H_LATE[0])) { H_LATE[H_LATE_N].off = (uint16_t)off; H_LATE[H_LATE_N].v = (uint16_t)v; H_LATE_N++; }
         else ard_write(off, (uint16_t)v);
     }
+    if (off == 0x02a) H_LOF = (v >> 15) & 1;                   /* 1.5.3: VPOSW's LOF bit - the field's length from the next frame on (vAmiga: at once) */
     if (off == 0x02e) { ard_until((int)(h_now() / HOST_HPOS)); ARD_CDANG = (int)((v >> 1) & 1); arek_glue_bus()->cdang = ARD_CDANG; }   /* 1.0.47: COPCON */
     if (off == 0x096) ard_until((int)(h_now() / HOST_HPOS));   /* the lines before a DMACON write see the old value (the runtime applies it) */
     if (h_wr_cb) h_wr_cb(off, v);
@@ -569,7 +580,10 @@ static void h_cia_wait2(int write) {
         arek_glue_set_time(arek_bus_undo_last(bb)); if (bb->in_da) bb->in_da--;   /* the runtime counted this access as one on the chip bus (bus_access_hook): it is not */
         if (redo) { H_CIA_UNDO_N = H_TICKS; arek_glue_set_time(arek_bus_undo_last(bb)); }   /* the last prefetch comes after this access */
         long clk = (long)floor(2.0 * h_now()) + 2;                             /* the sync is worked out 2 clocks into the bus cycle */
-        int e = (int)(((2 * (H_FRAME0 + H_FRAME) + clk) % 10 + 10) % 10), d = ((2 - e) % 10 + 10) % 10; if (d < 6) d += 10;
+        /* 1.5.3 (ABTA G8): the phase on the absolute axis, where every frame adds its own length (a short frame 141 648 CPU
+         * clocks, 8 mod 10) - 2 x frame + clk took every frame as long: equal for long frames, 4 off a short one */
+        long long ca = (long long)floor(2.0 * (h_abs() + H_EOFF)) + 2;
+        int e = (int)((ca % 10 + 10) % 10), d = ((2 - e) % 10 + 10) % 10; if (d < 6) d += 10; (void)clk;
         if (H_CIA_LOG) fprintf(H_CIA_LOG, "%06x %.1f %d %d\n", H_PC, h_abs(), e, d + 4);
         arek_glue_slow((d + 4) * 0.5);
         if (redo) arek_glue_set_time(arek_bus_access(bb, arek_glue_time()));
@@ -680,7 +694,10 @@ static void host_events(void) {
         if (h_frame_done_cb) h_frame_done_cb();
         ard_frame_start();
         if (ARD_R[0x100 >> 1] & 0x0004) { H_LOF ^= 1; H_LINES = H_LOF ? 313 : 312; }   /* LACE (by the CPU or the Copper, G39): the fields alternate long / short */
-        else if (!H_LINES_FORCED) { H_LOF = 1; H_LINES = 313; }                      /* without LACE every field is long (G35) */
+        else if (!H_LINES_FORCED) { if (H_LOF_LONG) H_LOF = 1; H_LINES = H_LOF ? 313 : 312; }
+        /* 1.5.3 (ABTA KIT-GAP G8): without LACE the field keeps its length (vAmiga Beam: `if (lofToggle) lof = !lof`) - Tower
+         * Assault leaves the logo's interlace in a short field and plays on 312-line frames; up to 1.5.2 every field became
+         * long again (G35, HOST_LOF_LONG=1), one line more a frame, and the VBL took another instruction of a wait loop */
         for (int i = 0; i < H_LATE_N; i++) ard_write(H_LATE[i].off, H_LATE[i].v);   /* 1.0.63: in the new frame - after the Copper took its list and the field's length was decided */
         H_LATE_N = 0;
         ARD_LAST = H_LINES - 1;
@@ -841,6 +858,10 @@ static void host_drive_state(const char *line) {
  * clocks, -1 = none; REQ2 (1.0.64, may be missing): a second request, raised in the capture's line while REQ waits for
  * its slot. After host_init. Without the lines the channels are idle until the game starts them (SWIV, a
  * capture in the desert: 34 audio slots a frame in the original, none in the host, the first difference 33 lines on). */
+/* 1.5.3: state.txt's "@lof N" (arek host state, from the capture's `? agnus beam`): the field the original stood in -
+ * the driver calls this before host_init */
+static void host_clock_state(const char *text) { const char *p = text ? strstr(text, "@clock") : 0; double c; if (p && sscanf(p, "@clock %lf", &c) == 1) H_CLOCK0 = c; }
+static void host_lof_state(const char *text) { const char *p = text ? strstr(text, "@lof") : 0; int n; if (p && sscanf(p, "@lof %d", &n) == 1) H_LOF0 = n ? 1 : 0; }
 static void host_audio_state(const char *text) {
     int any = 0;
     for (const char *p = text; p && (p = strstr(p, "@audio")) != 0; p += 6) {

@@ -225,6 +225,12 @@ def test_the_capture_reads_the_audio_channels_and_the_state_carries_them():
     assert req(True, True, 5, 8) == (4 * 227 + 15, 5 * 227)                # both (a word shorter than a line): this line's slot and the next
     assert req(False, False, 5, 100) == (-1 - 15000 * 71051, -1)
     assert lines[0].startswith('@audio 0 0 0 1 -1 -1 82d8 82d8 ') and host.audio_lines({'beam': meta['beam']}) == []
+    # 1.5.3 (ABTA G8): a game with short frames (Tower Assault after its logo's interlace): the emulator's clock is not
+    # frame x 71 051 any more - PERFIN keeps its distance from the capture's clock on the host's axis
+    import copy
+    a2 = copy.deepcopy(audio); a2[1]['perfin'] -= 8 * 227 * 7000; a2[1]['clock'] -= 8 * 227 * 7000
+    m2 = dict(meta, audio=a2, beam=dict(meta['beam'], clock=meta['beam']['clock'] - 8 * 227 * 7000))
+    assert host.audio_lines(m2)[1].split()[6] == '%d' % (15000 * 71051 + 152 + 699)
     assert os.path.exists(os.path.join(os.path.dirname(trace.__file__), 'patches', 'vamiga-audstate-899da5d.patch'))
     events = {'drive': {'text': {'agnus events': 'Slot Event\nCH0       none\nCH1       CHX_PERFIN    (3,170)   due in 699 DMA cycles\n'}}}
     assert host.audio_playing(events) == [1] and host.audio_playing({}) == []

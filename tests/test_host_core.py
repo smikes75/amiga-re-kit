@@ -77,11 +77,27 @@ def test_host_runs_a_synthetic_game(tmp_path):
     frames = [struct.unpack('>H', x['ranges'][0][0x4002:0x4004])[0] for x in ticks]
     assert counters == list(range(len(ticks))) and frames == [k for k in range(len(ticks))]   # one tick per frame
     assert 'irqs 8' in r.stderr and 'io_unknown 0' in r.stderr
+    # 1.5.3 (ABTA KIT-GAP G9): --range START:LEN[h] - the record holds the ranges asked for, as `arek trace run --range`
+    full = {x['hit']: x['ranges'][0] for x in recs}
+    r = subprocess.run([str(exe), str(st), str(tmp_path / 'rng.vtr'), '9', '--range', '0:4000h', '4000:6', '6000:10h,7000:2'],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    rng = list(trace.records(str(tmp_path / 'rng.vtr')))
+    assert [x['pc'] for x in rng] == [x['pc'] for x in recs]
+    for x in rng:
+        ram0 = full[x['hit']]
+        assert x['hashes'][0] == (0x4000, trace.fnv1a64(ram0[:0x4000])) and x['hashes'][0x6000] == (0x10, trace.fnv1a64(ram0[0x6000:0x6010]))
+        assert x['ranges'][0x4000] == ram0[0x4000:0x4006] and x['ranges'][0x7000] == ram0[0x7000:0x7002]
+    r = subprocess.run([str(exe), str(st), str(tmp_path / 'bad.vtr'), '2', '--range', 'x'], capture_output=True, text=True)
+    assert r.returncode == 1 and 'START:LEN' in r.stderr
     lof = [struct.unpack('>H', x['ranges'][0][0x4004:0x4006])[0] >> 15 for x in irqs]
     # a record at the handler's entry holds the previous handler's VPOSR: record k shows frame 100 + k. Long fields; the
-    # handler sets LACE in frame 102, so the fields alternate from frame 103 on; it clears LACE in frame 105: every field
-    # long again from frame 106 (not stuck short - Alien Breed II, G35)
-    assert lof[1:] == [1, 1, 0, 1, 0, 1, 1]
+    # handler sets LACE in frame 102, so the fields alternate from frame 103 on; it clears LACE in frame 105, a short field:
+    # 1.5.3 (ABTA G8) the field keeps its length as vAmiga's (Tower Assault plays on 312 lines after its logo's interlace);
+    # HOST_LOF_LONG=1 makes every field long again as up to 1.5.2 (G35, Alien Breed II)
+    assert lof[1:] == [1, 1, 0, 1, 0, 0, 0]
+    r = subprocess.run([str(exe), str(st), str(out), '9', '--full'], capture_output=True, text=True, env={**os.environ, 'HOST_LOF_LONG': '1'})
+    assert [struct.unpack('>H', x['ranges'][0][0x4004:0x4006])[0] >> 15 for x in trace.records(str(out)) if x['pc'] == L3][1:] == [1, 1, 0, 1, 0, 1, 1]
     creg[0x100:0x102] = struct.pack('>H', 0x0004)                                            # BPLCON0 LACE
     (st / 'creg.bin').write_bytes(creg)
     r = subprocess.run([str(exe), str(st), str(out), '5', '--full'], capture_output=True, text=True)
@@ -121,7 +137,7 @@ def test_state_from_a_capture(tmp_path):
     assert r['sr'] == 0x2014 and r['frame'] == 1234
     from arek import cli
     assert cli.main(['host', 'state', str(cap), str(tmp_path / 'st2')]) == 0 and (tmp_path / 'st2' / 'state.txt').exists()
-    assert len(lines) == 5                                  # no CIA dump in the capture: no CIA line
+    assert len(lines) == 6 and lines[5] == '@clock %d' % meta['beam']['clock']   # no CIA dump in the capture: no CIA line; 1.5.3: the master clock
     # 1.0.49 (SWIV): the CIAs as vAmiga prints them and parse_chips stores them (two values a line under one label)
     from arek.headless import bpstate
     out = ('try r ciab\n\nRegisters:\n\n               Counter A : 0x0123    B : 0xffff\n                 Latch A : 0x0e00    B : 0xffff\n'

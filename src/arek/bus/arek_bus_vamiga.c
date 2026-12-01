@@ -10,7 +10,19 @@
 
 /* plan 1-6 ve skupine 8 taktu lores (vAmiga SequencerBpl) */
 static const uint8_t LORES_SLOT8[6] = { 7, 3, 5, 1, 6, 2 };
-typedef struct { uint32_t ptr; int vs, ve, st, on; } BSpr;   /* st: 0 no control words yet (line 25 brings them), 1 known; on: the data DMA is running */
+typedef struct { uint32_t ptr; int vs, ve, st, on; } BSpr;
+/* 1.5.3 (ABTA KIT-GAP G7): the bitplane slots of a line's fetch window [ws, we) from slot `from` on, by BPLCON0 c0 - the
+ * groups stay aligned to DDFSTRT, a plane the value does not have frees its slot */
+static void arek_bpl_mark(uint8_t *L, int ws, int we, int from, uint16_t c0) {
+    static const int8_t HP[8] = { 3, 1, 2, 0, 3, 1, 2, 0 };
+    int np = (c0 >> 12) & 7, hires = c0 & 0x8000;
+    for (int hh = from; hh < we; hh++) {
+        int q = (hh - ws) & 7, p = -1;
+        if (hires) { if (HP[q] < np) p = HP[q]; }
+        else for (int i = 0; i < np && i < 6; i++) if (LORES_SLOT8[i] == q) p = i;
+        if (p >= 0) L[hh] = (uint8_t)(8 + p); else if (L[hh] >= 8 && L[hh] < 16) L[hh] = 0;
+    }
+}   /* st: 0 no control words yet (line 25 brings them), 1 known; on: the data DMA is running */
 
 /* Pevne DMA snimku: obnova, sprity, bitplany, copper. Copper: kazdy krok ceka na volnou sbernici, FETCH/REQ jen v sudem taktu,
  * dalsi krok za 2 takty (vAmiga CopperEvents). Registry, ktere copper zapsal minuly snimek, plati na zacatku dalsiho (copr/copw). */
@@ -50,14 +62,18 @@ void arek_bus_frame_map(ArekBus *b) {
         else if (jr == 0x088) { cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; cst = 6; cnext = (int)(at); } \
         else if (jr == 0x08a) { cp = ((uint32_t)R[0x084 >> 1] << 16 | R[0x086 >> 1]) & b->chipmask; cst = 6; cnext = (int)(at); } \
         else { R[jr >> 1] = jv; \
+               if (jr == 0x100 && L && bws >= 0) { int e_ = (int)b->jt[ji - 1] - (int)(v * H); if (e_ < bwe) arek_bpl_mark(L, bws, bwe, e_ > bws ? e_ : bws, jv); } \
                if ((jr == 0x080 || jr == 0x082) && !cact) cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; } }   /* vAmiga pokeCOP1LC: a Copper that has not run in this frame takes the new address at once */
     uint32_t cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; if (!cp) cp = b->cop_default;   /* COP1LC jeste nezapsany (start ze stavu) */
     int cact = 0;                                            /* 1.0.52: the Copper has fetched in this frame */
     int cst = 1, cnext = 0, cjmp = 0; uint16_t c1 = 0, c2 = 0; uint32_t cwait = 0, cmask = 0;   /* copper: 1 FETCH, 2 MOVE, 3 WAIT_OR_SKIP, 4 WAIT1, 5 WAIT2, 6 cekani, 7 SKIP1, 8 SKIP2, 0 stop */
     if (!b->remap) b->vflop0 = b->vflop_end;            /* 1.5.2: the flip-flop as the frame before left it */
-    int vflop = b->vflop0 < 0 ? 0 : b->vflop0; BSpr S[8]; for (int n = 0; n < 8; n++) { S[n].ptr = ((uint32_t)R[(0x120 >> 1) + 2 * n] << 16 | R[(0x122 >> 1) + 2 * n]) & b->chipmask; S[n].st = 0; S[n].on = 0; S[n].vs = S[n].ve = -1; }
+    int vflop = b->vflop0 < 0 ? 0 : b->vflop0; BSpr S[8];
+    int bws = -1, bwe = -1;                                  /* 1.5.3: the line's bitplane fetch window, -1 = none */
+    for (int n = 0; n < 8; n++) { S[n].ptr = ((uint32_t)R[(0x120 >> 1) + 2 * n] << 16 | R[(0x122 >> 1) + 2 * n]) & b->chipmask; S[n].st = 0; S[n].on = 0; S[n].vs = S[n].ve = -1; }
     for (uint32_t v = 0; v < NL; v++) {
         uint8_t *L = b->own + v * H;
+        bws = bwe = -1;
         L[1] = L[3] = L[5] = L[H - 1] = 2;   /* obnova: PAL 1/3/5/226 */
         AREK_JOURNAL(v * H);
         { int s = R[0x08e >> 1] >> 8, e = (R[0x090 >> 1] >> 8) | ((R[0x090 >> 1] & 0x8000) ? 0 : 0x100);   /* vAmiga Sequencer::eolHandler */
@@ -101,15 +117,13 @@ void arek_bus_frame_map(ArekBus *b) {
                 if (nh > h) { h = nh - 1; continue; }
             }
             if (!bdone && h == ddfs) {
-                bdone = 1; uint16_t c0 = R[0x100 >> 1]; int np = (c0 >> 12) & 7, hires = c0 & 0x8000;
-                if (den && (dma & 0x100) && vflop && np) {
+                bdone = 1;
+                /* 1.5.3: the window opens without planes too - BPLCON0 set later in it fetches from there (vAmiga: Tower
+                 * Assault's logo, the Copper's BPLCON0 $C204 in slot 132 of line 0, hires 4 planes from slot 136) */
+                if (den && (dma & 0x100) && vflop) {
                     int ddfe = R[0x094 >> 1] & 0xfc, groups = ((ddfe - ddfs) >> 3) + 1;
-                    for (int k = 0; k < groups; k++) for (int q = 0; q < 8; q++) {
-                        int hh = ddfs + 8 * k + q, p = -1;
-                        if (hires) { static const int8_t HP[8] = { 3, 1, 2, 0, 3, 1, 2, 0 }; if (HP[q] < np) p = HP[q]; }
-                        else for (int i = 0; i < np && i < 6; i++) if (LORES_SLOT8[i] == q) p = i;
-                        if (p >= 0 && hh < (int)H) L[hh] = 8 + p;
-                    }
+                    bws = ddfs; bwe = ddfs + 8 * groups; if (bwe > (int)H) bwe = (int)H;
+                    arek_bpl_mark(L, bws, bwe, bws, R[0x100 >> 1]);
                 }
             }
             /* copper (vAmiga CopperEvents): kazdy krok ceka na volnou sbernici, FETCH/REQ jen v sudem taktu, dalsi krok za 2 takty */
@@ -143,7 +157,8 @@ void arek_bus_frame_map(ArekBus *b) {
                       R[reg >> 1] = c2; int n = (reg - 0x140) >> 3; uint32_t pos = R[(0x140 >> 1) + 4 * n], ctl = R[(0x142 >> 1) + 4 * n];
                       S[n].vs = (pos >> 8) | ((ctl & 4) << 6); S[n].ve = (ctl >> 8) | ((ctl & 2) << 7); S[n].st = 1;
                       { int vv = h < 0xe1 ? (int)v : (int)v + 1; if (vv >= 26) { if (S[n].vs == vv) S[n].on = 1; if (S[n].ve == vv) S[n].on = 0; } } }   /* 1.0.66: and compare at once, as the DMA's own fetch */
-                  else R[reg >> 1] = c2;
+                  else { R[reg >> 1] = c2;
+                         if (reg == 0x100 && bws >= 0 && h + 4 < bwe) arek_bpl_mark(L, bws, bwe, h + 4 > bws ? h + 4 : bws, c2); }   /* 1.5.3: vAmiga pokeBPLCON0 + 4 */
                   if (reg < 0x200) { b->copr[reg >> 1] = R[reg >> 1]; b->copw[reg >> 1] = 1; } }
                 break;
             case 3:   /* WAIT_OR_SKIP: druhe slovo */

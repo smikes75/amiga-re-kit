@@ -162,6 +162,11 @@ def state(capture, out, trace=None):
             f.write('@drive %d %d %d %d %x\n' % (dr['cylinder'], dr['offset'] // 8, dr.get('dsk_due', 55), 1 if dr.get('motor') else 0, dr.get('prb', 0xff)))
         for line in audio_lines(meta):                   # 1.0.60: Paula's four channels where the original's stood
             f.write(line + '\n')
+        lof = capture_lof(capture, meta)
+        if lof is not None:                              # 1.5.3 (ABTA G8): the field - a game that left interlace in a short one plays on 312 lines
+            f.write('@lof %d\n' % lof)
+        if isinstance(meta['beam'].get('clock'), int):   # 1.5.3 (ABTA G8): the master clock - the E clock's phase
+            f.write('@clock %d\n' % meta['beam']['clock'])
     playing = audio_playing(meta)
     if not meta.get('audio'):
         import sys
@@ -176,6 +181,21 @@ def state(capture, out, trace=None):
                   'a game that enables a channel before writing its period runs it at 65536 there (capture with a build that '
                   'has vamiga-audstate-899da5d.patch, or add the @audio lines)', file=sys.stderr)
     return {'sr': sr, 'frame': meta['beam']['frame'], 'time': v * 227 + h, 'pc': meta['pc'], 'dir': os.path.abspath(out)}
+
+
+def capture_lof(capture, meta):
+    """1.5.3: the long-frame bit of the capture's field - cpu.json ``lof``, else ``LOF : n`` of ``? agnus beam`` in its
+    capture.log; None when neither has it."""
+    if meta.get('lof') is not None:
+        return 1 if meta['lof'] else 0
+    path = os.path.join(capture, 'capture.log')
+    if not os.path.exists(path):
+        return None
+    import re
+    with open(path, errors='replace') as f:
+        text = f.read()
+    m = re.search(r'\? agnus beam.*?\n\s*LOF\s*:\s*(\d)', text, re.S)
+    return int(m.group(1)) if m else None
 
 
 def stack_pointers(meta, sr):
@@ -225,7 +245,18 @@ def audio_lines(meta):
                 req = now_line
             else:
                 req2 = now_line
-        perfin = -1 if a.get('perfin') is None else a['perfin'] // 8
+        # 1.5.3 (ABTA KIT-GAP G8): PERFIN is the emulator's master cycle since power-on; the host's absolute colour clock
+        # counts frames of 71 051. Tower Assault has short frames (312 lines): taken as it was, PERFIN stood 1.6 million
+        # colour clocks back, the period ran in another phase and channel 0's words came a line early in some lines -
+        # the CPU waited in other slots and the VBL took another instruction. Now: the capture's moment on the host's
+        # axis + PERFIN's distance from the capture's clock
+        clock = a.get('clock') if isinstance(a.get('clock'), int) else meta['beam'].get('clock')
+        if a.get('perfin') is None:
+            perfin = -1
+        elif isinstance(clock, int):
+            perfin = frame * 71051 + v * 227 + h + (a['perfin'] // 8 - clock // 8)
+        else:
+            perfin = a['perfin'] // 8
         num = lambda key: ag.get(key, 0) if isinstance(ag.get(key, 0), int) else 0
         out.append('@audio %d %d %d %d %d %d %x %x %x %x %x %x %x %x %x %d %d %d %d' % (
             ch, 1 if a.get('AUDxON') else 0, a.get('State', 0), 1 if a.get('AUDxIP') else 0, req, perfin,

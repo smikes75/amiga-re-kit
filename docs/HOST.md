@@ -466,9 +466,36 @@ Measured on Tower Assault's boot against vAmiga's bus log (ABTA KIT-GAP G7):
   `arek render` (one frame from a capture) keeps the window.
 
 Tower Assault's boot (`tools/pcs_cmp.sh` of the project: 74 passes of 17 instructions from $70008, frames 844-1175) is
-equal to vAmiga clock for clock (1.5.1: 1 of 74). Still open: BPLCON0 or BPLEN changed after DDFSTRT within a line
-starts bitplane DMA from the next fetch group in vAmiga (the logo's Copper list sets BPLCON0 in slot 132 of line 0, the
-fetch begins in 136); the bus map and the picture decide the line's fetch at DDFSTRT.
+equal to vAmiga clock for clock (1.5.1: 1 of 74).
+
+1.5.3: the bus map opens a line's fetch window at DDFSTRT also without planes, and a BPLCON0 written inside it (by the
+Copper or the CPU, + 4 colour clocks) changes the planes from there to the window's end, the groups aligned to DDFSTRT
+(the logo's Copper list sets BPLCON0 $C204 in slot 132 of line 0: hires 4 planes from 136). Tower Assault's boot to frame
+2599 (`pcs_cmp.sh 54 1760 70326 7012c c008ca`): 113 358 of 113 361 passes equal (1.5.2: 1 806). The picture keeps its
+decision at DDFSTRT (the logo resets the bitplane pointers after line 0, so nothing visible differs).
+
+### The field and the master clock of a capture (`@lof`, `@clock`, 1.5.3)
+
+- Without LACE a field keeps its length, as vAmiga's (`if (lofToggle) lof = !lof`): Tower Assault leaves its logo's
+  interlace in a short field and plays on 312-line frames. Up to 1.5.2 every field became long again without LACE (G35,
+  Alien Breed II) - `HOST_LOF_LONG=1` keeps that. A write to VPOSW sets LOF (the length from the next frame on).
+- `arek host state` writes `@lof N` (the capture's field, from `? agnus beam`) and `@clock C` (the master clock). The host
+  starts in that field and puts the E clock on the emulator's clock (vAmiga `(clock >> 2) % 10`): its absolute axis
+  counts frames of 71 051 colour clocks, which equals the emulator's clock only while every frame was long (SWIV's
+  captures: 0 colour clocks apart; Tower Assault's level: 1 591 951, the E phase 2 off). The CIA's E phase is taken on
+  that axis (2 x frame + clock took every frame as long: 4 off after a short one).
+- `@audio`'s PERFIN is kept as its distance from the capture's clock on the host's axis (it was the master clock
+  itself: 1.6 million colour clocks back for Tower Assault, Paula's period in another phase, a word a line early).
+
+Measured on Tower Assault's level 1 (state at frame 8900, `lv1.st`; ABTA KIT-GAP G8): the wait loop and the VBL of
+frame 8902 equal to vAmiga (the VBL took `beq` instead of `tst.w`, the stacked PC $C0A39E for $C0A398) - 1 282 passes
+of the loop, the VBL and the tick equal (1.5.2: 2); the next difference is in frame 8902's VBL handler (10 colour clocks).
+
+### `host_trace --range` (1.5.3)
+
+`host_trace STATE OUT.vtr FRAMES ... --range START:LEN[h] ...` writes these ranges instead of 0:MEMSZ and slow RAM (hex,
+`h` = a hash, as `arek trace run --range`; several after one `--range` or comma-separated; chip and slow RAM, else 0):
+Tower Assault's stacks at the top of slow RAM are left out with `0:80000h c00000:7f000h c7f000:1000`.
 
 ### Reads of unmapped memory: the floating bus (`recomp --oob bus`, 1.5.0)
 
