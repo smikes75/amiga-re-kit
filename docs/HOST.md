@@ -448,6 +448,28 @@ supervisor stack (`sr_super`), and `move.l usp,An` reads `osp`. A host's own cod
 swap). Without `@sp` (a zeroed `M68`, an older state) there is one stack, exactly as before 1.4.0 - a game that stays
 in supervisor mode is not touched either way.
 
+### Register writes as vAmiga times them (1.5.2)
+
+Measured on Tower Assault's boot against vAmiga's bus log (ABTA KIT-GAP G7):
+
+- a CPU write to DMACON takes effect in the bus map 2 colour clocks after the write's slot, DIWSTRT / DIWSTOP /
+  DDFSTRT / DDFSTOP / BPLCON0 4 clocks after it (vAmiga `recordRegisterChange`, OCS Agnus). A Copper that waited in
+  FETCH with COPEN off then takes the first free clock, an odd one too - `move.w #$8380,DMACON` at h 52: the Copper's
+  first fetch in 61, the CPU's next access waits (11 colour clocks, as vAmiga; the kit had 10);
+- a COPJMP1 / COPJMP2 by the CPU makes the Copper ask for the bus from the next clock: a free even clock, the fetch two
+  clocks later (vAmiga `COP_REQ_DMA`); the old list's next fetch is dropped;
+- a read of a write-only custom register (all but $002-$01E and $07C) writes the word on the bus into it and returns
+  that word (vAmiga `peekCustomFaulty16`, from UAE): `tst.w COPJMP1` restarts the Copper;
+- the vertical DIW flip-flop goes off on VSTOP or on line 312 and on at VSTART, and a frame passes it to the next: after
+  a short frame (312 lines) with a VSTOP beyond it (Tower Assault's DIWSTOP $40C1 = line 320) bitplane DMA and the
+  picture continue from line 0. After a start from a state the flip-flop is not known: the window decides, as before.
+  `arek render` (one frame from a capture) keeps the window.
+
+Tower Assault's boot (`tools/pcs_cmp.sh` of the project: 74 passes of 17 instructions from $70008, frames 844-1175) is
+equal to vAmiga clock for clock (1.5.1: 1 of 74). Still open: BPLCON0 or BPLEN changed after DDFSTRT within a line
+starts bitplane DMA from the next fetch group in vAmiga (the logo's Copper list sets BPLCON0 in slot 132 of line 0, the
+fetch begins in 136); the bus map and the picture decide the line's fetch at DDFSTRT.
+
 ### Reads of unmapped memory: the floating bus (`recomp --oob bus`, 1.5.0)
 
 On an A500 nothing answers at $200000-$BFFFFF (outside chip, slow RAM, the CIAs and the custom chips); vAmiga gives

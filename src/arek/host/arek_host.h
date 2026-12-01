@@ -330,9 +330,7 @@ static void host_init(double t0) {
     if (getenv("HOST_IRQ_E")) H_IRQ_E = atoi(getenv("HOST_IRQ_E"));
     if (getenv("HOST_LINES")) { H_LINES = atoi(getenv("HOST_LINES")); H_LOF = H_LINES == 313; H_LINES_FORCED = 1; }
     arek_glue_init(HOST_HPOS, H_LINES, HOST_MAXLINES, OWN, CREG, h_rd16cb, 0);
-#if OOB_FLOAT
-    { static uint32_t AT[HOST_MAXLINES * HOST_HPOS]; memset(AT, 0xff, sizeof AT); arek_glue_bus()->dma_at = AT; }   /* 1.5.0: the DMA words for the floating bus */
-#endif
+    { static uint32_t AT[HOST_MAXLINES * HOST_HPOS]; memset(AT, 0xff, sizeof AT); arek_glue_bus()->dma_at = AT; }   /* 1.5.0: the DMA words for the floating bus (1.5.2: in every build) */
     arek_glue_frame(H_LINES);
     arek_glue_set_time(t0);
     { ArekBus *b = arek_glue_bus(); if (b->cop_int >= 0 && t0 >= b->cop_int) H_COP_DONE = 1;
@@ -408,7 +406,6 @@ static void host_display_init(void) {
  * the others from the bus map (ArekBus.dma_at). A blitter's slot is not known: the word before it is taken and the read
  * counted (H_OOB_GUESS). Measured: a synthetic disk reads $200000 in 768 places of a frame with 4 bitplanes, a sprite,
  * an audio channel and the Copper (tests/test_host_oob.py) - every word equal to vAmiga's. */
-#if OOB_FLOAT
 static uint32_t H_DBUS = 0;              /* the last word a CPU data cycle moved */
 static long H_OOB_N = 0, H_OOB_GUESS = 0;
 void bus_value_hook(uint32_t v) { H_DBUS = v & 0xffffu; }
@@ -431,15 +428,9 @@ static int h_oob_dma(ArekBus *b, long s, uint32_t *w) {   /* the word DMA moved 
     if (o == AREK_BUS_BLITTER) return -1;
     return 0;                                            /* free, refresh, the CPU, the Copper's blocked clock */
 }
-uint32_t oob_read_hook(uint32_t a) {
-    (void)a;
-    ArekBus *b = arek_glue_bus();
-    H_OOB_N++;
-    if (!AREK_GLUE.ready || b->last_slot < 0) return H_DBUS;
-    double t0 = b->last_t0; long prev = b->prev_slot; int pk = b->prev_kind, np = b->pat_on ? b->pat_np : (b->in_l > 0 ? (int)b->in_l - 1 : 0);   /* without the patterns: the instruction's words before it */
-    arek_glue_set_time(arek_bus_undo_last(b)); if (!b->pat_on && b->in_da) b->in_da--;   /* no slot, no wait: 2 colour clocks */
-    { double tc = ceil(t0); arek_glue_slow(tc + 2 - t0); }
-    long rs = (long)ceil(t0) + b->slotoff - 1;           /* the last slot whose DMA came before the read */
+/* the word on the bus before an access of the CPU: the last DMA transfer in the slots after the CPU's previous bus cycle
+ * up to `rs`, else that cycle's word (a prefetch: pc + 2 + 2 * np; a data cycle: H_DBUS) */
+static uint32_t h_bus_word(ArekBus *b, long rs, long prev, int pk, int np) {
     { long cap = (long)b->maxlines * b->hpos; if (rs >= cap) rs = cap - 1; }
     { double ta = H_PAULA.frame_base + (double)rs + 1; arek_paula_run(&H_PAULA, ta); }
     { int ln = (int)(rs / HOST_HPOS); if (ln > ARD_NEXT) ard_until(ln); }
@@ -454,7 +445,29 @@ uint32_t oob_read_hook(uint32_t a) {
     H_DBUS = rd16_raw(H_OOB_PC + 2u + 2u * (uint32_t)np) & 0xffffu;   /* the prefetched word */
     return H_DBUS;
 }
+static inline int h_bus_np(const ArekBus *b) { return b->pat_on ? b->pat_np : (b->in_l > 0 ? (int)b->in_l - 1 : 0); }   /* without the patterns: the instruction's words before it */
+#if OOB_FLOAT
+uint32_t oob_read_hook(uint32_t a) {
+    (void)a;
+    ArekBus *b = arek_glue_bus();
+    H_OOB_N++;
+    if (!AREK_GLUE.ready || b->last_slot < 0) return H_DBUS;
+    double t0 = b->last_t0; long prev = b->prev_slot; int pk = b->prev_kind, np = h_bus_np(b);
+    arek_glue_set_time(arek_bus_undo_last(b)); if (!b->pat_on && b->in_da) b->in_da--;   /* no slot, no wait: 2 colour clocks */
+    { double tc = ceil(t0); arek_glue_slow(tc + 2 - t0); }
+    return h_bus_word(b, (long)ceil(t0) + b->slotoff - 1, prev, pk, np);   /* the last slot whose DMA came before the read */
+}
 #endif
+/* 1.5.2 (Alien Breed: Tower Assault, ABTA KIT-GAP G7): a read of a write-only custom register (all but $002-$01E and
+ * $07C) writes the word on the bus into it and gives that word - vAmiga's peekCustomFaulty16 (from UAE): `tst.w
+ * COPJMP1` restarts the Copper. The read waited for its slot as any custom access; DMA in the slots it waited counts. */
+static int h_faulty_read(uint32_t off, uint32_t *v) {
+    if ((off >= 0x002 && off <= 0x01e) || off == 0x07c) return 0;
+    ArekBus *b = arek_glue_bus();
+    uint32_t w = (!AREK_GLUE.ready || b->last_slot < 0) ? H_DBUS : h_bus_word(b, b->last_slot - 1, b->prev_slot, b->prev_kind, h_bus_np(b));
+    hw_write(off, w);
+    *v = w; return 1;
+}
 
 /* the runtime's hooks: custom registers it does not model, every register write, the CIAs */
 #ifdef HOST_FLOPPY                       /* 1.0.53: drive DF0 and the disk controller, for a game that reads the disk with its own loader */
@@ -487,7 +500,7 @@ int hw_read_hook(uint32_t off, uint32_t *v) {
     case 0x00c: *v = H_JOY1; return 1;
     case 0x016: *v = H_POTGOR; return 1;
     }
-    return 0;
+    return h_faulty_read(off, v);                       /* 1.5.2: a write-only register */
 }
 static struct { uint16_t off, v; } H_LATE[32]; static int H_LATE_N;   /* 1.0.63: display registers written behind the frame's end */
 void hw_write_hook(uint32_t off, uint32_t v) {
@@ -496,7 +509,15 @@ void hw_write_hook(uint32_t off, uint32_t v) {
 #endif
     arek_bus_cpu_write(arek_glue_bus(), off);                     /* the CPU's write is the later one (G50) */
     { ArekBus *bb = arek_glue_bus(); bb->journal_on = H_CIA_SYNC;
-      if (arek_bus_cpu_reg(bb, off, (uint16_t)v, (uint32_t)h_now()) && H_NEXTMAP) h_premap_next(); }   /* 1.0.56: the re-map cleared the next frame's first lines behind the end */   /* 1.0.52: DMA registers written in the middle of a frame (with the timing model) */
+      /* 1.5.2 (ABTA KIT-GAP G7): the register takes effect where vAmiga's recordRegisterChange puts it - the write's slot
+       * + 2 colour clocks for DMACON, + 4 for DIWSTRT / DIWSTOP / DDFSTRT / DDFSTOP / BPLCON0 (OCS Agnus); it took effect
+       * one clock behind the slot: Tower Assault's `move.w #$8380,DMACON` at h 52 let the waiting Copper fetch at 60 (then
+       * overwritten as the past) instead of 61, and the CPU's next access was not delayed (10 colour clocks, vAmiga 11).
+       * COPJMP1 / COPJMP2 by the CPU: from the clock behind the CPU's slot the Copper asks for the bus (vAmiga COP_REQ_DMA
+       * scheduled in the access: a free even clock, the fetch two clocks later - the bus map's state 6); it fetched at once */
+      uint32_t at = (uint32_t)h_now(), now = at; int dly = off == 0x096 ? 2 : (off >= 0x08e && off <= 0x094) || off == 0x100 ? 4 : off == 0x088 || off == 0x08a ? 1 : -1;
+      if (H_CIA_SYNC && dly >= 0 && bb->last_slot >= 0) { now = (uint32_t)bb->last_slot; at = now + (uint32_t)dly; }   /* the past ends with the write's own slot */
+      if (arek_bus_cpu_reg_at(bb, off, (uint16_t)v, now, at) && H_NEXTMAP) h_premap_next(); }   /* 1.0.56: the re-map cleared the next frame's first lines behind the end */   /* 1.0.52: DMA registers written in the middle of a frame (with the timing model) */
     if ((off >= 0x080 && off <= 0x086) || (off >= 0x08e && off <= 0x094) || (off >= 0x0e0 && off <= 0x10a) ||
         (off >= 0x120 && off <= 0x1be)) {
         ard_until((int)(h_now() / HOST_HPOS));

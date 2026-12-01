@@ -61,7 +61,9 @@ static uint8_t ARD_HR[ARD_LINES];                      /* 1 = the line was drawn
 static int ARD_PICTURE = 1;                            /* 1.0.86 (SWIV KIT-GAPS 19): 0 = no pixels - the Copper, the DMA slots, the sprite lines and the
                                                           hooks (ard_line_cb, ard_spr_cb, ard_fetch_cb) run on, ARD_PIX / ARD_PIXH keep the last picture */
 static int ARD_NEXT = 0;                               /* the next line to draw */
-static uint32_t ARD_FPT[6]; static int ARD_FPT_V = -1;  /* 1.5.0: the bitplane pointers the last drawn line's fetch started from, and its line (the floating bus) */
+static uint32_t ARD_FPT[6]; static int ARD_FPT_V = -1;
+static int ARD_VFLOP = -1;                             /* 1.5.2: the vertical DIW flip-flop (vAmiga: off on VSTOP or line 312, on at VSTART;
+                                                          a short frame passes it on); -1 = not known (a start from a state): the window */  /* 1.5.0: the bitplane pointers the last drawn line's fetch started from, and its line (the floating bus) */
 static uint8_t ARD_RGB[ARD_SHOT_W * ARD_SHOT_H * 3];
 static uint8_t ARD_PAL[0x2000][3];
 static int ARD_READY = 0;
@@ -142,7 +144,7 @@ static void ard_write(uint32_t off, uint16_t v) {
 static void ard_reset(void) {
     memset(ARD_R, 0, sizeof ARD_R); memset(ARD_BPL, 0, sizeof ARD_BPL); memset(ARD_LC, 0, sizeof ARD_LC);
     memset(ARD_SPR, 0, sizeof ARD_SPR); memset(ARD_SPRI, 0, sizeof ARD_SPRI); memset(&ARD_COP, 0, sizeof ARD_COP);
-    memset(ARD_HR, 0, sizeof ARD_HR); ARD_NEXT = 0; ARD_LAST = 311; ARD_CDANG = -1;
+    memset(ARD_HR, 0, sizeof ARD_HR); ARD_NEXT = 0; ARD_LAST = 311; ARD_CDANG = -1; ARD_VFLOP = -1;
 }
 static void ard_frame_start(void) {
     ARD_COP.pc = ARD_LC[0] & 0x1ffffe; ARD_COP.st = 1; ARD_COP.next = 2; ARD_COP.skip = 0; ARD_COP.skipcmd = 0;   /* COP_VBLANK: the fetch at cycle 2 */
@@ -320,7 +322,10 @@ static void ard_line(int v) {
     for (int k = 0; k < 8; k++) { ard_sprite_line(&ARD_SPR[k], v); ard_sprite_line(&ARD_SPRI[k], v); }
     uint16_t con0 = ARD_R[0x100 >> 1];
     int diwstrt = ARD_R[0x08e >> 1] ? ARD_R[0x08e >> 1] : 0x2c81, diwstop = ARD_R[0x090 >> 1] ? ARD_R[0x090 >> 1] : 0x2cc1;
-    int v0 = diwstrt >> 8, sv = diwstop >> 8, vwin = v0 <= v && v < (sv | ((sv & 0x80) ? 0 : 0x100));
+    int v0 = diwstrt >> 8, sv = diwstop >> 8, v1w = sv | ((sv & 0x80) ? 0 : 0x100);
+    if (ARD_VFLOP < 0) ARD_VFLOP = v0 <= v && v < v1w;
+    if (v == v1w || v == 312) ARD_VFLOP = 0; else if (v == v0) ARD_VFLOP = 1;
+    int vwin = ARD_VFLOP;
     int bpl_line = ((con0 >> 12) & 7) && vwin && (ARD_DMACON & 0x300) == 0x300;   /* bitplane DMA takes slots this line (DMACON known) */
     static uint16_t words[6][64]; int nw = 0, fetch = 0, fetch_end = 0, nplanes = 0, base[2] = { 0, 0 }, hr = 0;
     for (int c = 0; c < ARD_CCKS; c++) {
@@ -340,7 +345,8 @@ static void ard_line(int v) {
             int diwstrt = ARD_R[0x08e >> 1] ? ARD_R[0x08e >> 1] : 0x2c81, diwstop = ARD_R[0x090 >> 1] ? ARD_R[0x090 >> 1] : 0x2cc1;
             int v0 = diwstrt >> 8, sv = diwstop >> 8, v1 = sv | ((sv & 0x80) ? 0 : 0x100);
             hr = !!(con0 & 0x8000);
-            if (n && v0 <= v && v < v1 && ard_bdma()) {
+            if (v == v1) ARD_VFLOP = 0; else if (v == v0) ARD_VFLOP = 1;   /* 1.5.2: a DIW written on this line before the fetch */
+            if (n && ARD_VFLOP && ard_bdma()) {
                 nw = (ddfstop - ddfstrt) / 8 + 1; if (hr) nw *= 2; if (nw > 64) nw = 64;
                 if (n > (hr ? 4 : 6)) n = hr ? 4 : 6;
                 for (int k = 0; k < n; k++) for (int i = 0; i < nw; i++) words[k][i] = ard_rd(ARD_BPL[k] + 2 * i);

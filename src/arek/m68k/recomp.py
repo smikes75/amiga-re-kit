@@ -234,11 +234,15 @@ void cia_write_hook(uint32_t a, uint8_t v);   /* (A13 low, even bytes), register
 #ifndef OOB_FLOAT
 #define OOB_FLOAT 0
 #endif
-#if OOB_FLOAT && defined(OOB_HOOK)
-uint32_t oob_read_hook(uint32_t a);
+#if defined(OOB_HOOK)                    /* 1.5.2: the host keeps the bus's word in every build (a read of a write-only register writes it) */
 void bus_value_hook(uint32_t v);
-#define OOB_READ16(a) oob_read_hook(a)
 #define BUS_VALUE(v) bus_value_hook(v)
+#if OOB_FLOAT
+uint32_t oob_read_hook(uint32_t a);
+#define OOB_READ16(a) oob_read_hook(a)
+#else
+#define OOB_READ16(a) ((void)(a), (uint32_t)OOB_READ)
+#endif
 #elif OOB_FLOAT
 static uint32_t OOB_LASTW = 0;
 #define OOB_READ16(a) ((void)(a), OOB_LASTW)

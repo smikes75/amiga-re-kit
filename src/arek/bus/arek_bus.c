@@ -9,6 +9,7 @@ void arek_bus_init(ArekBus *b, int hpos, int lines, int maxlines, uint8_t *own, 
     b->hpos = hpos; b->lines = lines; b->maxlines = maxlines; b->own = own; b->regs = regs; b->rd16 = rd16; b->ctx = ctx;
     b->chipmask = 0x7fffe; b->slotoff = 1; b->cop_int = -1; b->cop_irq_n = 0; b->cdang = -1;
     for (int n = 0; n < 8; n++) b->spr_ve0[n] = b->spr_ve_end[n] = -1;
+    b->vflop0 = b->vflop_end = -1;
     memset(own, 0, (size_t)maxlines * hpos);
 }
 

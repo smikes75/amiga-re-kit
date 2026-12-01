@@ -7,6 +7,26 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.5.2 (2026-12-01)
+
+- Register writes as vAmiga times them (ABTA KIT-GAP G7). Tower Assault's boot went apart from vAmiga at
+  `move.w #$8380,DMACON` (frame 1175, line 132: the next instruction at h 62 in the host, 63 in vAmiga) and after
+  `tst.w COPJMP1`. vAmiga's bus log of that line: the write in slot 59, the waiting Copper's first fetch in 61 (odd), the
+  CPU's next access in 62. The bus map now applies a CPU write where vAmiga's recordRegisterChange does - DMACON + 2
+  colour clocks behind the write's slot, DIW / DDF / BPLCON0 + 4 (`arek_bus_cpu_reg_at`: the effect from `at`, the past
+  up to the write's slot); a COPJMP by the CPU makes the Copper ask for the bus from the next clock (a free even clock,
+  the fetch two later - COP_REQ_DMA); a read of a write-only custom register writes the word on the bus into it and
+  returns it (peekCustomFaulty16: `tst.w COPJMP1` restarts the Copper - the host keeps the bus's word in every build
+  now); the vertical DIW flip-flop is cleared on VSTOP or line 312 only, in the bus map and in the picture, so a short
+  frame passes it on (Tower Assault's logo: vAmiga fetches lines 0-299 of frame 1177 because DIWSTOP $40C1 = line 320
+  was never reached in frame 1176; the kit started at 44). Measured: Tower Assault's `tools/pcs_cmp.sh` (74 passes from
+  $70008, frames 844-1175) 74 equal to vAmiga's clock (1.5.1: 1); the first difference moves to pass 1806 (frame 1177,
+  line 0: the logo's Copper list sets BPLCON0 in slot 132, vAmiga fetches from 136 - bitplane DMA switched on within a
+  line after DDFSTRT, still open). Synthetic (tests/test_bus_g7.py): the waiting Copper fetches 2 clocks behind a DMACON
+  write (1.5.1: 3, the first fetch lost in the past), a COPJMP's first fetch 4 clocks after the CPU's slot (1.5.1: 1), the
+  flip-flop passes a 312-line frame and not a 313-line one, `move.w $dff108,d0` gives the prefetched $7237. A probe of
+  DMACON and Copper strobes across 288 lines (6 kinds x 48 places): the action's clocks equal to vAmiga in 285.
+
 ## 1.5.1 (2026-12-01)
 
 - The custom chips' and the CIAs' mirrors (ABTA, after 1.5.0). Alien Breed: Tower Assault reads $C8xx0C about 70 000

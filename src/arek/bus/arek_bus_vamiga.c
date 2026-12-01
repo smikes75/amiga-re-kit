@@ -47,19 +47,21 @@ void arek_bus_frame_map(ArekBus *b) {
 #define AREK_JOURNAL(at) while (ji < b->jn && b->jt[ji] <= (uint32_t)(at)) { uint32_t jr = b->jreg[ji]; uint16_t jv = b->jval[ji]; ji++; \
         if (jr == 0x096) { uint16_t jo = R[0x096 >> 1]; if (jv & 0x8000) R[0x096 >> 1] |= jv & 0x7fff; else R[0x096 >> 1] &= (uint16_t)~jv; \
                            if (L) AREK_SPR_VBL(jo, R[0x096 >> 1], (int)(at) - (int)(v * H)); } \
-        else if (jr == 0x088) { cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; cst = 1; cnext = (int)(at); } \
-        else if (jr == 0x08a) { cp = ((uint32_t)R[0x084 >> 1] << 16 | R[0x086 >> 1]) & b->chipmask; cst = 1; cnext = (int)(at); } \
+        else if (jr == 0x088) { cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; cst = 6; cnext = (int)(at); } \
+        else if (jr == 0x08a) { cp = ((uint32_t)R[0x084 >> 1] << 16 | R[0x086 >> 1]) & b->chipmask; cst = 6; cnext = (int)(at); } \
         else { R[jr >> 1] = jv; \
                if ((jr == 0x080 || jr == 0x082) && !cact) cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; } }   /* vAmiga pokeCOP1LC: a Copper that has not run in this frame takes the new address at once */
     uint32_t cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; if (!cp) cp = b->cop_default;   /* COP1LC jeste nezapsany (start ze stavu) */
     int cact = 0;                                            /* 1.0.52: the Copper has fetched in this frame */
     int cst = 1, cnext = 0, cjmp = 0; uint16_t c1 = 0, c2 = 0; uint32_t cwait = 0, cmask = 0;   /* copper: 1 FETCH, 2 MOVE, 3 WAIT_OR_SKIP, 4 WAIT1, 5 WAIT2, 6 cekani, 7 SKIP1, 8 SKIP2, 0 stop */
-    int vflop = 0; BSpr S[8]; for (int n = 0; n < 8; n++) { S[n].ptr = ((uint32_t)R[(0x120 >> 1) + 2 * n] << 16 | R[(0x122 >> 1) + 2 * n]) & b->chipmask; S[n].st = 0; S[n].on = 0; S[n].vs = S[n].ve = -1; }
+    if (!b->remap) b->vflop0 = b->vflop_end;            /* 1.5.2: the flip-flop as the frame before left it */
+    int vflop = b->vflop0 < 0 ? 0 : b->vflop0; BSpr S[8]; for (int n = 0; n < 8; n++) { S[n].ptr = ((uint32_t)R[(0x120 >> 1) + 2 * n] << 16 | R[(0x122 >> 1) + 2 * n]) & b->chipmask; S[n].st = 0; S[n].on = 0; S[n].vs = S[n].ve = -1; }
     for (uint32_t v = 0; v < NL; v++) {
         uint8_t *L = b->own + v * H;
         L[1] = L[3] = L[5] = L[H - 1] = 2;   /* obnova: PAL 1/3/5/226 */
         AREK_JOURNAL(v * H);
-        { int s = R[0x08e >> 1] >> 8, e = (R[0x090 >> 1] >> 8) | ((R[0x090 >> 1] & 0x8000) ? 0 : 0x100); if ((int)v == e) vflop = 0; if ((int)v == s) vflop = 1; }
+        { int s = R[0x08e >> 1] >> 8, e = (R[0x090 >> 1] >> 8) | ((R[0x090 >> 1] & 0x8000) ? 0 : 0x100);   /* vAmiga Sequencer::eolHandler */
+          if ((int)v == e || v == 312) vflop = 0; else if ((int)v == s) vflop = 1; }
         uint16_t dma = R[0x096 >> 1]; int den = dma & 0x200;
         /* sprity: radek 25 nacte POS/CTL vzdy (i kdyz je copper zapsal), data od vstart do vstop - 1, na vstop dalsi POS/CTL.
          * Na radku s DMA bitplanu se sloty spritu od DDFSTRT - 1 dal nekonaji (DDFSTRT $24: sprite 3 jen $21, sprity 4-7 nic);
@@ -179,6 +181,7 @@ void arek_bus_frame_map(ArekBus *b) {
         }
     }
     for (int n = 0; n < 8; n++) b->spr_ve_end[n] = S[n].st ? S[n].ve : b->spr_ve0[n];   /* 1.0.73: for the next frame's line 0 (AREK_SPR_VBL) */
+    b->vflop_end = vflop;                                    /* 1.5.2 */
 }
 /* ---- blitter po taktech (mikroprogramy SlowBlitter vAmigy, Blitter/SlowBlitter.cpp: 16 kombinaci kanalu, bez rezimu car a fill) ---- */
 #define B_BUS 1
@@ -227,21 +230,24 @@ void arek_bus_blt_start(ArekBus *b, uint32_t t0, uint16_t con0, uint32_t words) 
 }
 
 /* 1.0.52 (SWIV KIT-GAPS 9): see arek_bus.h */
-int arek_bus_cpu_reg(ArekBus *b, uint32_t off, uint16_t v, uint32_t now) {
+int arek_bus_cpu_reg(ArekBus *b, uint32_t off, uint16_t v, uint32_t now) { return arek_bus_cpu_reg_at(b, off, v, now, now); }
+/* 1.5.2 (ABTA KIT-GAP G7): `at` = the slot from which the write takes effect (vAmiga recordRegisterChange: the write's
+ * slot + its delay), `now` = the slot behind which the map has been (kept as it was) */
+int arek_bus_cpu_reg_at(ArekBus *b, uint32_t off, uint16_t v, uint32_t now, uint32_t at) {
     static uint8_t old[512 * 256];                                 /* the host's map: 400 lines of 227 */
     off &= 0x1fe;
     if (!b->journal_on) return 0;
     if (!(off == 0x096 ? (v & 0x03a0) : (off == 0x088 || off == 0x08a || off == 0x08e || off == 0x090 || off == 0x092 || off == 0x094 || off == 0x100 ||
                                           (off >= 0x080 && off <= 0x086)))) return 0;
     { uint32_t cap = (uint32_t)(b->lines * b->hpos);
-      if (now >= cap) {                                            /* 1.0.63: behind the frame's end - the next frame's */
+      if (at >= cap) {                                             /* 1.0.63: behind the frame's end - the next frame's */
           if (b->ln >= 8) return 0;
-          b->lt[b->ln] = now - cap; b->lreg[b->ln] = (uint16_t)off; b->lval[b->ln] = v;
+          b->lt[b->ln] = at - cap; b->lreg[b->ln] = (uint16_t)off; b->lval[b->ln] = v;
           b->lold[b->ln] = b->wold_reg == off ? b->wold : b->regs[off >> 1]; b->ln++;
           return 1;                                                /* the caller maps the next frame's first lines again */
       } }
     if (b->jn >= 32) return 0;
-    b->jt[b->jn] = now; b->jreg[b->jn] = (uint16_t)off; b->jval[b->jn] = v; b->jn++;
+    b->jt[b->jn] = at; b->jreg[b->jn] = (uint16_t)off; b->jval[b->jn] = v; b->jn++;
     if (off >= 0x080 && off <= 0x086) return 0;                    /* COPxLC: only a later COPJMP (or the next frame) uses it */
     size_t n = (size_t)b->maxlines * (size_t)b->hpos; if (n > sizeof old) return 0;
     memcpy(old, b->own, n);

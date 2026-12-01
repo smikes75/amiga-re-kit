@@ -86,6 +86,8 @@ typedef struct ArekBus {
     int pat_np;                /* 0x80 items (program-stream reads) of the instruction's pattern run so far */
     uint32_t *dma_at;          /* NULL, or the caller's maxlines * hpos array: per slot the address a DMA word came from
                                   (the frame map: Copper, sprites; the caller: audio, disk), AREK_BUS_AT_* */
+    int vflop0, vflop_end;     /* 1.5.2 (ABTA): the vertical DIW flip-flop at the frame's start and at its end (-1 = not known):
+                                  vAmiga clears it on VSTOP or line 312 only, so a short frame passes it on to the next */
 } ArekBus;
 #define AREK_BUS_K_PREFETCH 0      /* a read of the program stream */
 #define AREK_BUS_K_DATA 1          /* an operand read or write */
@@ -135,6 +137,7 @@ static inline void arek_bus_cpu_write(ArekBus *b, uint32_t off) { uint32_t i = (
  * middle of a frame runs from where its pointer stood, bitplane DMA starts on the next line...). Returns 1 when the
  * map was worked out again. Needs journal_on. */
 int arek_bus_cpu_reg(ArekBus *b, uint32_t off, uint16_t v, uint32_t now);
+int arek_bus_cpu_reg_at(ArekBus *b, uint32_t off, uint16_t v, uint32_t now, uint32_t at);   /* 1.5.2: the effect from slot `at` */
 static inline void arek_bus_mark(ArekBus *b, uint32_t k, uint8_t who) { if (k < (uint32_t)(b->maxlines * b->hpos) && !b->own[k]) b->own[k] = who; }
 /* 1.5.0: a slot's DMA word (an address or AREK_BUS_AT_VAL | word) for the floating bus - kept when dma_at is set */
 static inline void arek_bus_at(ArekBus *b, uint32_t k, uint32_t at) { if (b->dma_at && k < (uint32_t)(b->maxlines * b->hpos)) b->dma_at[k] = at; }
