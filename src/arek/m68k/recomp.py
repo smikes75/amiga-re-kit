@@ -12,6 +12,7 @@ capture RAM + registers at the routine's call and at its return with
 ``arek.headless.bpstate``, run the recompiled function over the first
 state and diff registers, CCR and every written address against the second.
 """
+import zlib
 import re
 from pathlib import Path
 import sys
@@ -1019,7 +1020,9 @@ class Gen:
         for name in sorted(set(self.flow.externs.values())):
             self.emit('void %s(M68 *m);' % name)
         for text in self.flow.declare:                    # 1.0.81: what the hooks' and operands' C uses
-            self.emit(text)
+            # 1.11.0: once a translation unit - a project that includes its modules in one file gets a definition once
+            g = 'AREK_DECLARE_%08X' % (zlib.crc32(text.encode('utf-8')) & 0xffffffff)
+            self.emit('#ifndef %s\n#define %s\n%s\n#endif' % (g, g, text))
         for name, kind in sorted({h for hs in self.flow.hooks.values() for h in hs}):
             self.emit('%s %s(M68 *m);' % ('int' if kind == 'skip' else 'void', name))
         for entry in self.all_entries():
@@ -1392,11 +1395,23 @@ class Gen:
         """The lines of instruction i: its TICK and its body - at a rewritten place (Flow.smc) one block per content,
         chosen by the words in RAM when the place runs; a content nobody named is unknown_call."""
         if i.addr in self.flow.live:                       # 1.0.67: the immediate operand as RAM holds it when the instruction runs
-            eas = [e for e in (getattr(i, n, None) for n in ('src', 'ea', 'dst')) if getattr(e, 'kind', None) == 'imm' and hasattr(e, 'at')]
-            if not eas:
-                raise Unsupported('--live $%x: %s has no immediate operand in an extension word' % (i.addr, i.text))
+            ops = [e for e in (getattr(i, n, None) for n in ('src', 'ea', 'dst')) if e is not None]
+            eas = [e for e in ops if getattr(e, 'kind', None) == 'imm' and hasattr(e, 'at')]
             for e in eas:
                 e.live = True
+            if not eas:
+                # 1.11.0 (Shadow of the Beast III, KIT-GAP G3: `lea $3e02.w,a0` and `lea $639ae.l,a0` with the address
+                # rewritten at run time - the menu walked another list): an instruction without an immediate - its
+                # absolute address as RAM holds it
+                absl = [e for e in ops if getattr(e, 'mode', None) in (70, 71) and hasattr(e, 'at')]
+                if absl and i.kind in ('jmp', 'jsr'):
+                    raise Unsupported('--live $%x: %s is a jump or a call - name what it can reach with --indirect' % (i.addr, i.text))
+                if not absl:
+                    raise Unsupported('--live $%x: %s has no immediate operand and no absolute address in an extension word' % (i.addr, i.text))
+                for e in absl:
+                    e.live = True
+                    e.addr = ('(uint32_t)(int32_t)(int16_t)rd16_raw(0x%xu)' % e.at if e.mode == 70
+                              else '((rd16_raw(0x%xu) << 16) | rd16_raw(0x%xu))' % (e.at, e.at + 2))
         sent = None
         if i.addr in self.flow.operands:                   # 1.0.81: the source operand as the project's expression
             expr, mn = self.flow.operands[i.addr], i.text.split()[0].split('.')[0]
@@ -2085,6 +2100,7 @@ def flow_from_specs(data, base, jtab=(), indirect=(), stop=(), exitat=(), extern
     dynamic  'SITE' - jsr/jmp (An) resolved at run time by address (call_addr)
     module   'BASE[:KEY]' - this translation is an overlay module (with lib and prefix)
     live     'ADDR' - the instruction at ADDR has an immediate operand the program rewrites: read from RAM at run time
+             (1.11.0: an instruction without an immediate - its absolute address, `lea $1234.w,a0`)
     smc      'ADDR=WORDS[,WORDS..]' - the instruction at ADDR is rewritten by the program: the other contents, each as
              hex words from ADDR (the opcode word will do when the extension words stay)
     hook     'ADDR=NAME[:before|after|instead|skip]' - 1.0.81: the project's C at the instruction (default before)

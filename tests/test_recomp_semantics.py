@@ -245,6 +245,66 @@ def test_jump_table_slots_count_their_own_clocks(tmp_path):
     assert not JumpTable(jtab_targets(data, BASE, 0x1100, 3, 4, 'bra'), 4, 0x1100).slots   # the class's default: as before
 
 
+def test_an_absolute_address_the_program_rewrites_is_read_from_ram(tmp_path):
+    """1.11.0 (Shadow of the Beast III, KIT-GAP G3): the game writes the address of `lea $3e02.w,a0` / `lea $639ae.l,a0`
+    at run time (nine places; the menu walked the list the image names and START GAME did nothing). --live ADDR on an
+    instruction without an immediate operand: its absolute address as RAM holds it when the instruction runs - the
+    word sign-extended, the long whole; the clocks and the bus row are the instruction's own."""
+    from arek.m68k.decoder import Unsupported
+    # 1000 move.w #$4010,$100a.w ; 1006 nop ; 1008 lea $3e02.w,a0           (the word at $100a is the lea's address)
+    # 100c move.l #$4020,$1018.l ; 1016 lea $639ae.l,a1                     (the long at $1018)
+    # 101c move.l #$4030,$1028.l ; 1026 move.w $5000.l,d0                   (the long at $1028)
+    prog = '31fc4010100a' '4e71' '41f83e02' '23fc0000402000001018' '43f9000639ae' '23fc0000403000001028' '303900005000'
+    init = {0x4030: bytes.fromhex('beef'), 0x5000: bytes.fromhex('1234')}
+    flow = Flow(live={0x1008, 0x1016, 0x1026})
+    logs, plain = [], []
+    d, a, f, mem = run(tmp_path, prog, {}, flow=flow, timing=True, logs=logs, ram_init=init)
+    assert (a[0], a[1], d[0] & 0xffff) == (0x4010, 0x4020, 0xbeef)
+    d, a, f, mem = run(tmp_path, prog, {}, timing=True, logs=plain, ram_init=init)
+    assert (a[0], a[1], d[0] & 0xffff) == (0x3e02, 0x639ae, 0x1234)             # without the option: the image's addresses
+    assert logs[0].split('cycles ')[1].split()[0] == plain[0].split('cycles ')[1].split()[0]
+    data = bytes.fromhex(prog + '4e75')
+    src, _, _ = recomp.generate(data, BASE, auto=[BASE], flow=flow, timing=True, bus_table=True)
+    ref, _, _ = recomp.generate(data, BASE, auto=[BASE], timing=True, bus_table=True)
+    assert '(uint32_t)(int32_t)(int16_t)rd16_raw(0x100au)' in src and '((rd16_raw(0x1018u) << 16) | rd16_raw(0x101au))' in src
+    assert 'rd16(((rd16_raw(0x1028u) << 16) | rd16_raw(0x102au)))' in src
+    tab = lambda t: t[t.index('static const uint8_t BUS_PAT'):t.index('static inline const uint8_t *bus_tab_row')]
+    assert tab(src) == tab(ref)
+    # a word address with its top bit set is sign-extended, as abs.w is
+    neg = '31fcc010100a' + prog[12:]
+    d, a, f, mem = run(tmp_path, neg, {}, flow=flow, ram_init=init)
+    assert a[0] == 0xffffc010
+    # an instruction with an immediate keeps the meaning it had: the immediate is read, the address stays the image's
+    both, _, _ = recomp.generate(data, BASE, auto=[BASE], flow=Flow(live={0x100c}))
+    assert '((rd16_raw(0x100eu) << 16) | rd16_raw(0x1010u))' in both and 'rd16_raw(0x1012u)' not in both
+    # a rewritten jump or call is a matter of flow: --indirect names what it can reach
+    call = bytes.fromhex('4eb900001008' '4e75' '4e75')
+    with pytest.raises(Unsupported, match='is a jump or a call - name what it can reach with --indirect'):
+        recomp.generate(call, BASE, auto=[BASE], flow=Flow(live={0x1000}))
+    f_ = tmp_path / 'p.bin'
+    f_.write_bytes(data)
+    assert cli.main(['recomp', str(f_), '--base', '0x1000', '--auto', '0x1000', '--live', '1008', '1016', '-o', str(tmp_path / 'p.c')]) == 0
+    assert 'rd16_raw(0x100au)' in (tmp_path / 'p.c').read_text()
+
+
+def test_a_declaration_is_made_once_in_a_translation_unit(tmp_path):
+    """1.11.0 (SOTB3): the text of --declare goes into the main translation and into every module; a project that
+    includes them in one file had a definition twice. Each text is behind its own guard."""
+    from arek.m68k.recomp import flow_from_specs
+    data = bytes.fromhex('4e71' '4e75')
+    text = 'static int smc_count = 0; static int smc_get(void) { return smc_count; }'
+    flow = flow_from_specs(data, BASE, declare=[text])
+    src, _, _ = recomp.generate(data, BASE, auto=[BASE], flow=flow)
+    assert src.count(text) == 1 and '#ifndef AREK_DECLARE_' in src
+    c = tmp_path / 'two.c'
+    body = src[src.index('#ifndef AREK_DECLARE_'):]
+    body = body[:body.index('#endif') + 6]
+    c.write_text(body + '\n' + body + '\nint main(void) { return smc_get(); }\n')      # the text twice in one unit
+    cc = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
+    if cc:
+        subprocess.run([cc, '-o', str(tmp_path / 'two'), str(c)], check=True)
+
+
 def test_a_jsr_has_pushed_its_return_address_when_the_slots_instruction_begins(tmp_path):
     """1.10.0 (Tower Assault, boot scenario frame 9810): `jsr (0,a5,d0)` into a table of bra slots. The 68000 pushes the
     return address, then runs the slot's bra - an interrupt taken at that boundary stacks its frame below the address.
@@ -393,8 +453,8 @@ def test_an_immediate_the_program_rewrites_is_read_from_ram(tmp_path):
     tab = lambda t: t[t.index('static const uint8_t BUS_PAT'):t.index('static inline const uint8_t *bus_tab_row')]
     assert tab(src) == tab(ref)                                                  # the same bus table
     from arek.m68k.decoder import Unsupported
-    with pytest.raises(Unsupported, match='no immediate operand in an extension word'):
-        recomp.generate(bytes.fromhex(prog + '4e75'), BASE, auto=[BASE], flow=Flow(live={0x1000}))
+    with pytest.raises(Unsupported, match='no immediate operand and no absolute address in an extension word'):
+        recomp.generate(bytes.fromhex(prog + '4e75'), BASE, auto=[BASE], flow=Flow(live={0x102c}))     # the rts
     f_ = tmp_path / 'p.bin'
     f_.write_bytes(bytes.fromhex(prog + '4e75'))
     assert cli.main(['recomp', str(f_), '--base', '0x1000', '--auto', '0x1000', '--live', '1012', '101a', '-o', str(tmp_path / 'p.c')]) == 0

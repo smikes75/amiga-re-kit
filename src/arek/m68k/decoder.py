@@ -175,13 +175,19 @@ def decode_ea(mode, reg, sz, r, tmp):
         return e
     if mode == 7:
         if reg == 0:                                # abs.w
+            at = r.pc
             a = r.w()
             a = a - 0x10000 if a & 0x8000 else a
-            return EA('mem', addr='0x%xu' % (a & 0xffffffff), text='$%x.w' % (a & 0xffff),
-                      mode=70, absval=a & 0xffffff)
+            e = EA('mem', addr='0x%xu' % (a & 0xffffffff), text='$%x.w' % (a & 0xffff),
+                   mode=70, absval=a & 0xffffff)
+            e.at = at                               # 1.11.0: where the address stands (Flow.live reads it at run time)
+            return e
         if reg == 1:                                # abs.l
+            at = r.pc
             a = r.l()
-            return EA('mem', addr='0x%xu' % a, text='$%x.l' % a, mode=71, absval=a & 0xffffff)
+            e = EA('mem', addr='0x%xu' % a, text='$%x.l' % a, mode=71, absval=a & 0xffffff)
+            e.at = at
+            return e
         if reg == 2:                                # (d16,PC)
             pc = r.pc
             d = r.w()
@@ -539,7 +545,7 @@ class Flow:
               every translated entry and the overlay areas)
     module    (base, key) - this translation is an overlay module: it registers itself
               under the fingerprint of its first ``key`` bytes at ``base``
-    live      addresses of instructions whose IMMEDIATE operand the program rewrites (a trainer writes the number of
+    live      addresses of instructions whose IMMEDIATE operand - or, without one, whose ABSOLUTE ADDRESS (1.11.0) - the program rewrites (a trainer writes the number of
               missiles into ``move.w #n,(100,a4)``): the operand is read from RAM when the instruction runs
     smc       {address: [bytes, ...]} - an instruction the program REWRITES (a trainer that turns a ``subq`` into a
               ``tst``): the other bytes it may hold. The translation holds every variant and takes the one whose

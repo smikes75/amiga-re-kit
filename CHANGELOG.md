@@ -7,6 +7,16 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.11.0 (2026-12-02)
+
+- `arek recomp --live ADDR` for an instruction whose ABSOLUTE ADDRESS the program rewrites (Shadow of the Beast III,
+  KIT-GAP G3: `lea $3e02.w,a0`, `lea $639ae.l,a0` at nine places - the menu walked the list the image names). An
+  instruction without an immediate operand: the address is read from RAM when the instruction runs (abs.w
+  sign-extended); with an immediate the option means the immediate, as before. A rewritten jump or call is refused
+  with the pointer to `--indirect`. Clocks and bus row are the instruction's own.
+- `--declare` texts are put behind a guard each: a project that includes its modules in one file had a definition
+  in every one of them.
+
 ## 1.10.1 (2026-12-02)
 
 - A Copper list rebuilt every frame no longer costs a new bus map at every byte (Shadow of the Beast III, KIT-GAP

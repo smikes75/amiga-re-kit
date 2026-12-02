@@ -1251,7 +1251,8 @@ def build_parser():
                    help='1.0.81: C declarations put before the functions (what --operand EXPR uses); repeatable')
     s.add_argument('--live', nargs='*', action='extend', metavar='ADDR',
                    help='the instruction at ADDR has an immediate operand the program rewrites (move.w #n,... of a trainer): '
-                        'it is read from RAM when the instruction runs; repeatable')
+                        'it is read from RAM when the instruction runs; an instruction without an immediate: its absolute '
+                        'address (lea $1234.w,a0; 1.11.0); repeatable')
     s.add_argument('--smc', nargs='*', action='extend', metavar='ADDR=WORDS[,WORDS]',
                    help='the instruction at ADDR is rewritten by the program (a trainer): its other contents as hex words from ADDR '
                         '(the opcode word will do); the translation holds each and takes the one in RAM when the place runs; repeatable')

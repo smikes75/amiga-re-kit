@@ -87,7 +87,8 @@ by itself: a write over bytes that were translated (self-modifying code: name th
 options - `--indirect` for a `jmp` whose operand is rewritten, `--smc ADDR=WORDS[,WORDS]` (1.0.66) for an instruction
 that is replaced: the translation holds each content, takes the one whose words are in RAM when the place runs, with its
 own clocks and bus row, and stops on words nobody named; `--live ADDR` (1.0.67) for an instruction whose immediate
-operand is rewritten: it is read from RAM), a word access at an odd address, and whatever `arek difftest` has not covered - every opcode
+operand is rewritten: it is read from RAM - and, for an instruction without an immediate, its absolute address
+(`lea $3e02.w,a0` with the address written at run time, 1.11.0); a rewritten jump or call stays `--indirect`), a word access at an odd address, and whatever `arek difftest` has not covered - every opcode
 is compared with Moira, since 1.0.40 also with directed encodings (movem with its base register in the
 list, every form of the index word, displacements with the sign bit, bit numbers past the operand). Jump tables and library calls become named stubs
 (`--stub a6:-198:OpenLibrary`) you implement.
