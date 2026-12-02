@@ -20,6 +20,7 @@ void arek_bus_frame(ArekBus *b, int lines) {
     b->carry_fend = fend;
     b->lines = lines; b->cpu_n = b->wait_n = 0;
     memcpy(b->spr_ve0, b->spr_ve_end, sizeof b->spr_ve0);   /* 1.0.73: the sprites' VSTOP as the frame that ends left it */
+    b->cap_on = 0;                                           /* 1.11.1: the capture's Copper was the first frame's */
     arek_bus_frame_map(b);
 }
 

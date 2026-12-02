@@ -240,6 +240,19 @@ static void ard_copper(int v, int c, int busy) {
  * (vAmiga COP_REQ_DMA, the bus model's state 6). The renderer's Copper never took it: the new list ran a frame late, and
  * its BPLCON0 without LACE came after the frame's end - the host toggled the field (313 lines, vAmiga 312) */
 static void ard_copjmp(int jmp, long t) { ARD_COP.jmp = jmp; ARD_COP.st = 11; ARD_COP.next = t; ARD_COP.skip = 0; ARD_COP.skipcmd = 0; }
+/* 1.11.1 (ABTA KIT-GAP G22): the Copper as a capture found it in the middle of a frame - at its instruction `pc`, n words
+ * of it fetched (w1, w2), from colour clock t of the frame on. A WAIT goes on waiting, a MOVE that is whole has been made
+ * (the capture's registers hold it). Before, the renderer ran the list at COP1LC again from the capture's line. */
+static void ard_copper_state(uint32_t pc, int n, uint16_t w1, uint16_t w2, long t) {
+    ARD_COP.act = 1; ARD_COP.skip = 0; ARD_COP.skipcmd = 0; ARD_COP.w1 = w1; ARD_COP.next = t;
+    if (n >= 4) {
+        ARD_COP.pc = (pc + 4) & 0x1ffffe;
+        if (!(w1 & 1)) ARD_COP.st = 1;
+        else if (w1 == 0xffff && w2 == 0xfffe) ARD_COP.st = 0;
+        else { ARD_COP.wv = w1 >> 8; ARD_COP.wh = w1 & 0xfe; ARD_COP.vm = ((w2 >> 8) & 0x7f) | 0x80; ARD_COP.hm = w2 & 0xfe; ARD_COP.st = (w2 & 1) ? 7 : 6; }
+    } else if (n >= 2) { ARD_COP.pc = (pc + 2) & 0x1ffffe; ARD_COP.st = (w1 & 1) ? 3 : 2; }
+    else { ARD_COP.pc = pc & 0x1ffffe; ARD_COP.st = 1; }
+}
 static uint16_t ard_avg12(uint16_t a, uint16_t b) {       /* two hires pixels in one lowres pixel */
     return (uint16_t)(((((a >> 8) & 15) + ((b >> 8) & 15) + 1) >> 1 << 8) | ((((a >> 4) & 15) + ((b >> 4) & 15) + 1) >> 1 << 4) | (((a & 15) + (b & 15) + 1) >> 1));
 }

@@ -116,6 +116,13 @@ void arek_bus_frame_map(ArekBus *b) {
     uint32_t cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; if (!cp) cp = b->cop_default;   /* COP1LC jeste nezapsany (start ze stavu) */
     int cact = 0;                                            /* 1.0.52: the Copper has fetched in this frame */
     int cst = 1, cnext = 0, cjmp = 0; uint16_t c1 = 0, c2 = 0; uint32_t cwait = 0, cmask = 0;   /* copper: 1 FETCH, 2 MOVE, 3 WAIT_OR_SKIP, 4 WAIT1, 5 WAIT2, 6 cekani, 7 SKIP1, 8 SKIP2, 0 stop */
+    int capc = b->cap_on == 2, capv = capc ? (int)(b->cap_slot / H) : -1, caph = capc ? (int)(b->cap_slot % H) : 0;
+    if (capc) {                                          /* 1.11.1: the Copper where the capture found it */
+        c1 = b->cap_c1; c2 = b->cap_c2; cnext = (int)b->cap_slot; cact = 1;
+        if (b->cap_n >= 4) { cp = (b->cap_pc + 4) & b->chipmask; cst = (c1 & 1) ? ((c2 & 1) ? 7 : 4) : 1; }   /* a WAIT goes on waiting, a SKIP skips, a MOVE is done */
+        else if (b->cap_n >= 2) { cp = (b->cap_pc + 2) & b->chipmask; cst = (c1 & 1) ? 3 : 2; }
+        else { cp = b->cap_pc & b->chipmask; cst = 1; }
+    }
     if (!b->remap) b->vflop0 = b->vflop_end;            /* 1.5.2: the flip-flop as the frame before left it */
     int vflop = b->vflop0 < 0 ? 0 : b->vflop0; BSpr S[8];
     int bws = -1, bwe = -1;                                  /* 1.5.3: the line's bitplane fetch window, -1 = none */
@@ -133,8 +140,17 @@ void arek_bus_frame_map(ArekBus *b) {
          * zmereno proti VAHL_BUSLOG (Alien Breed II, 2026-10-26). */
         int sp_lim = 0x7fff;
         if (den && (dma & 0x100) && vflop && ((R[0x100 >> 1] >> 12) & 7)) sp_lim = (R[0x092 >> 1] & 0xfc) - 1;
-        if (den && (dma & 0x20) && v >= 25 && v < NL - 1) for (int n = 0; n < 8; n++) {
+        /* 1.11.1: a start in the middle of a frame - the sprites as the capture's registers have them on its line: the
+         * pointers where the DMA stands, VSTART / VSTOP from SPRxPOS / SPRxCTL, data running between the two. (The list
+         * run again from the frame's start had set the pointers anew; the Copper now starts where the capture found it.) */
+        if (capc && (int)v == capv) for (int n = 0; n < 8; n++) { uint32_t pos = R[(0x140 >> 1) + 4 * n], ctl = R[(0x142 >> 1) + 4 * n];
+            S[n].vs = (int)((pos >> 8) | ((ctl & 4) << 6)); S[n].ve = (int)((ctl >> 8) | ((ctl & 2) << 7)); S[n].st = 1;
+            S[n].on = S[n].vs < (int)v && (int)v < S[n].ve; }
+        if (den && (dma & 0x20) && v >= 25 && v < NL - 1 && !(capc && (int)v < capv)) for (int n = 0; n < 8; n++) {
             BSpr *p = &S[n]; int fetch = 0, s1 = 0x15 + 4 * n, s2 = 0x17 + 4 * n;
+            if (capc && (int)v == capv && s2 < caph) {     /* this line's two words were fetched before the capture */
+                if ((int)v == p->vs && (int)v < p->ve) p->on = 1;
+                continue; }
             /* 1.0.66: the DMA's switch as Agnus has it (vAmiga updateSpriteDMA, executeFirstSpriteCycle, setSPRxPOS / CTL) - set
              * on the line that EQUALS VSTART, cleared on the line that equals VSTOP, where the next control words come.
              * Before, data came on the lines VSTART <= v < VSTOP: control words with VSTOP above VSTART (data words read
@@ -178,7 +194,7 @@ void arek_bus_frame_map(ArekBus *b) {
                 }
             }
             /* copper (vAmiga CopperEvents): kazdy krok ceka na volnou sbernici, FETCH/REQ jen v sudem taktu, dalsi krok za 2 takty */
-            if (v == 0 && h == 0 && den && (dma & 0x80)) { L[0] = 24; arek_bus_at(b, 0, AREK_BUS_AT_NONE); cst = 1; cnext = 2; continue; }   /* COP_VBLANK: copper list 1 */
+            if (v == 0 && h == 0 && den && (dma & 0x80) && !capc) { L[0] = 24; arek_bus_at(b, 0, AREK_BUS_AT_NONE); cst = 1; cnext = 2; continue; }   /* COP_VBLANK: copper list 1 */
             if (!(den && (dma & 0x80)) || cst == 0 || (int)(v * H + h) < cnext) continue;
             int freeb = (L[h] == 0);
             if (h == 0xe0 && freeb && cst != 6) { L[h] = 26; freeb = 0; }

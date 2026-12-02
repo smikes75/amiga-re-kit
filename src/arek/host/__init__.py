@@ -165,6 +165,11 @@ def state(capture, out, trace=None, inputs_pcs=None):
             if tod and 'counter' in tod:
                 f.write('@tod %d %06x %06x %06x %d %d\n' % (i, tod['counter'], tod.get('alarm', 0), tod.get('latch', 0),
                                                           1 if tod.get('frozen') else 0, 1 if tod.get('stopped') else 0))
+        cop = chips.get('copper') or {}
+        if all(isinstance(cop.get(k), int) for k in ('COPPC', 'COPINS1', 'COPINS2')):
+            # 1.11.1 (ABTA G22): where the Copper stands - its instruction's address, the words of it fetched (a capture
+            # made before 1.11.1 does not say: 4, the whole instruction - a WAIT that waits), the two words
+            f.write('@copper %06x %d %04x %04x\n' % (cop['COPPC'] & 0xffffff, cop.get('COPPC+', 4), cop['COPINS1'] & 0xffff, cop['COPINS2'] & 0xffff))
         for line in audio_lines(meta):                   # 1.0.60: Paula's four channels where the original's stood
             f.write(line + '\n')
         lof = capture_lof(capture, meta)

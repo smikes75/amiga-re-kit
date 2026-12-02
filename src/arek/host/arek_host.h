@@ -496,11 +496,30 @@ static void host_aud_base(double level) { H_AUDBASE = level < 0 ? 0 : level > 4 
 #define ARD_DMACON_KNOWN 1               /* 1.0.40: the host's DMACON is the machine's - 0 is all DMA off, not "unknown" */
 #include "arek_display.h"
 /* after CREG holds the capture's registers: the picture starts from them, drawn from the current line on */
+/* 1.11.1 (Alien Breed: Tower Assault, ABTA KIT-GAP G22): state.txt "@copper PC N INS1 INS2" (arek host state, from the
+ * capture's `r copper`: COPPC, the words of the instruction fetched, COPINS1 / COPINS2). A capture in the middle of a
+ * frame finds the Copper somewhere in the list it took at the frame's start. The host ran the list at COP1LC again from
+ * clock 0 - right as long as COP1LC had not been written in that frame. Tower Assault's level 48: the VBL handler set
+ * the game's list ($417A, 5 planes from line 52) for the next frame, the capture stopped on line 164, and the host
+ * mapped the rest of the frame with 5 planes (the wait loop 12 passes a line, the original 15 - the next VBL two colour
+ * clocks late). After host_init; the display takes it in host_display_init. */
+static int H_COPST_ON = 0; static uint32_t H_COPST_PC = 0; static int H_COPST_N = 0; static uint16_t H_COPST_W1 = 0, H_COPST_W2 = 0;
+static void host_copper_state(const char *text) {
+    const char *p = text ? strstr(text, "@copper ") : 0; unsigned pc, n, w1, w2;
+    H_COPST_ON = 0;
+    if (!p || sscanf(p, "@copper %x %u %x %x", &pc, &n, &w1, &w2) != 4) return;
+    H_COPST_ON = 1; H_COPST_PC = pc; H_COPST_N = (int)n; H_COPST_W1 = (uint16_t)w1; H_COPST_W2 = (uint16_t)w2;
+    ArekBus *b = arek_glue_bus(); double t0 = h_now();
+    b->cap_on = 2; b->cap_pc = pc; b->cap_n = (int)n; b->cap_c1 = (uint16_t)w1; b->cap_c2 = (uint16_t)w2; b->cap_slot = (uint32_t)(t0 > 0 ? t0 : 0);
+    b->remap = 1; arek_bus_frame_map(b); b->remap = 0;         /* the first frame's map again, the Copper from here */
+    H_COP_DONE = 0; H_COP_IDX = 0;                             /* its INTREQ writes: the ones still to come */
+}
 static void host_display_init(void) {
     ard_reset();                                       /* 1.0.43: no register, pointer or sprite of an earlier run */
     for (int i = 0x40; i < 0xe0; i++) { uint32_t off = 2u * i;
         if ((off >= 0x080 && off <= 0x086) || (off >= 0x08e && off <= 0x094) || (off >= 0x0e0 && off <= 0x10a) || (off >= 0x120 && off <= 0x1be)) ard_write(off, CREG[i]); }
     ard_frame_start(); ARD_NEXT = (int)(h_now() / HOST_HPOS); ARD_LAST = H_LINES - 1;
+    if (H_COPST_ON) ard_copper_state(H_COPST_PC, H_COPST_N, H_COPST_W1, H_COPST_W2, (long)ARD_NEXT * ARD_CCKS);   /* 1.11.1 */
 }
 
 /* 1.5.0 (Alien Breed: Tower Assault, ABTA KIT-GAP G6): the floating bus. A read of an address no memory answers
@@ -895,6 +914,7 @@ static uint8_t OWN_NEXT[HOST_MAXLINES * HOST_HPOS];
 static void h_premap_next(int off, uint16_t v) {
     ArekBus *b = arek_glue_bus(); ArekBus t = *b; static uint16_t R2[0x100];
     memcpy(R2, b->regs, sizeof R2); t.regs = R2; t.own = OWN_NEXT; t.lines = H_LINES;
+    t.cap_on = 0;                                         /* 1.11.1: the next frame's Copper starts at COP1LC, whatever the capture's stood at */
     if (off == 0x096) { if (v & 0x8000) R2[0x096 >> 1] |= v & 0x7fff; else R2[0x096 >> 1] &= (uint16_t)~v; }
     else if (off >= 0) R2[(off & 0x1fe) >> 1] = v;
     memcpy(t.spr_ve0, b->spr_ve_end, sizeof t.spr_ve0);   /* 1.0.73: the next frame starts with the sprites' VSTOP of this one's end */

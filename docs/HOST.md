@@ -441,6 +441,19 @@ lines need a capture made with an emulator build that has `vamiga-audstate-899da
 them a channel that is in the middle of a sample at the capture is silent in the host and takes no DMA slots until the
 game starts it again - the bus is then freer than the original's and instruction times drift within the first frame.
 
+### Where the Copper stands (`@copper`, 1.11.1)
+
+A capture in the middle of a frame finds the Copper somewhere in the list it took at the frame's start. Up to 1.11.0
+the host ran the list at COP1LC again from clock 0 - right as long as COP1LC had not been written in that frame.
+`arek host state` now writes `@copper PC N INS1 INS2` from the capture's `r copper` (COPPC, the words of the instruction
+fetched - a capture made before 1.11.1 does not say: 4 -, COPINS1 / COPINS2), and the first frame's map starts the
+Copper there (`ArekBus.cap_*`: a WAIT goes on waiting, a MOVE that is whole has been made) and the sprites as the
+capture's registers have them on its line (the DMA's pointers, VSTART / VSTOP from SPRxPOS / SPRxCTL, data running
+between the two); the display's Copper alike (`ard_copper_state`). The next frame starts at COP1LC as always.
+Tower Assault's level 48: the VBL handler set the game's list for the next frame, the capture stopped on line 164 -
+the host mapped the rest of the frame with the new list's five planes (the wait loop 12 passes a line, the original
+15). Make the state again with `arek host state` (the capture itself has the values already).
+
 ### User mode: two stack pointers (`@sp`, 1.4.0)
 
 A game that runs in user mode (Alien Breed: Tower Assault from its loader on: USP $C7FB00, SSP $C7FF00) puts an

@@ -87,6 +87,10 @@ typedef struct ArekBus {
     uint32_t cf_slot[AREK_BUS_CF], cf_addr[AREK_BUS_CF];      /* by address: the word's address + 1 (0 = free), its LAST fetch's slot */
     uint32_t cw_addr[AREK_BUS_CW], cw_slot[AREK_BUS_CW]; uint16_t cw_old[AREK_BUS_CW]; int32_t cw_next[AREK_BUS_CW];
     uint32_t cwh_addr[AREK_BUS_CF]; int32_t cwh_head[AREK_BUS_CF];   /* 1.10.1: the written words by address: address + 1, the word's newest write (cw_next: the one before) */
+    /* 1.11.1 (ABTA KIT-GAP G22): a start from a capture in the middle of a frame - the Copper as the capture found it. The
+     * map of that first frame starts it there (cap_slot) at its instruction (cap_pc, cap_n words of it fetched, cap_c1 /
+     * cap_c2) and not at COP1LC in clock 0: a list the CPU set in this frame is the NEXT frame's. cap_on: 2 = this frame */
+    int cap_on, cap_n; uint32_t cap_slot, cap_pc; uint16_t cap_c1, cap_c2;
     long remaps; int cw_max, cf_max;     /* 1.10.1: maps worked out again inside a frame (arek_bus_remap, arek_bus_cpu_reg_at); the most writes and fetched words kept in a frame - for the host's count */
     int order2;                          /* 1.0.53: honour the bus table's fourth byte (the host's timing model) */
     uint32_t in_defer;                   /* 1.0.53: the instruction's last prefetch is still to come - 1 at its end, 2 / 3 before the data access after one / two (timing.bus_order) */

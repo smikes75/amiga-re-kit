@@ -361,6 +361,9 @@ def parse_chips(out):
         if re.match(r'(try |r |\? |commander|mem |screenshot|shutdown)', s):
             cur = None
             continue
+        m = re.match(r'COPPC\s*:\s*0x[0-9a-fA-F]+\s*\(\s*\+(\d+)\s*\)', s)
+        if m:                                             # 1.11.1: the words of its instruction the Copper has fetched (0, 2 or 4)
+            chips[cur]['COPPC+'] = int(m.group(1))
         for name, val in _VALUE.findall(s):
             val = val.strip()
             if val in ('yes', 'no'):

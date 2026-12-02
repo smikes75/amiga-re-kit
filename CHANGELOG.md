@@ -7,6 +7,18 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.11.1 (2026-12-02)
+
+- A start from a capture in the middle of a frame takes the Copper where the capture found it (ABTA KIT-GAP G22).
+  The host ran the list at COP1LC again from clock 0; Tower Assault's level 48 was captured in a frame whose VBL
+  handler had set the next frame's list, and the rest of that frame was mapped with the new list's five planes (the
+  wait loop 12 passes a line, the original 15; the next VBL two colour clocks late, 10 records with another stack
+  page). `arek host state` writes `@copper PC N INS1 INS2` from the capture's `r copper`; the first frame's map starts
+  the Copper there and the sprites from the capture's registers (pointers, VSTART / VSTOP), the display's Copper too;
+  the next frame's premapped lines start at COP1LC. Level 48: 2520 / 2520 (2510), the loop's 2219 passes of the
+  capture frame at the original's clocks, both sides' bus maps equal slot by slot. Make the states again
+  (`arek host state`; no new capture).
+
 ## 1.11.0 (2026-12-02)
 
 - `arek recomp --live ADDR` for an instruction whose ABSOLUTE ADDRESS the program rewrites (Shadow of the Beast III,

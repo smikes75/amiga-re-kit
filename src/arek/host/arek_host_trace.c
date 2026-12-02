@@ -289,6 +289,7 @@ int main(int argc, char **argv) {
     host_sp_state(&m, rest);                                       /* 1.4.0: user and supervisor stacks */
     if (drv) host_drive_state(drv);
     host_tod_state(rest);                                          /* 1.7.5: the CIAs' TOD counters */
+    host_copper_state(rest);                                       /* 1.11.1: the Copper where the capture found it */
     host_audio_state(rest);
     host_display_init();
     h_pc_cb = on_pc; h_frame_cb = on_frame;
