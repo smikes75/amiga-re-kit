@@ -1,4 +1,4 @@
-"""1.7.1 - 1.7.3 (Alien Breed: Tower Assault, ABTA KIT-GAPS G13 - G16).
+"""1.7.1 - 1.7.4 (Alien Breed: Tower Assault, ABTA KIT-GAPS G13 - G17).
 
 G13: a read of unmapped memory sees the DMA of its own slot. Moira reads one colour clock into the bus cycle (sync(2),
 then the access); Agnus has run that slot by then. V31, frame 8915: the prefetch in slot 108, the read at 110 - BPL5's
@@ -190,3 +190,42 @@ def test_the_copper_fetches_its_list_as_the_cpu_left_it(tmp_path):
     got = rec(table, len(want))
     assert len(want) == 129 and len({w[0] >> 8 for w in want}) > 30          # X moves from frame to frame
     assert [i for i, (g, w) in enumerate(zip(got, want)) if g != w] == []
+
+
+def test_clr_and_st_read_a_write_only_register_first(tmp_path):
+    """1.7.4 (ABTA KIT-GAP G17): clr and Scc read their operand before they write it (Moira: readOp, prefetch,
+    writeOp). A write-only custom register read takes the word on the bus (peekCustomFaulty16); Tower Assault's sound
+    handler clears AUD3VOL with clr.w: vAmiga writes $33FC (the prefetched next opcode) and 0 four colour clocks later,
+    the host wrote one 0 - 75 frames of the set's sound apart. tests/data/clr_wo.s on vAmiga (one per line): clr.w,
+    clr.b, st of AUD0VOL, clr.w COLOR00 - $303C (the prefetched move.w #imm,d0), then 0 / 0 / $FFFF / 0, 4 later."""
+    if not bus.compiler():
+        pytest.skip('no C compiler')
+    with open(os.path.join(DATA, 'clr_wo.bin'), 'rb') as f:
+        pay = f.read()
+    img = bytearray(0x80000)
+    img[0x40000:0x40000 + len(pay)] = pay
+    K = (0x4004c, 0x40058, 0x40064, 0x40070)                                 # k0-k3 behind the jump table
+    src, _, _ = recomp.generate(bytes(img), 0, auto=[0x4000a] + list(K), timing=True, bus_table=True,
+                                flow=decoder.Flow(dynamic={0x40040}))
+    assert 'rmw_read16(0xdff0a8u);' in src and 'rmw_read8(0xdff0a9u);' in src and 'rmw_read8(0xdff0a8u);' in src
+    (tmp_path / 'game.c').write_text(src)
+    st = tmp_path / 'state'
+    st.mkdir()
+    (st / 'chip.bin').write_bytes(img)
+    (st / 'slow.bin').write_bytes(bytes(0x80000))
+    (st / 'creg.bin').write_bytes(bytes(512))
+    (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7e000\n2700 0 0 4000a\nfe 0 0 0 0 5500\n100\n')
+    HOST, BUS = os.path.dirname(host.__file__), os.path.dirname(bus.__file__)
+    exe = tmp_path / 'ht'
+    subprocess.run([bus.compiler(), '-O1', '-w', '-I', BUS, '-I', HOST, '-I', str(tmp_path), '-DGAME_SRC="game.c"',
+                    '-DTICK_PC=0x4007au', '-DHOST_IPL_MODEL=1', '-DHOST_ENTRY=f_04000a', '-DHOST_L3=host_ack_audio',
+                    os.path.join(HOST, 'arek_host_trace.c'), os.path.join(BUS, 'arek_bus.c'), os.path.join(BUS, 'arek_bus_vamiga.c'),
+                    '-lm', '-o', str(exe)], check=True)
+    r = subprocess.run([str(exe), str(st), str(tmp_path / 'o.vtr'), '2', '--reglog', str(tmp_path / 'reg.bin'), '--reglog-regs',
+                        '0a8,180'], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    rows = [(bv >> 16, bv & 0xffff, rv >> 16, rv & 0xffff, pc) for f, bv, rv, pc in
+            struct.iter_unpack('<4I', (tmp_path / 'reg.bin').read_bytes())][4:36]
+    pairs = {(a[4], a[2], a[3], b[3], (b[0] - a[0]) * 227 + b[1] - a[1]) for a, b in zip(rows[0::2], rows[1::2])}
+    assert pairs == {(K[0], 0xa8, 0x303c, 0, 4), (K[1], 0xa8, 0x303c, 0, 4), (K[2], 0xa8, 0x303c, 0xffff, 4),
+                     (K[3], 0x180, 0x303c, 0, 4)}, pairs

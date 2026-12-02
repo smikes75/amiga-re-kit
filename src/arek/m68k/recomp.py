@@ -440,6 +440,13 @@ static void wr16_raw(uint32_t a, uint32_t v) {
 }
 static void wr16(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xffff); OOB_WR_N = 0; wr16_raw(a, v); if (OOB_WR_N) OOB_WRITE(a); CHIP_POST(); }   /* 1.7.2: one bus cycle, one hook */
 static void wr32(uint32_t a, uint32_t v) { wr16(a, v >> 16); wr16(a + 2, v); }
+/* 1.7.4 (ABTA KIT-GAP G17): clr and Scc read their operand before they write it (Moira: readOp, prefetch, writeOp). In a
+ * custom register that read has an effect - a write-only one takes the word on the bus (peekCustomFaulty16; Tower
+ * Assault's clr.w AUD3VOL: $33FC, the prefetched next opcode, then 0 four colour clocks later): read there, as the
+ * 68000 does. Elsewhere the read changes nothing and is not made. */
+static inline void rmw_read8(uint32_t a) { a = ADDR24(a); if (CUSTOM(a) || custom_mirror(a)) (void)rd8(a); }
+static inline void rmw_read16(uint32_t a) { a = ADDR24(a); if (CUSTOM(a) || custom_mirror(a)) (void)rd16(a); }
+static inline void rmw_read32(uint32_t a) { a = ADDR24(a); if (CUSTOM(a) || custom_mirror(a)) { (void)rd16(a); (void)rd16(a + 2); } }
 
 /* Blitter v rezimu oblasti: A/B/C -> D podle minterm tabulky (BLTCON0 bity 7-0),
    posun A o ASH a B o BSH, prvni a posledni slovo radku maskovane AFWM/ALWM,
@@ -1464,6 +1471,8 @@ class Gen:
             L.append('f_logic(m, %s, %d);' % (i.ea.read(i.sz), i.sz))
         elif k == 'clr':
             pre(i.ea)
+            if i.ea.kind == 'mem':                     # 1.7.4: the 68000's read before the write (a custom register's effect)
+                L.append('rmw_read%d(%s);' % ({SZ_B: 8, SZ_W: 16, SZ_L: 32}[i.sz], i.ea.addr))
             L.append(i.ea.write(i.sz, '0'))
             L.append('m->n = 0; m->z = 1; m->v = 0; m->c = 0;')
         elif k in ('neg', 'not', 'negx'):
@@ -1476,6 +1485,8 @@ class Gen:
                 L.append(i.ea.write(i.sz, 'f_negx(m, %s, %d)' % (i.ea.read(i.sz), i.sz)))
         elif k == 'scc':
             pre(i.ea)
+            if i.ea.kind == 'mem':                     # 1.7.4: read before the write, as clr
+                L.append('rmw_read8(%s);' % i.ea.addr)
             L.append(i.ea.write(SZ_B, 'cond(m, %d) ? 0xff : 0x00' % i.cond))
         elif k == 'addq':
             pre(i.ea)

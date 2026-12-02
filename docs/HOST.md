@@ -546,6 +546,14 @@ two lines late, the CPU 8 colour clocks behind by line 85, 44 by line 197, the o
 fixed, 2356 records to frame 10277 equal (one RAM snapshot during a blit apart). tests/data/cop_ram.s: 129 of 129
 vAmiga records (none before). Translate again: the hooks are in the runtime.
 
+clr and Scc read before they write (1.7.4, ABTA KIT-GAP G17): Moira's 68000 clr / Scc make a read of the operand,
+then the prefetch, then the write. In a custom register the read has an effect - a write-only register takes the word
+on the bus (peekCustomFaulty16, 1.5.2) - so the translation reads there first (`rmw_read8/16/32`; elsewhere the read
+changes nothing and is not made). Tower Assault's sound handler clears AUD3VOL with `clr.w $dff0d8`: vAmiga writes
+$33FC (the prefetched next opcode) and 0 four colour clocks later; the host wrote one 0 and 75 frames of the scenario
+set's sound went apart. V02: 1573 of 1573 sound frames (1572 before). tests/data/clr_wo.s: clr.w / clr.b / st of
+AUD0VOL and clr.w COLOR00 give vAmiga's two writes ($303C, then 0 or $FFFF 4 colour clocks later). Translate again.
+
 Known: a blit's writes land earlier than vAmiga's (a record taken while a blit runs - V50's VBL at line 0 during a blit
 started on line 311 - shows its rows written; the next record agrees); a level taken inside a wait loop the translation
 runs as one step (`btst #6,DMACONR` / `bne`) can stack the loop's other instruction (same time, another PC).

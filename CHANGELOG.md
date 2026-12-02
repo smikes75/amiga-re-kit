@@ -7,6 +7,15 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.7.4 (2026-12-02)
+
+- clr and Scc read a custom register before they write it (ABTA KIT-GAP G17). The 68000 reads the operand first
+  (Moira: readOp, prefetch, writeOp); a write-only register takes the word on the bus (peekCustomFaulty16). The
+  translation left the read out: Tower Assault's `clr.w $dff0d8` (AUD3VOL) wrote one 0 where vAmiga writes $33FC (the
+  prefetched opcode) and 0 four colour clocks later - 75 frames of the scenario set's sound. Now `rmw_read8/16/32`
+  before the write when the address is a custom register (elsewhere nothing). V02: 1573 of 1573 sound frames (1572),
+  the state unchanged (2497 records, no time difference). tests/data/clr_wo.s: vAmiga's pairs of writes. Translate again.
+
 ## 1.7.3 (2026-12-02)
 
 - The Copper fetches its list as the CPU left it (ABTA KIT-GAP G16). The bus model worked a frame's Copper out from the
