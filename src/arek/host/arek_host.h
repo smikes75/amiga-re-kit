@@ -59,6 +59,11 @@ static int    H_BLIT_PEND = 0;           /* 1.0.5: a blit the CPU started is run
 #define H_BLQ_NONE 0xffffffffu           /* a D word outside the memory the host keeps: stored by the runtime, a step without a word here */
 static uint32_t H_BLQ_A[H_BLQ_MAX]; static uint16_t H_BLQ_V[H_BLQ_MAX], H_BLQ_O[H_BLQ_MAX];
 static int    H_BLQ_N = 0, H_BLQ_I = 0, H_BLQ_LOG = 0, H_BLIT_NOW = -1;
+/* 1.11.2 (Shadow of the Beast III, KIT-GAP G4): the BLIT request's own time. The host raised it at the instruction
+ * boundary that found BBUSY off - but BBUSY goes off at the blit's last round and vAmiga asks for the interrupt when the
+ * blit's LAST step is first tried, one colour clock on (h_blit_irq, from the bus model). The game runs a queue of blits
+ * from that interrupt: the handler came an instruction early in two of three entries (0 to 11 colour clocks). */
+static double H_BLIT_IRQ_T = -1e30;
 static long   H_BLQ_BLITS = 0, H_BLQ_WORDS = 0, H_BLQ_FLUSHED = 0;   /* blits written in time, their words, the words a flush wrote at once */
 static int    H_IRQ_DEPTH = 0;
 /* 1.0.50 (SWIV KIT-GAPS 7), OPT-IN with -DHOST_IPL_MODEL=1 (or HOST_IRQ_POLL=1 in the environment): which instruction an
@@ -687,6 +692,7 @@ static void h_blit_wr(ArekBus *b, uint32_t slot, int last) {
       if (a != H_BLQ_NONE && ln < H_LINES) ard_wrote(a, (uint16_t)((MEM[a] << 8) | MEM[a + 1]), ln, (int)(slot % HOST_HPOS)); }   /* and the line it is in the words fetched before */
     h_blit_store(H_BLQ_I++, slot);
 }
+static void h_blit_irq(ArekBus *b, uint32_t slot) { (void)b; H_BLIT_IRQ_T = H_PAULA.frame_base + (double)slot + 1.0; }
 /* BLTSIZE: what an unfinished blit has left goes to memory, the new blit's words are kept back when the model times it */
 static void h_blit_begin(void) {
     if (H_BLIT_NOW < 0) H_BLIT_NOW = getenv("HOST_BLIT_NOW") ? atoi(getenv("HOST_BLIT_NOW")) : 0;
@@ -994,8 +1000,13 @@ static void host_events(void) {
      * write does (vAmiga: the same pokeINTREQ) - not the time of the instruction boundary that noticed it */
     if (!H_COP_DONE && b->cop_int >= 0 && h_now() >= b->cop_int) { h_irq_mark(); H_INTREQ |= 0x0010; H_COP_DONE = 1; H_EVT_T = H_PAULA.frame_base + b->cop_int + H_COP_LAT; h_irq_mark(); }
     while (H_COP_IDX < b->cop_irq_n && h_now() >= b->cop_irq[H_COP_IDX].t) { h_irq_mark(); H_INTREQ |= b->cop_irq[H_COP_IDX].bits; H_EVT_T = H_PAULA.frame_base + b->cop_irq[H_COP_IDX].t + H_COP_LAT; h_irq_mark(); H_COP_IDX++; }   /* 1.0.6: the Copper's other INTREQ bits (e.g. RBF: level 5) at their times*/
-    if (H_BLIT_PEND && !arek_bus_bbusy(b, h_now())) { H_INTREQ |= 0x0040; H_BLIT_PEND = 0; }   /* 1.0.5: the blit finished (as BBUSY sees it) */
-    b->blit_wr = h_blit_wr;
+    b->blit_wr = h_blit_wr; b->blit_irq = h_blit_irq;
+    if (H_BLIT_PEND) {                                           /* 1.0.5: INTREQ BLIT when the blit the CPU started ends */
+        int busy = arek_bus_bbusy(b, h_now());                   /* the blitter up to now */
+        if (H_BLIT_IRQ_T > -1e29) {                              /* 1.11.2: at the request's own clock */
+            if (h_abs() >= H_BLIT_IRQ_T) { h_irq_mark(); H_INTREQ |= 0x0040; H_BLIT_PEND = 0; H_EVT_T = H_BLIT_IRQ_T; H_BLIT_IRQ_T = -1e30; h_irq_mark(); } }
+        else if (!busy && !b->bl.on) { H_INTREQ |= 0x0040; H_BLIT_PEND = 0; }   /* line mode has no slots in the model: at once, as before */
+    }
     if (!H_BLIT_PEND && H_BLQ_I < H_BLQ_N) (void)arek_bus_bbusy(b, h_now());   /* 1.10.0: BBUSY is off before the last word is out - the blitter up to now */
 }
 
@@ -1008,7 +1019,7 @@ static void host_reset(void) {
     static const HCia cia0 = { { { 0xffff, 0xffff, 0, 0 }, { 0xffff, 0xffff, 0, 0 } }, 0 };
     H_LINES = 313; H_LOF = 1; H_LINES_FORCED = 0;
     H_FRAME = 0; H_COP_DONE = 0; H_COP_IDX = 0; H_BLIT_PEND = 0; H_LATE_N = 0; H_IRQ_DEPTH = 0; H_VERTB_PEND = 0; H_NEXTMAP = 0;
-    H_BLQ_N = H_BLQ_I = 0; H_BLQ_LOG = 0;
+    H_BLQ_N = H_BLQ_I = 0; H_BLQ_LOG = 0; H_BLIT_IRQ_T = -1e30;
     H_CIA[0] = cia0; H_CIA[1] = cia0; H_CIAB_ICR = 0; H_CIAA_DDRA = 0x03; H_CIA_DUE = 0; hkb_reset(); h_tod_reset();
     H_IO_UNKNOWN = 0; H_IO_LAST = 0; H_IRQS = 0; H_PC = 0;
     RET_PC = NO_RET;

@@ -7,6 +7,21 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.11.2 (2026-12-02)
+
+- Sprites driven by the Copper and the blitter's interrupt at its own clock (Shadow of the Beast III, KIT-GAP G4).
+  The bus map decided a sprite's two cycles at the line's start; the game re-arms sprites with MOVEs to SPRxPOS /
+  SPRxCTL / SPRxPT on the very line of their VSTOP, before their slots - the map fetched "control words" out of
+  sprite data and gave sprite 5 a hundred slots a frame the original leaves free. The cycles are worked out at
+  their slots now, SPRxPOS / SPRxCTL take effect two colour clocks behind the write (the Copper's MOVE and the DMA's
+  own control words; vAmiga Agnus::pokeSPRxPOS, executeFirstSpriteCycle, updateSpriteDMA in slot $DF), a blocked
+  cycle reads nothing. And INTREQ BLIT is raised one colour clock behind the slot in which the blit's last step is
+  first tried (`ArekBus.blit_irq`), not at the instruction boundary that finds BBUSY off - the game's handler, which
+  starts the next blit of its queue, came an instruction early in two of three entries. That game, the original's
+  bus log against the host's map from a state in level 1: frames 11585 - 11587 equal in every slot (268 against 382
+  sprite slots and 2 298 CPU / blitter slots of frame 11586 before). Tower Assault unchanged (boot, level 29, 57
+  level scenarios).
+
 ## 1.11.1 (2026-12-02)
 
 - A start from a capture in the middle of a frame takes the Copper where the capture found it (ABTA KIT-GAP G22).

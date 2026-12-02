@@ -10,7 +10,7 @@
 
 /* plan 1-6 ve skupine 8 taktu lores (vAmiga SequencerBpl) */
 static const uint8_t LORES_SLOT8[6] = { 7, 3, 5, 1, 6, 2 };
-typedef struct { uint32_t ptr; int vs, ve, st, on; } BSpr;
+typedef struct { uint32_t ptr; int vs, ve, st, on, lastctl; } BSpr;   /* lastctl (1.11.2): the slot of the line in which SPRxCTL last took effect */
 /* 1.5.3 (ABTA KIT-GAP G7): the bitplane slots of a line's fetch window [ws, we) from slot `from` on, by BPLCON0 c0 - the
  * groups stay aligned to DDFSTRT, a plane the value does not have frees its slot */
 static void arek_bpl_mark(uint8_t *L, int ws, int we, int from, uint16_t c0) {
@@ -70,6 +70,15 @@ static int arek_cop_rel(const ArekBus *b, uint32_t reg) {
     if (reg < 0x040 || (reg < 0x080 && b->cdang == 0)) return 0;
     return 1;
 }
+/* 1.11.2: SPRxPOS / SPRxCTL take effect two colour clocks behind the write - the Copper's MOVE and the DMA's own control
+ * words alike (vAmiga Agnus::pokeSPRxPOS / pokeSPRxCTL: recordRegisterChange(DMA_CYCLES(2)), then setSPRxPOS / setSPRxCTL:
+ * the vertical counter is the next line's from $E1 on; VSTART on that line switches the sprite's DMA on, VSTOP off) */
+#define AREK_SPR_SET(n_, ctl_, val_, vl_, hh_) do { BSpr *q_ = &S[n_]; int vv_ = (hh_) < 0xe1 ? (int)(vl_) : (int)(vl_) + 1; \
+        if (ctl_) { q_->lastctl = (int)(hh_); q_->vs = ((q_->vs < 0 ? 0 : q_->vs) & 0xff) | (int)(((val_) & 4) << 6); q_->ve = (int)(((val_) >> 8) | (((val_) & 2) << 7)); } \
+        else q_->vs = ((q_->vs < 0 ? 0 : q_->vs) & 0x100) | (int)((val_) >> 8); \
+        q_->st = 1; if (vv_ >= 26) { if (q_->vs == vv_) q_->on = 1; if (q_->ve == vv_) q_->on = 0; } } while (0)
+#define AREK_SPR_PUSH(slot_, n_, ctl_, val_) do { if (sqn < 16) { SQ[sqn].slot = (slot_); SQ[sqn].n = (uint8_t)(n_); SQ[sqn].ctl = (uint8_t)(ctl_); SQ[sqn].val = (uint16_t)(val_); sqn++; } \
+        else AREK_SPR_SET(n_, ctl_, val_, (slot_) / H, (slot_) % H); } while (0)
 void arek_bus_frame_map(ArekBus *b) {
     const uint32_t H = (uint32_t)b->hpos, NL = (uint32_t)(b->lines < b->maxlines ? b->lines : b->maxlines);
     if (b->cfn > b->cf_max) b->cf_max = b->cfn;
@@ -126,7 +135,8 @@ void arek_bus_frame_map(ArekBus *b) {
     if (!b->remap) b->vflop0 = b->vflop_end;            /* 1.5.2: the flip-flop as the frame before left it */
     int vflop = b->vflop0 < 0 ? 0 : b->vflop0; BSpr S[8];
     int bws = -1, bwe = -1;                                  /* 1.5.3: the line's bitplane fetch window, -1 = none */
-    for (int n = 0; n < 8; n++) { S[n].ptr = ((uint32_t)R[(0x120 >> 1) + 2 * n] << 16 | R[(0x122 >> 1) + 2 * n]) & b->chipmask; S[n].st = 0; S[n].on = 0; S[n].vs = S[n].ve = -1; }
+    for (int n = 0; n < 8; n++) { S[n].ptr = ((uint32_t)R[(0x120 >> 1) + 2 * n] << 16 | R[(0x122 >> 1) + 2 * n]) & b->chipmask; S[n].st = 0; S[n].on = 0; S[n].vs = S[n].ve = -1; S[n].lastctl = -1; }
+    struct { uint32_t slot; uint8_t n, ctl; uint16_t val; } SQ[16]; int sqn = 0;   /* 1.11.2: SPRxPOS / SPRxCTL on their way */
     for (uint32_t v = 0; v < NL; v++) {
         uint8_t *L = b->own + v * H;
         bws = bwe = -1;
@@ -144,34 +154,13 @@ void arek_bus_frame_map(ArekBus *b) {
          * pointers where the DMA stands, VSTART / VSTOP from SPRxPOS / SPRxCTL, data running between the two. (The list
          * run again from the frame's start had set the pointers anew; the Copper now starts where the capture found it.) */
         if (capc && (int)v == capv) for (int n = 0; n < 8; n++) { uint32_t pos = R[(0x140 >> 1) + 4 * n], ctl = R[(0x142 >> 1) + 4 * n];
-            S[n].vs = (int)((pos >> 8) | ((ctl & 4) << 6)); S[n].ve = (int)((ctl >> 8) | ((ctl & 2) << 7)); S[n].st = 1;
-            S[n].on = S[n].vs < (int)v && (int)v < S[n].ve; }
-        if (den && (dma & 0x20) && v >= 25 && v < NL - 1 && !(capc && (int)v < capv)) for (int n = 0; n < 8; n++) {
-            BSpr *p = &S[n]; int fetch = 0, s1 = 0x15 + 4 * n, s2 = 0x17 + 4 * n;
-            if (capc && (int)v == capv && s2 < caph) {     /* this line's two words were fetched before the capture */
-                if ((int)v == p->vs && (int)v < p->ve) p->on = 1;
-                continue; }
-            /* 1.0.66: the DMA's switch as Agnus has it (vAmiga updateSpriteDMA, executeFirstSpriteCycle, setSPRxPOS / CTL) - set
-             * on the line that EQUALS VSTART, cleared on the line that equals VSTOP, where the next control words come.
-             * Before, data came on the lines VSTART <= v < VSTOP: control words with VSTOP above VSTART (data words read
-             * as control words, after a sprite in the list whose VSTART had passed) gave no data, the original's DMA ran
-             * from VSTART to the frame's end (SWIV, the sci-fi landscape with five missiles: sprite 7 on lines 224-311,
-             * a slot the CPU waited for on some lines - the blits behind came 67 colour clocks late by line 309) */
-            if (v == 25) fetch = 1;
-            else {
-                if (p->st && (int)v == p->vs) p->on = 1;
-                if (p->st && (int)v == p->ve) { p->on = 0; fetch = 1; }   /* at VSTOP whatever the sprite did (1.0.62) */
-                else if (p->on) { if (s1 < sp_lim) { L[s1] = 16 + n; arek_bus_at(b, v * H + s1, p->ptr); p->ptr += 2; } if (s2 < sp_lim) { L[s2] = 16 + n; arek_bus_at(b, v * H + s2, p->ptr); p->ptr += 2; } continue; }
-            }
-            if (fetch) {
-                /* 1.10.1: the two control words as they stood at their slots (the CPU's writes of this frame behind them undone; one
-                 * before them asks for a new map) - as the Copper's words */
-                uint32_t pos = arek_bus_cop_rd(b, p->ptr, v * H + (uint32_t)s1, 1), ctl = arek_bus_cop_rd(b, p->ptr + 2, v * H + (uint32_t)s2, 1); p->ptr += 4;
-                if (s1 < sp_lim) { L[s1] = 16 + n; arek_bus_at(b, v * H + s1, p->ptr - 4); } if (s2 < sp_lim) { L[s2] = 16 + n; arek_bus_at(b, v * H + s2, p->ptr - 2); }
-                p->vs = (pos >> 8) | ((ctl & 4) << 6); p->ve = (ctl >> 8) | ((ctl & 2) << 7); p->st = 1; p->on = 0;
-                if (v >= 26) { if (p->vs == (int)v) p->on = 1; if (p->ve == (int)v) p->on = 0; }   /* the registers compare at once (1.0.62): VSTART on this very line - data from the next one */
-            }
-        }
+            S[n].vs = (int)((pos >> 8) | ((ctl & 4) << 6)); S[n].ve = (int)((ctl >> 8) | ((ctl & 2) << 7)); S[n].st = 1; S[n].lastctl = -1;
+            S[n].on = S[n].vs <= (int)v && (int)v < S[n].ve; }
+        /* 1.11.2 (Shadow of the Beast III, KIT-GAP G4): the sprites' two cycles are worked out AT their slots, in the loop
+         * below - a list that re-arms a sprite with MOVEs to SPRxPOS / SPRxCTL on the line of its VSTOP, before its slots,
+         * leaves no control-word fetch there (the map decided at the line's start and read the next "control words" out of
+         * the sprite's data: sprite 5 of that game on lines it never has). sprl: this line has sprite cycles. */
+        int sprl = v >= 25 && v < NL - 1 && !(capc && (int)v < capv);
         int bdone = 0;
         for (int h = 0; h < (int)H; h++) {
             /* bitplany radku podle registru na zacatku nacitani (DDFSTRT) */
@@ -181,8 +170,15 @@ void arek_bus_frame_map(ArekBus *b) {
                 int nh = (int)H; if (!bdone && ddfs >= h && ddfs < nh) nh = ddfs;
                 if (cst != 0 && den && (dma & 0x80)) { int c = cnext - (int)(v * H); if (c < h) c = h; if (c < nh) nh = c; }
                 if (ji < b->jn) { int c = (int)b->jt[ji] - (int)(v * H); if (c > h && c < nh) nh = c; }
+                if (sprl && h <= 0x33) { int c = h < 0x15 ? 0x15 : h; if (c < nh) nh = c; }             /* 1.11.2: the sprites' slots */
+                if (sqn) { int c = (int)SQ[0].slot - (int)(v * H); if (c < h) c = h; if (c < nh) nh = c; }   /* a register change on its way */
+                if (h <= 0xdf && 0xdf < nh) nh = 0xdf;                                              /* the sprites' switch for the next line */
                 if (nh > h) { h = nh - 1; continue; }
             }
+            /* 1.11.2: what is due in this slot before the DMA's own cycles - SPRxPOS / SPRxCTL (vAmiga: the register slot first) */
+            while (sqn && SQ[0].slot <= v * H + (uint32_t)h) {
+                AREK_SPR_SET(SQ[0].n, SQ[0].ctl, SQ[0].val, SQ[0].slot / H, SQ[0].slot % H);
+                sqn--; for (int k = 0; k < sqn; k++) SQ[k] = SQ[k + 1]; }
             if (!bdone && h == ddfs) {
                 bdone = 1;
                 /* 1.5.3: the window opens without planes too - BPLCON0 set later in it fetches from there (vAmiga: Tower
@@ -193,6 +189,30 @@ void arek_bus_frame_map(ArekBus *b) {
                     arek_bpl_mark(L, bws, bwe, bws, R[0x100 >> 1]);
                 }
             }
+            /* 1.11.2: a sprite's cycle (vAmiga executeFirstSpriteCycle / executeSecondSpriteCycle). On the line that equals
+             * VSTOP the DMA goes off and the cycle fetches the next control word - POS in the first, CTL in the second -
+             * which takes effect two slots later (dropped when SPRxCTL took effect in the slot before: vAmiga's
+             * lastCtlWrite); otherwise a sprite whose DMA is on fetches data. A cycle from DDFSTRT - 1 on a line with
+             * bitplane DMA does nothing. 1.0.66: on at the line that EQUALS VSTART, off at the line that equals VSTOP. */
+            if (sprl && h >= 0x15 && h <= 0x33 && (h & 1) && !(capc && (int)v == capv && h < caph)) {
+                int n = (h - 0x15) >> 2, second = ((h - 0x15) >> 1) & 1; BSpr *p = &S[n];
+                int free_ = h < sp_lim, sdma = den && (dma & 0x20);
+                if (p->st && (int)v == p->ve) {
+                    p->on = 0;
+                    if (free_ && sdma) {
+                        uint16_t w = (uint16_t)arek_bus_cop_rd(b, p->ptr, v * H + (uint32_t)h, 1);   /* 1.10.1: as it stood at its slot */
+                        L[h] = (uint8_t)(16 + n); arek_bus_at(b, v * H + (uint32_t)h, p->ptr); p->ptr += 2;
+                        if (p->lastctl + 1 != h) AREK_SPR_PUSH(v * H + (uint32_t)h + 2, n, second, w);
+                    }
+                } else if (p->on && free_ && sdma) { L[h] = (uint8_t)(16 + n); arek_bus_at(b, v * H + (uint32_t)h, p->ptr); p->ptr += 2; }
+            }
+            /* vAmiga Agnus::updateSpriteDMA, in slot $DF for the line to come: line 25 is every sprite's VSTOP (its control
+             * words come there), the frame's last line has no sprite DMA, any other line outside the vertical blank
+             * switches a sprite on at its VSTART and off at its VSTOP */
+            if (h == 0xdf) { int vn = (int)v + 1;
+                if (vn == 25) { if (den && (dma & 0x20)) for (int n = 0; n < 8; n++) { S[n].ve = 25; S[n].st = 1; } }
+                else if (vn == (int)NL - 1) { for (int n = 0; n < 8; n++) S[n].on = 0; }
+                else if (vn >= 26) for (int n = 0; n < 8; n++) if (S[n].st) { if (S[n].vs == vn) S[n].on = 1; if (S[n].ve == vn) S[n].on = 0; } }
             /* copper (vAmiga CopperEvents): kazdy krok ceka na volnou sbernici, FETCH/REQ jen v sudem taktu, dalsi krok za 2 takty */
             if (v == 0 && h == 0 && den && (dma & 0x80) && !capc) { L[0] = 24; arek_bus_at(b, 0, AREK_BUS_AT_NONE); cst = 1; cnext = 2; continue; }   /* COP_VBLANK: copper list 1 */
             if (!(den && (dma & 0x80)) || cst == 0 || (int)(v * H + h) < cnext) continue;
@@ -221,9 +241,7 @@ void arek_bus_frame_map(ArekBus *b) {
                       if (c2 & 0x8000) b->regs[0x096 >> 1] |= c2 & 0x7fff; else b->regs[0x096 >> 1] &= ~c2; }   /* DMACON je jeden registr: zapis copperu plati i pro blitter a cteni DMACONR */
                   else if (reg >= 0x120 && reg < 0x140) { R[reg >> 1] = c2; int n = (reg - 0x120) >> 2; S[n].ptr = ((uint32_t)R[(0x120 >> 1) + 2 * n] << 16 | R[(0x122 >> 1) + 2 * n]) & b->chipmask; }
                   else if (reg >= 0x140 && reg < 0x180 && !(reg & 4)) {   /* SPRxPOS/SPRxCTL: Agnus z nich bere okno DMA spritu */
-                      R[reg >> 1] = c2; int n = (reg - 0x140) >> 3; uint32_t pos = R[(0x140 >> 1) + 4 * n], ctl = R[(0x142 >> 1) + 4 * n];
-                      S[n].vs = (pos >> 8) | ((ctl & 4) << 6); S[n].ve = (ctl >> 8) | ((ctl & 2) << 7); S[n].st = 1;
-                      { int vv = h < 0xe1 ? (int)v : (int)v + 1; if (vv >= 26) { if (S[n].vs == vv) S[n].on = 1; if (S[n].ve == vv) S[n].on = 0; } } }   /* 1.0.66: and compare at once, as the DMA's own fetch */
+                      R[reg >> 1] = c2; AREK_SPR_PUSH(v * H + (uint32_t)h + 2, (reg - 0x140) >> 3, (reg >> 1) & 1, c2); }   /* 1.11.2: in effect two slots on */
                   else { uint16_t ro = R[reg >> 1]; R[reg >> 1] = c2;
                          if (reg == 0x094) bwe = arek_bpl_restop(L, bws, bwe, h + 4, ro & 0xfc, c2 & 0xfc, R[0x100 >> 1], (int)H);   /* 1.9.1 */
                          if (reg == 0x100 && bws >= 0 && h + 4 < bwe) arek_bpl_mark(L, bws, bwe, h + 4 > bws ? h + 4 : bws, c2); }   /* 1.5.3: vAmiga pokeBPLCON0 + 4 */
@@ -300,6 +318,9 @@ void arek_bus_blt_advance(ArekBus *b, uint32_t t) {     /* udalosti blitru v tak
         if (b->bl.phase == 1) { if (fr) b->bl.phase = 2; continue; }
         if (b->bl.phase == 2) { if (fr) b->bl.phase = 3; continue; }
         uint8_t in = b->bl.prog[b->bl.pc]; int bus = 0, idle = 0;
+        /* 1.11.2 (SOTB3 KIT-GAP G4): vAmiga's SlowBlitter asks for the BLIT interrupt when its last instruction is first
+         * tried, before the bus it may still wait for (Blitter::exec: BLTDONE -> scheduleIrqRel(BLIT, 1 cycle), once) */
+        if ((in & B_DONE) && !b->bl.birq) { b->bl.birq = 1; if (b->blit_irq) b->blit_irq(b, c); }
         if (in & B_WD) { bus = !b->bl.lockD; idle = b->bl.lockD; } else { bus = in & B_BUS; idle = in & B_IDLE; }
         if ((bus || idle) && !fr) continue;
         if (bus && c < cap) b->own[c] = 25;
@@ -312,7 +333,7 @@ void arek_bus_blt_advance(ArekBus *b, uint32_t t) {     /* udalosti blitru v tak
     }
 }
 void arek_bus_blt_start(ArekBus *b, uint32_t t0, uint16_t con0, uint32_t words) {   /* t0 = takt zapisu BLTSIZE; registr plati o takt pozdeji */
-    b->bl.on = 1; b->bl.busy = 1; b->bl.phase = 1; b->bl.pc = 0; b->bl.lockD = 1; b->bl.left = words; b->bl.prog = BPROG[(con0 >> 8) & 15]; b->bl.bt = t0 + 2;
+    b->bl.on = 1; b->bl.busy = 1; b->bl.phase = 1; b->bl.pc = 0; b->bl.lockD = 1; b->bl.birq = 0; b->bl.left = words; b->bl.prog = BPROG[(con0 >> 8) & 15]; b->bl.bt = t0 + 2;
 }
 
 /* 1.0.52 (SWIV KIT-GAPS 9): see arek_bus.h */

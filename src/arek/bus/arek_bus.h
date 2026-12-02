@@ -96,13 +96,15 @@ typedef struct ArekBus {
     uint32_t in_defer;                   /* 1.0.53: the instruction's last prefetch is still to come - 1 at its end, 2 / 3 before the data access after one / two (timing.bus_order) */
     int cpu_fast;                        /* 1.0.51: a faster CPU (the host moves its time back): a slot the CPU itself took is free for it */
     int last_wait;                       /* 1.0.50: colour clocks the last CPU access waited for a free slot (the host's IPL sample point) */
-    struct { int on, busy, phase, pc, lockD; uint32_t left, bt; const uint8_t *prog; } bl;
+    struct { int on, busy, phase, pc, lockD, birq; uint32_t left, bt; const uint8_t *prog; } bl;   /* birq (1.11.2): the blit's interrupt has been asked for */
     int bls;
     uint32_t in_n, in_l, in_da, in_pre, in_tail;   /* in_tail (1.0.47): accesses the instruction makes at its END, after its remaining internal clocks */
     /* 1.5.0 (Alien Breed: Tower Assault, ABTA KIT-GAP G6 - the floating bus): what the CPU's last bus cycles were and
      * what DMA moved in a slot, for a read of unmapped memory (it gives the word last on the bus, arek_host.h) */
     uint8_t kind_next, last_kind, prev_kind;   /* AREK_BUS_K_*: the next access's kind (the caller sets it), the last two accesses' */
     int pat_np;                /* 0x80 items (program-stream reads) of the instruction's pattern run so far */
+    void (*blit_irq)(struct ArekBus *b, uint32_t slot);   /* 1.11.2: NULL, or the caller's - the blit reached its last step in this slot (the first
+                                  time it is tried, with or without the bus): Paula's BLIT request comes one colour clock later */
     void (*blit_wr)(struct ArekBus *b, uint32_t slot, int last);   /* 1.10.0: NULL, or the caller's - the blitter writes a D word in
                                   this slot (last: the blit's final step, with or without a word) */
     uint32_t *dma_at;          /* NULL, or the caller's maxlines * hpos array: per slot the address a DMA word came from
