@@ -93,6 +93,8 @@ typedef struct ArekBus {
      * what DMA moved in a slot, for a read of unmapped memory (it gives the word last on the bus, arek_host.h) */
     uint8_t kind_next, last_kind, prev_kind;   /* AREK_BUS_K_*: the next access's kind (the caller sets it), the last two accesses' */
     int pat_np;                /* 0x80 items (program-stream reads) of the instruction's pattern run so far */
+    void (*blit_wr)(struct ArekBus *b, uint32_t slot, int last);   /* 1.10.0: NULL, or the caller's - the blitter writes a D word in
+                                  this slot (last: the blit's final step, with or without a word) */
     uint32_t *dma_at;          /* NULL, or the caller's maxlines * hpos array: per slot the address a DMA word came from
                                   (the frame map: Copper, sprites; the caller: audio, disk), AREK_BUS_AT_* */
     int vflop0, vflop_end;     /* 1.5.2 (ABTA): the vertical DIW flip-flop at the frame's start and at its end (-1 = not known):

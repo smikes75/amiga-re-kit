@@ -59,6 +59,8 @@ double arek_bus_slow(ArekBus *b, double t, double cck);            /* an access 
 double arek_bus_insn_end(ArekBus *b, double t);                    /* the instruction's remaining internal cycles */
 double arek_bus_blit(ArekBus *b, double t, uint16_t con0, uint16_t con1, uint16_t size);   /* BLTSIZE written */
 int    arek_bus_bbusy(ArekBus *b, double t);
+/* b->blit_wr (1.10.0): NULL, or the host's - called at the slot where the blitter writes a D word (last = 1: the step
+   that ends the blit). The host stores the blit's next word there (docs/HOST.md, "The blitter's words in time"). */
 void   arek_bus_mark(ArekBus *b, uint32_t k, uint8_t who);         /* a slot of the host's own DMA model (audio) */
 ```
 

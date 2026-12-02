@@ -515,6 +515,42 @@ interrupted; ABTA KIT-GAP G11) and recorded the pc reached after the rte before 
 tests/data/irq_after_rte.s: 71 colour clocks from the handler's last VHPOSR read to the next entry, the same stacked PC,
 in all 341 records on vAmiga - and now in the host.
 
+### The blitter's words in time (1.10.0)
+
+The runtime works an area blit out at the BLTSIZE write, word by word in memory. Up to 1.9.1 the host took that as
+written: memory held the whole blit from that clock on, where the original's blitter was still on its way. From
+1.10.0 the words reach memory when the blitter writes them:
+
+- the runtime tells the host every D word before it stores it (`blit_wr_hook`, `BLIT_HOOK` in `arek_host_pre.h`) and
+  the blit's end (`blit_end_hook`); the host puts the words that were there back and keeps the new ones in a queue;
+- the bus model steps the blitter's microprogram slot by slot and calls `ArekBus.blit_wr` where a D word goes out
+  (vAmiga's SlowBlitter: the word held since the round before, the first round's write is locked, the last word goes
+  out in the step that ends the blit); the host stores the queue's next word there. The blitter is brought up to the
+  CPU's clock at every bus access and at every instruction boundary, so a record, a CPU read of the target and a dump
+  see the original's memory;
+- the picture: the lines the beam has passed are drawn before a word is stored, and in the line the beam is in a
+  bitplane word fetched before the store keeps the word that was there (`ard_wrote` / `ard_rd_at` in
+  `arek_display.h`: a plane's fetch slot in its unit of 8 against the store's slot);
+- a new BLTSIZE writes at once what an unfinished blit has left. Line mode has no slots in the model: at once, as
+  before. `HOST_BLIT_NOW=1` writes every blit at once (the same slots and times; for a comparison).
+
+Measured on Tower Assault: a VBL handler entered while a glyph is being drawn - the original has 3 of its 11 rows in
+memory at the record, the host had 11 (boot scenario: the 5 records with another chip RAM hash are equal; without
+the stack page 8873 / 8873). Level 29: an object drawn by blits beside the fetch of its three lines, 32 pixels of a
+frame - equal. Not done: the CPU's own writes to a line the beam is in (drawn with the line's end, as before); a
+blit that reads a word it wrote a round before sees the new word (the hardware the old one).
+
+**Translate again** (the hooks are in the runtime); a translation made before 1.10.0 runs as before, every blit at once.
+
+### A level rises when its request and its enable are there (1.10.0)
+
+The host hears of a request (VERTB, a CIA, Paula) at the instruction boundary behind it, of the CPU's INTENA write at
+the write itself - so the two can reach it in the other order. A level then took the time of the request the host
+heard of last. It rises at the later of the two: the host keeps when the CPU set each INTENA bit (`H_ENA_T`) and a
+level that goes on is not on before the enable of the bit that asks, or of INTEN. Tower Assault, level 29 from the
+boot, frame 9365: `move.w #$C000,INTENA ; rts` with the write in colour clock 9 and VERTB waiting since clock 0 - the
+handler is entered behind the rts as in the original (the host: before it, 8 colour clocks early).
+
 ### A read in a DMA slot; an audio request's time (1.7.1)
 
 A read of unmapped memory sees the DMA of its own slot: Moira reads one colour clock into the bus cycle (`sync(2)`, then

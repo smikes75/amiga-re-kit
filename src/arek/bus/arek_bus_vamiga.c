@@ -263,8 +263,11 @@ void arek_bus_blt_advance(ArekBus *b, uint32_t t) {     /* udalosti blitru v tak
         if ((bus || idle) && !fr) continue;
         if (bus && c < cap) b->own[c] = 25;
         b->bl.pc++;
+        /* 1.10.0: a D word reaches memory here - the word held since the round before (vAmiga SlowBlitter: WRITE_D writes
+         * dhold, the first round's is locked, the last word goes out in the step that ends the blit) */
+        if (b->blit_wr && ((in & B_WD) ? bus : 0)) b->blit_wr(b, c, 0);
         if (in & B_REP) { b->bl.lockD = 0; if (--b->bl.left) b->bl.pc = 0; else b->bl.busy = 0; }
-        if (in & B_DONE) { b->bl.on = 0; break; }
+        if (in & B_DONE) { b->bl.on = 0; if (b->blit_wr) b->blit_wr(b, c, 1); break; }
     }
 }
 void arek_bus_blt_start(ArekBus *b, uint32_t t0, uint16_t con0, uint32_t words) {   /* t0 = takt zapisu BLTSIZE; registr plati o takt pozdeji */

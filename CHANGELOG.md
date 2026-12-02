@@ -7,6 +7,27 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.10.0 (2026-12-02)
+
+- The blitter's words reach memory when the blitter writes them. The runtime works an area blit out at the BLTSIZE
+  write; the host now takes its D words back (`blit_wr_hook` / `blit_end_hook`, `BLIT_HOOK`) and stores them at the
+  slots where the bus model's blitter writes D (`ArekBus.blit_wr`: the first round's write locked, the last word in
+  the step that ends the blit). The picture keeps what the beam fetched: lines it has passed are drawn before a
+  store, and in its own line a bitplane word fetched before the store keeps the word before (`ard_wrote`,
+  `ard_rd_at`). A new BLTSIZE writes what is left at once; line mode at once as before; `HOST_BLIT_NOW=1` = 1.9.1.
+  Tower Assault: a VBL handler entered in the middle of a glyph's blit - 3 of 11 rows in memory at the record as the
+  original (the host had 11); level 29: 32 pixels of an object drawn by blits beside the beam.
+- A jsr into a table of bra slots pushes its return address before the slot's instruction (recomp): an interrupt
+  taken at that boundary stacks its frame below it. The push came behind the slot's TICK - the handler ran 4 bytes
+  higher and left other bytes under the stack pointer (Tower Assault: `jsr (0,a5,d0)` at $C06956, 22 records of the
+  boot scenario with another stack page, every time equal). A slot holding an rts writes the address too.
+- An interrupt level rises at the later of its request and its enable (`H_ENA_T`): the host hears of a request at
+  the instruction boundary behind it and of an INTENA write at the write. Tower Assault, level 29, frame 9365:
+  `move.w #$C000,INTENA ; rts` with VERTB waiting - the handler behind the rts, as the original (8 colour clocks).
+- Tower Assault with the three: boot scenario state 8873 / 8873 (8846), picture 5 / 5; level 29 from the boot 8832 /
+  8832 (8826), picture 5 / 5 (4 / 5); level scenario V02 2497 / 2497 (2495); V05, V10, V20, V33, lv1 100 % as
+  before. Times of 1.9.1's records, bus maps and sound unchanged. **Translate again.**
+
 ## 1.9.1 (2026-12-02)
 
 - DDFSTOP written while a line's fetch window is open (ABTA KIT-GAP G20): the bus map kept the window it worked out

@@ -265,6 +265,16 @@ static uint32_t OOB_LASTW = 0;
 #ifndef OOB_WRITE
 #define OOB_WRITE(a) ((void)(a))
 #endif
+#if defined(BLIT_HOOK)                   /* 1.10.0: the host writes an area blit's words when the blitter writes them */
+void blit_wr_hook(uint32_t a, uint16_t v);     /* before the store of a D word: the host keeps the word that was there */
+void blit_end_hook(void);                      /* the blit is worked out: the host takes its words back and writes them in time */
+#define AREK_BLIT_HOOK 1
+#define BLIT_WR(a, v) blit_wr_hook((a), (uint16_t)(v))
+#define BLIT_END() blit_end_hook()
+#else
+#define BLIT_WR(a, v) ((void)0)
+#define BLIT_END() ((void)0)
+#endif
 #if defined(COP_RAM_HOOK)                /* 1.7.3 (ABTA G16): the host's bus model hears the CPU change the Copper's list */
 void chip_write_hook(uint32_t a);
 void chip_wrote_hook(void);
@@ -364,6 +374,7 @@ static void hw_write(uint32_t off, uint32_t v) {
         CREG[off >> 1] = v;
         BUS_BLIT(CREG[0x040 >> 1], CREG[0x042 >> 1], v);
         FR_SET(2); run_blit(); FR_SET(1);
+        BLIT_END();
         return;
     default:
         if (off < 0x040 || off > 0x077) HW_UNMODELLED[off >> 1] = 1;
@@ -588,7 +599,7 @@ static void run_blit(void) {
                 d = o;
             }
             if (d) BZERO = 0;
-            if (used) wr16_raw(dpt, d);
+            if (used) { BLIT_WR(dpt, d); wr16_raw(dpt, d); }
             if (usea) apt += step;
             if (useb) bpt += step;
             if (usec) cpt += step;
@@ -1755,8 +1766,8 @@ class Gen:
                          'CALL_END(sp0, 0x%xu); }' % (i.ea.addr, i.end, i.end))
                 return L
             if i.addr in self.flow.jtabs:
-                return L + self.jump_table(i, lambda t: self.callseq(t, i.end) + ' break;',
-                                           'break;')
+                return L + self.jump_table(i, lambda t, pre='': self.callseq(t, i.end, pre) + ' break;',
+                                           'break;', ret=i.end)
             if i.addr in self.flow.indirect:
                 L.append('{ uint32_t t = ADDR24(%s); switch (t) {' % i.ea.addr)
                 for t in self.flow.indirect[i.addr]:
@@ -1781,7 +1792,7 @@ class Gen:
                 L.append('call_addr(m, %s); return;' % i.ea.addr)
                 return L
             if i.addr in self.flow.jtabs:
-                return L + self.jump_table(i, lambda t: '%s(m); return;' % self.flow.fname(t),
+                return L + self.jump_table(i, lambda t, pre='': pre + '%s(m); return;' % self.flow.fname(t),
                                            'm->a[7] += 4; return;', tail='return;')
             if i.addr in self.flow.indirect:
                 if mode in FLOW_MODES:                     # the program rewrites the operand: read the instruction's own
@@ -1875,8 +1886,9 @@ class Gen:
             return 'TICK(0x%xu, %d);' % (pc, cycles(i, count=int(i.src.rstrip('u'), 16)))
         return 'TICK(0x%xu, %d);' % (pc, cycles(i))
 
-    def jump_table(self, i, case, empty, tail=''):
-        """jsr/jmp (d8,An,Dn) or (d8,PC,Dn) into a JumpTable: a switch on the slot index."""
+    def jump_table(self, i, case, empty, tail='', ret=None):
+        """jsr/jmp (d8,An,Dn) or (d8,PC,Dn) into a JumpTable: a switch on the slot index. ``ret``: the return address
+        of a jsr (1.10.0) - its push comes before the slot's own instruction, as on the 68000."""
         if getattr(i.ea, 'mode', None) not in (6, 73):
             raise Unsupported('jump table at $%x: unexpected operand %s' % (i.addr, i.ea.text))
         jt = self.flow.jtabs[i.addr]
@@ -1901,23 +1913,32 @@ class Gen:
                 si = decode(self.data, self.base, slot)
                 self.tab_insns.setdefault(slot, si)
                 pre = (self.tick(si) or '') + ' '
-            L.append('  case %d: %s%s' % (k, pre, empty if t is None else case(t)))
+            # 1.10.0 (Tower Assault): the jsr has pushed its return address when the slot's instruction begins - an
+            # interrupt taken at that boundary stacks its frame below it (the push came behind the slot's TICK: the
+            # handler ran 4 bytes higher and left other bytes under the stack pointer). A slot that holds an rts: the
+            # address is written and taken off again.
+            if t is None:
+                L.append('  case %d: %s' % (k, ('{ push32(m, 0x%xu); %sm->a[7] += 4; } %s' % (ret, pre, empty)) if ret is not None and pre
+                                            else pre + empty))
+            else:
+                L.append('  case %d: %s' % (k, case(t, pre)))
         L.append('  default: unknown_call((uint32_t)off); %s } }' % tail)
         return L
 
-    def callseq(self, target, ret):
+    def callseq(self, target, ret, pre=''):
         """bsr/jsr: push the return address and call. A callee that removed more than its
         return address (``addq.l #4,a7 ; rts`` = return to the caller's caller) makes
-        this routine return at once, as the 68000 would."""
+        this routine return at once, as the 68000 would. ``pre`` (1.10.0): a statement between the push and the
+        call - the TICK of a jump table's slot."""
         if target in self.flow.inline:
             raise Unsupported('routine $%x reads data after its call; only a direct call has a known '
                               'place to go on' % target)
         if target in self.flow.exits:
-            return 'exit_point(m, 0x%xu);' % target
+            return pre + 'exit_point(m, 0x%xu);' % target
         if target in self.flow.externs:
-            return ('{ uint32_t sp0 = m->a[7]; push32(m, 0x%xu); %s(m); CALL_END(sp0, 0x%xu); }'
-                    % (ret, self.flow.externs[target], ret))
-        return '{ uint32_t sp0 = m->a[7]; push32(m, 0x%xu); %s CALL_END(sp0, 0x%xu); }' % (ret, self.call(target), ret)
+            return ('{ uint32_t sp0 = m->a[7]; push32(m, 0x%xu); %s%s(m); CALL_END(sp0, 0x%xu); }'
+                    % (ret, pre, self.flow.externs[target], ret))
+        return '{ uint32_t sp0 = m->a[7]; push32(m, 0x%xu); %s%s CALL_END(sp0, 0x%xu); }' % (ret, pre, self.call(target), ret)
 
     def inline_target(self, i):
         """The routine a direct call ``i`` goes to when that routine has data after its call."""

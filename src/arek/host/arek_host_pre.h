@@ -11,6 +11,7 @@
 #define CIA_HOOK16 1                     /* 1.7.5: a word access to the CIAs is one access (cia_read16_hook / cia_write16_hook) */
 #define OOB_HOOK 1                       /* 1.5.0: recomp --oob bus reads the floating bus from the host (oob_read_hook) */
 #define COP_RAM_HOOK 1                   /* 1.7.3 (ABTA G16): CPU writes to the Copper's list reach the bus model (chip_write_hook) */
+#define BLIT_HOOK 1                      /* 1.10.0: an area blit's D words go to memory when the blitter writes them (blit_wr_hook / blit_end_hook) */
 #define AREK_GLUE_NO_TICK 1
 #define main recomp_main
 #endif

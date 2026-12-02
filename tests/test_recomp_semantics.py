@@ -233,7 +233,9 @@ def test_jump_table_slots_count_their_own_clocks(tmp_path):
     flow = flow_from_specs(data, BASE, jtab=['1000:1100:3:4:bra'])          # the command line's spelling: a bra table has slots
     assert flow.jtabs[0x1000].slots
     src, _, _ = recomp.generate(data, BASE, auto=[BASE], flow=flow, timing=True, bus_table=True)
-    assert 'case 0: TICK(0x1100u, 10); ' in src and 'case 1: TICK(0x1104u, 16); ' in src and 'case 2: TICK(0x1108u, 10); ' in src
+    # 1.10.0: the jsr's push before the slot's instruction (below)
+    assert 'case 0: { uint32_t sp0 = m->a[7]; push32(m, 0x1004u); TICK(0x1100u, 10); ' in src and 'TICK(0x1108u, 10); ' in src
+    assert 'case 1: { push32(m, 0x1004u); TICK(0x1104u, 16); m->a[7] += 4; } break;' in src
     plain, _, _ = recomp.generate(data, BASE, auto=[BASE], flow=flow)
     assert 'TICK(0x1100u' not in plain
     # the slot has its row in the bus table (2 words: the bra.w with its two prefetches)
@@ -241,6 +243,33 @@ def test_jump_table_slots_count_their_own_clocks(tmp_path):
     *_, mem = run(tmp_path, prog, {'a0': 0x1100, 'd0': 0, 'd1': 0x7777}, flow=flow, timing=True, bus_table=True, pre_c='#define TICK_HOOK 1\n', extra_c=hook)
     assert tuple(mem[0x4010:0x4012]) == (2, 0x5a)
     assert not JumpTable(jtab_targets(data, BASE, 0x1100, 3, 4, 'bra'), 4, 0x1100).slots   # the class's default: as before
+
+
+def test_a_jsr_has_pushed_its_return_address_when_the_slots_instruction_begins(tmp_path):
+    """1.10.0 (Tower Assault, boot scenario frame 9810): `jsr (0,a5,d0)` into a table of bra slots. The 68000 pushes the
+    return address, then runs the slot's bra - an interrupt taken at that boundary stacks its frame below the address.
+    The translation ran the slot's TICK before the push: the handler's frame lay 4 bytes higher and its routines left
+    other bytes under the stack pointer (22 records of the scenario with another stack page, the times all equal). A
+    slot that holds an rts: the address is written and taken off again - it stays in memory under the stack pointer."""
+    from arek.m68k.recomp import flow_from_specs
+    entry = '4eb00000' '33c100004000' '4e75'
+    prog = code_at(entry) + '00' * (0x100 - 0x36)
+    prog += '6000ff1e' '4e750000' '6000ff26'
+    data = bytes.fromhex(prog + '4e75')
+    flow = flow_from_specs(data, BASE, jtab=['1000:1100:3:4:bra'])
+    # at the slot's instruction: the stack pointer and the long on top of the stack, kept at $4010 / $4014
+    hook = ('\nvoid tick_hook(M68 *m, uint32_t pc, uint32_t clocks) { (void)clocks; if (pc == 0x1100u || pc == 0x1104u || pc == 0x1108u) {'
+            ' uint32_t sp = m->a[7]; for (int k = 0; k < 4; k++) { MEM[0x4010 + k] = (uint8_t)(sp >> (24 - 8 * k)); MEM[0x4014 + k] = MEM[sp + k]; } } }\n')
+    sp0 = 0x80000 - 0x100
+    for d0 in (0, 4, 8):
+        *_, mem = run(tmp_path, prog, {'a0': 0x1100, 'd0': d0, 'd1': 0x7777}, flow=flow, timing=True, bus_table=True,
+                      pre_c='#define TICK_HOOK 1\n', extra_c=hook)
+        assert int.from_bytes(mem[0x4010:0x4014], 'big') == sp0 - 4, d0         # the jsr's push has been made
+        assert mem[0x4014:0x4018].hex() == '00001004', d0                       # the address behind the jsr (before 1.10.0: not there yet)
+        assert mem[sp0 - 4:sp0].hex() == '00001004', d0                         # and it stays in memory when the routine has returned
+    # without timing there is no slot instruction to run: the rts slot still writes the address the jsr pushed
+    *_, mem = run(tmp_path, prog, {'a0': 0x1100, 'd0': 4, 'd1': 0x7777}, flow=flow)
+    assert mem[0x4000:0x4002].hex() == '7777'
 
 
 def test_indirect_jsr_through_a_register(tmp_path):

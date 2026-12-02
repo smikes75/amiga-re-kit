@@ -47,6 +47,19 @@ static long   H_FRAME0 = 0;              /* the original's frame number at the s
 static int    H_COP_DONE = 0;            /* the copper's interrupt of this frame already raised */
 static int    H_COP_IDX = 0;             /* 1.0.6: how many of the bus model's cop_irq[] of this frame were raised (any INTREQ bits the Copper sets, Turrican II KIT-GAPS 7) */
 static int    H_BLIT_PEND = 0;           /* 1.0.5: a blit the CPU started is running; INTREQ BLIT when it ends (Turrican II KIT-GAPS 3) */
+/* 1.10.0: an area blit's D words reach memory when the blitter writes them. The runtime works a blit out at the BLTSIZE
+ * write, word by word in memory (a blit that reads what it wrote sees it); it tells the host every D word before the
+ * store (blit_wr_hook: the address, the word that was there, the new one) and the blit's end (blit_end_hook: the words
+ * that were there go back). The bus model steps the blitter's microprogram slot by slot and calls h_blit_wr where a D
+ * word goes out - the queue's next word is stored there. So memory is the original's at any moment: a record taken
+ * while a blit runs (a VBL handler entered in the middle of a glyph: 3 of its 11 rows written), a picture whose lines
+ * the beam fetched before the blit reached them, a CPU read of the target. A new BLTSIZE writes what is left at once
+ * (a reset drops it: the next run starts from its own state). Line mode has no slots in the model: at once, as before. HOST_BLIT_NOW=1: every blit at once (1.9.x). */
+#define H_BLQ_MAX 65536                  /* a blit's words at most: 1024 rows of 64 */
+#define H_BLQ_NONE 0xffffffffu           /* a D word outside the memory the host keeps: stored by the runtime, a step without a word here */
+static uint32_t H_BLQ_A[H_BLQ_MAX]; static uint16_t H_BLQ_V[H_BLQ_MAX], H_BLQ_O[H_BLQ_MAX];
+static int    H_BLQ_N = 0, H_BLQ_I = 0, H_BLQ_LOG = 0, H_BLIT_NOW = -1;
+static long   H_BLQ_BLITS = 0, H_BLQ_WORDS = 0, H_BLQ_FLUSHED = 0;   /* blits written in time, their words, the words a flush wrote at once */
 static int    H_IRQ_DEPTH = 0;
 /* 1.0.50 (SWIV KIT-GAPS 7), OPT-IN with -DHOST_IPL_MODEL=1 (or HOST_IRQ_POLL=1 in the environment): which instruction an
  * interrupt is taken after. The 68000 samples its IPL pins in the last bus cycle of an instruction (Moira: POLL_IPL
@@ -70,6 +83,13 @@ static double H_IRQ_POLL = -1, H_IPL_PIPE = 3;
 #endif
 static double H_COP_LAT = 1;             /* colour clocks from the Copper's INTREQ write to Paula's request (HOST_COP_LAT to try others) */
 static double H_POLL_T = 0, H_EVT_T = -1e30, H_PEND_T[7]; static uint8_t H_PEND_ON[7], H_PEND_INIT = 0;
+/* 1.10.0 (Tower Assault, level 29 from the boot, frame 9365): when the CPU set each INTENA bit. A level rises when its
+ * request AND its enable are there - at the later of the two. The host hears of a request at the instruction boundary
+ * behind it, of the CPU's INTENA write at the write: `move.w #$C000,INTENA` lands in colour clock 10 of a frame, the
+ * VERTB of clock 0 is found at that instruction's end, and the level took the request's time - on the pins before the
+ * instruction's sample point, the handler entered before the rts behind the write (the original: behind it, 8 colour
+ * clocks later). */
+static double H_ENA_T[16] = { -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30, -1e30 };
 static void h_irq_mark(void);
 #ifdef HOST_IPL_MODEL
 static int H_CIA_SYNC = 1;
@@ -596,6 +616,39 @@ static int h_faulty_read(uint32_t off, uint32_t *v) {
     *v = w; return 1;
 }
 
+/* 1.10.0: the blitter's D words in time (see H_BLQ_MAX above) */
+#ifdef AREK_BLIT_HOOK
+void blit_wr_hook(uint32_t a, uint16_t v) {
+    if (!H_BLQ_LOG || H_BLQ_N >= H_BLQ_MAX) return;
+    a &= 0xfffffeu;
+    if (a + 1 >= MEMSZ) { H_BLQ_A[H_BLQ_N++] = H_BLQ_NONE; return; }
+    H_BLQ_A[H_BLQ_N] = a; H_BLQ_O[H_BLQ_N] = (uint16_t)((MEM[a] << 8) | MEM[a + 1]); H_BLQ_V[H_BLQ_N] = v; H_BLQ_N++;
+}
+void blit_end_hook(void) {
+    if (!H_BLQ_LOG) return;
+    H_BLQ_LOG = 0; H_BLQ_I = 0;
+    for (int i = H_BLQ_N - 1; i >= 0; i--) if (H_BLQ_A[i] != H_BLQ_NONE) { MEM[H_BLQ_A[i]] = (uint8_t)(H_BLQ_O[i] >> 8); MEM[H_BLQ_A[i] + 1] = (uint8_t)H_BLQ_O[i]; }
+    if (H_BLQ_N) { H_BLQ_BLITS++; H_BLQ_WORDS += H_BLQ_N; }
+}
+#endif
+static void h_blit_store(int i) { if (H_BLQ_A[i] != H_BLQ_NONE) { MEM[H_BLQ_A[i]] = (uint8_t)(H_BLQ_V[i] >> 8); MEM[H_BLQ_A[i] + 1] = (uint8_t)H_BLQ_V[i]; } }
+static void h_blit_flush(void) { H_BLQ_FLUSHED += H_BLQ_N - H_BLQ_I; while (H_BLQ_I < H_BLQ_N) h_blit_store(H_BLQ_I++); H_BLQ_N = H_BLQ_I = 0; }
+static void h_blit_wr(ArekBus *b, uint32_t slot, int last) {
+    (void)b;
+    if (last) { if (H_BLQ_I < H_BLQ_N) h_blit_flush(); H_BLQ_N = H_BLQ_I = 0; return; }
+    if (H_BLQ_I >= H_BLQ_N) return;
+    { int ln = (int)(slot / HOST_HPOS); uint32_t a = H_BLQ_A[H_BLQ_I];
+      if (ln > ARD_NEXT) ard_until(ln);                    /* the lines the beam has passed keep the picture they had */
+      if (a != H_BLQ_NONE && ln < H_LINES) ard_wrote(a, (uint16_t)((MEM[a] << 8) | MEM[a + 1]), ln, (int)(slot % HOST_HPOS)); }   /* and the line it is in the words fetched before */
+    h_blit_store(H_BLQ_I++);
+}
+/* BLTSIZE: what an unfinished blit has left goes to memory, the new blit's words are kept back when the model times it */
+static void h_blit_begin(void) {
+    if (H_BLIT_NOW < 0) H_BLIT_NOW = getenv("HOST_BLIT_NOW") ? atoi(getenv("HOST_BLIT_NOW")) : 0;
+    h_blit_flush();
+    H_BLQ_LOG = !H_BLIT_NOW && H_CIA_SYNC && AREK_GLUE.ready && !(CREG[0x042 >> 1] & 1);
+}
+
 /* the runtime's hooks: custom registers it does not model, every register write, the CIAs */
 #ifdef HOST_FLOPPY                       /* 1.0.53: drive DF0 and the disk controller, for a game that reads the disk with its own loader */
 #include "arek_host_disk.h"
@@ -662,11 +715,12 @@ void hw_write_hook(uint32_t off, uint32_t v) {
     if (off == 0x096) ard_until((int)(h_now() / HOST_HPOS));   /* the lines before a DMACON write see the old value (the runtime applies it) */
     if (h_wr_cb) h_wr_cb(off, v);
     if (off == 0x09a || off == 0x09c) { h_irq_mark(); H_EVT_T = h_abs(); }
+    if (off == 0x09a && (v & 0x8000)) { uint16_t up = (uint16_t)(v & 0x7fff & ~CREG[0x09a >> 1]); for (int k = 0; k < 15; k++) if (up & (1u << k)) H_ENA_T[k] = h_abs(); }   /* 1.10.0 */
     if (off == 0x09c) {
         if (v & 0x0780) arek_paula_run(&H_PAULA, h_abs());      /* 1.0.43: Paula up to the write first - a request it raises inside this instruction is older than the write that clears it (it survived the acknowledge) */
         if (v & 0x8000) H_INTREQ |= v & 0x7fff; else H_INTREQ &= ~(v & 0x7fff);
         h_cia_raise(0); h_cia_raise(1); }                       /* 1.0.69 (Turrican II KIT-GAP 38): PORTS / EXTER follow the CIAs' interrupt lines - a bit cleared while its CIA still asks (ICR not read) is set again at once, as Paula has it */
-    if (off == 0x058) H_BLIT_PEND = 1;                                             /* 1.0.5: BLTSIZE by the CPU - INTREQ BLIT when the bus model's blit ends */
+    if (off == 0x058) { H_BLIT_PEND = 1; h_blit_begin(); }                                             /* 1.0.5: BLTSIZE by the CPU - INTREQ BLIT when the bus model's blit ends */
     if (off == 0x034) { for (int k = 8; k <= 14; k += 2) if (v & (1u << (k + 1))) H_POTGOR = (uint16_t)((H_POTGOR & ~(1u << k)) | (v & (1u << k))); }   /* POTGO: an output pin reads back (G40) */
     if ((off >= 0x0a0 && off < 0x0e0) || (off == 0x096 && (v & 0x000f)) || (off == 0x09c && (v & 0x0780))) arek_paula_write(&H_PAULA, h_acc_abs() + (H_CIA_SYNC ? (off == 0x096 ? 2 : off == 0x09c ? 1 : 0) : 0), off, (uint16_t)v);   /* 1.0.56: at the write's slot (with the timing model); 1.0.60: the chip takes DMACON two colour clocks later and INTREQ one (vAmiga recordRegisterChange) - a channel switched on at slot 225 starts in the next line */
 }
@@ -895,6 +949,8 @@ static void host_events(void) {
     if (!H_COP_DONE && b->cop_int >= 0 && h_now() >= b->cop_int) { h_irq_mark(); H_INTREQ |= 0x0010; H_COP_DONE = 1; H_EVT_T = H_PAULA.frame_base + b->cop_int + H_COP_LAT; h_irq_mark(); }
     while (H_COP_IDX < b->cop_irq_n && h_now() >= b->cop_irq[H_COP_IDX].t) { h_irq_mark(); H_INTREQ |= b->cop_irq[H_COP_IDX].bits; H_EVT_T = H_PAULA.frame_base + b->cop_irq[H_COP_IDX].t + H_COP_LAT; h_irq_mark(); H_COP_IDX++; }   /* 1.0.6: the Copper's other INTREQ bits (e.g. RBF: level 5) at their times*/
     if (H_BLIT_PEND && !arek_bus_bbusy(b, h_now())) { H_INTREQ |= 0x0040; H_BLIT_PEND = 0; }   /* 1.0.5: the blit finished (as BBUSY sees it) */
+    b->blit_wr = h_blit_wr;
+    if (!H_BLIT_PEND && H_BLQ_I < H_BLQ_N) (void)arek_bus_bbusy(b, h_now());   /* 1.10.0: BBUSY is off before the last word is out - the blitter up to now */
 }
 
 /* 1.0.43: a start is a clean start. Everything of the host the state does NOT carry goes back to its first value, so a
@@ -906,6 +962,7 @@ static void host_reset(void) {
     static const HCia cia0 = { { { 0xffff, 0xffff, 0, 0 }, { 0xffff, 0xffff, 0, 0 } }, 0 };
     H_LINES = 313; H_LOF = 1; H_LINES_FORCED = 0;
     H_FRAME = 0; H_COP_DONE = 0; H_COP_IDX = 0; H_BLIT_PEND = 0; H_LATE_N = 0; H_IRQ_DEPTH = 0; H_VERTB_PEND = 0; H_NEXTMAP = 0;
+    H_BLQ_N = H_BLQ_I = 0; H_BLQ_LOG = 0;
     H_CIA[0] = cia0; H_CIA[1] = cia0; H_CIAB_ICR = 0; H_CIAA_DDRA = 0x03; H_CIA_DUE = 0; hkb_reset(); h_tod_reset();
     H_IO_UNKNOWN = 0; H_IO_LAST = 0; H_IRQS = 0; H_PC = 0;
     RET_PC = NO_RET;
@@ -917,6 +974,7 @@ static void host_reset(void) {
     HFL.dskpt = ((uint32_t)(CREG[0x020 >> 1] & 0x1f) << 16) | (CREG[0x022 >> 1] & 0xfffeu);
 #endif
     H_PEND_INIT = 0; H_EVT_T = -1e30; for (int i = 0; i < 7; i++) { H_PEND_ON[i] = 0; H_PEND_T[i] = -1e30; }
+    for (int i = 0; i < 16; i++) H_ENA_T[i] = -1e30;
 }
 
 /* an interrupt at an instruction boundary: the highest enabled level above the mask; SR and PC to the stack, the
@@ -1001,7 +1059,11 @@ static void h_irq_mark(void) {
     if (!H_PEND_INIT) { H_PEND_INIT = 1; t = -1e30; }              /* what the state brings is on the pins already */
     uint16_t intena = CREG[0x09a >> 1], pend = (intena & 0x4000) ? (uint16_t)(intena & H_INTREQ & 0x3fff) : 0;
     for (int level = 1; level <= 6; level++) { int on = (pend & H_LEVEL_MASK[level]) != 0;
-        if (on && !H_PEND_ON[level]) H_PEND_T[level] = t;
+        if (on && !H_PEND_ON[level]) {
+            /* 1.10.0: not before the enable of the bit that asks (or of INTEN) - the earliest of the level's bits */
+            double r = 1e300; uint16_t bits = (uint16_t)(pend & H_LEVEL_MASK[level]);
+            for (int k = 0; k < 14; k++) if (bits & (1u << k)) { double c = t; if (H_ENA_T[k] > c) c = H_ENA_T[k]; if (H_ENA_T[14] > c) c = H_ENA_T[14]; if (c < r) r = c; }
+            H_PEND_T[level] = r; }
         H_PEND_ON[level] = (uint8_t)on; }
 }
 /* 1.4.0 (ABTA G4): state.txt's "@sp SSP USP" line (arek host state, from the capture's ISP / USP and A7) - both stack

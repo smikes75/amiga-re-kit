@@ -114,6 +114,28 @@ static inline uint16_t ard_rd(uint32_t a) {
     return a + 1 < MEMSZ ? (uint16_t)((MEM[a] << 8) | MEM[a + 1]) : 0;
 #endif
 }
+/* 1.10.0: words written while the beam is in their line. A line is drawn once it has ended, from memory as it stands
+ * then; a word the blitter stored behind the line's fetch of it was not there for the beam. The host tells every D word
+ * it stores for the blitter (ard_wrote: the address, the word before, the line and colour clock of the store) and the
+ * fetch of a bitplane word takes the word before the first store behind its own colour clock (ard_rd_at). Tower Assault,
+ * level 29: an object drawn by blits that run beside the fetch of its three lines - 32 pixels of a frame. */
+#define ARD_WL_MAX 2048
+static struct { uint32_t a; uint16_t old; int16_t v, h; } ARD_WL[ARD_WL_MAX];
+static int ARD_WL_N = 0;
+static void ard_wl_purge(void) { int n = 0; for (int i = 0; i < ARD_WL_N; i++) if (ARD_WL[i].v >= ARD_NEXT) ARD_WL[n++] = ARD_WL[i]; ARD_WL_N = n; }
+static void ard_wrote(uint32_t a, uint16_t old, int v, int h) {
+    if (v < ARD_NEXT) return;                             /* the line is drawn */
+    if (ARD_WL_N == ARD_WL_MAX) { ard_wl_purge(); if (ARD_WL_N == ARD_WL_MAX) return; }
+    ARD_WL[ARD_WL_N].a = a & 0x1ffffe; ARD_WL[ARD_WL_N].old = old; ARD_WL[ARD_WL_N].v = (int16_t)v; ARD_WL[ARD_WL_N].h = (int16_t)h; ARD_WL_N++;
+}
+static inline uint16_t ard_rd_at(uint32_t a, int v, int h) {
+    if (ARD_WL_N) {
+        a &= 0x1ffffe;
+        if (!(ARD_OVL_ON && a >= ARD_OVL_LO && a + 1 < ARD_OVL_HI))
+            for (int i = 0; i < ARD_WL_N; i++) if (ARD_WL[i].a == a && (ARD_WL[i].v > v || (ARD_WL[i].v == v && ARD_WL[i].h > h))) return ARD_WL[i].old;
+    }
+    return ard_rd(a);
+}
 /* a renderer-only window over chip RAM [lo, hi): the renderer reads `bytes` there instead (on = 0 switches it off) */
 static void ard_overlay(uint32_t lo, uint32_t hi, const uint8_t *bytes, int on) { ARD_OVL_LO = lo; ARD_OVL_HI = hi; ARD_OVL = bytes; ARD_OVL_ON = on && bytes; }
 static void ard_write(uint32_t off, uint16_t v) {
@@ -152,6 +174,7 @@ static void ard_frame_start(void) {
     ARD_COP.pc = ARD_LC[0] & 0x1ffffe; ARD_COP.st = 1; ARD_COP.next = 2; ARD_COP.skip = 0; ARD_COP.skipcmd = 0;   /* COP_VBLANK: the fetch at cycle 2 */
     ARD_COP.act = ard_dma(0x0280); ARD_COP.list = 0;   /* 1.7.5: vAmiga's activeInThisFrame - Copper DMA at COP_VBLANK (a COP1LC written behind the frame's end does not move it) */
     ARD_NEXT = 0;                                      /* the sprites keep their state: Agnus forces VSTOP on line 25 */
+    ARD_WL_N = 0;
 }
 /* the Copper as vAmiga's CopperEvents run it (and as the bus model does): every step needs a free bus cycle - even, not
  * taken by the bitplanes, not $E0 - and the next step comes two cycles later: FETCH (word 1), MOVE or WAIT_OR_SKIP (word
@@ -359,7 +382,9 @@ static void ard_line(int v) {
             if (n && ARD_VFLOP && ard_bdma()) {
                 nw = (ddfstop - ddfstrt) / 8 + 1; if (hr) nw *= 2; if (nw > 64) nw = 64;
                 if (n > (hr ? 4 : 6)) n = hr ? 4 : 6;
-                for (int k = 0; k < n; k++) for (int i = 0; i < nw; i++) words[k][i] = ard_rd(ARD_BPL[k] + 2 * i);
+                { static const int LQ[6] = { 7, 3, 5, 1, 6, 2 }, HQ[4] = { 3, 1, 2, 0 };   /* a plane's slot in its unit (ARD_PLANE_AT) */
+                  for (int k = 0; k < n; k++) for (int i = 0; i < nw; i++)
+                      words[k][i] = ard_rd_at(ARD_BPL[k] + 2 * i, v, hr ? ddfstrt + 4 * i + HQ[k] : ddfstrt + 8 * i + LQ[k]); }   /* 1.10.0 */
                 uint32_t pt[6]; for (int k = 0; k < n; k++) pt[k] = ARD_FPT[k] = ARD_BPL[k];
                 ARD_FPT_V = v;
                 for (int k = 0; k < n; k++) { int16_t mod = (int16_t)ARD_R[((k % 2 == 0) ? 0x108 : 0x10a) >> 1]; ARD_BPL[k] = (ARD_BPL[k] + 2 * nw + mod) & 0x1ffffe; }
@@ -393,7 +418,7 @@ static void ard_line(int v) {
     }
 }
 /* every line before v */
-static void ard_until(int v) { if (v > ARD_LINES) v = ARD_LINES; while (ARD_NEXT < v) ard_line(ARD_NEXT++); }
+static void ard_until(int v) { if (v > ARD_LINES) v = ARD_LINES; while (ARD_NEXT < v) ard_line(ARD_NEXT++); if (ARD_WL_N) ard_wl_purge(); }
 static void ard_to_rgb(void) {
     if (!ARD_READY) ard_pal_init();
     for (int y = 0; y < ARD_SHOT_H; y++) {
