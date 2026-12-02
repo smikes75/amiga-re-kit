@@ -7,7 +7,13 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
-## 1.7.5 (2026-12-02)
+## 1.7.6 (2026-12-02)
+
+- The first release with 1.7.5's changes: v1.7.5 was tagged but not uploaded - its new TOD test looped through the
+  record's pc and wrote a record a pass (16 GB a run; the release workflow's suite timed out on it). The test's tick
+  happens once now (0.6 s, one record). No change to the kit's code.
+
+## 1.7.5 (2026-12-02, tagged, not on PyPI: see 1.7.6)
 
 - The boot from the disks as vAmiga's (the rest of ABTA KIT-GAP G7), measured on Tower Assault from the loader's entry:
   a module's instructions take its own bus rows (`BUS_UNIT`; the loader at $C000A2 was timed by the game's rows, 16

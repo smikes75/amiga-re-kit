@@ -109,8 +109,8 @@ GAME = (
     '23c000004006'              # 103c move.l d0,$4006
     '1039 00bfe801'.replace(' ', '') +  # 1042 move.b $bfe801,d0
     '13c00000400a'              # 1048 move.b d0,$400a
-    '4e71'                      # 104e nop                     the tick
-    '60fc'                      # 1050 bra.s 104e
+    '4e71'                      # 104e nop                     the tick: once (a loop through it wrote a record a pass - 16 GB)
+    '52b84020' '60fa'           # 1050 addq.l #1,$4020 ; bra.s 1050
 )
 L3 = '33fc002000dff09c' '527900004010' '4e73'      # move.w #$20,$dff09c ; addq.w #1,$4010 ; rte
 
@@ -145,6 +145,7 @@ def test_the_cia_tod_counters_and_a_word_read(tmp_path):
     (st / 'state.txt').write_text(base + '@tod 0 0002e2 000000 000000 0 0\n@tod 1 000154 000000 000000 0 0\n')
     r = subprocess.run([str(exe), str(st), str(tmp_path / 'o.vtr'), '6', '--full'], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
+    assert (tmp_path / 'o.vtr').stat().st_size < 8 << 20                             # one record
     mem = [x for x in trace.records(str(tmp_path / 'o.vtr')) if x['pc'] == 0x104e][0]['ranges'][0]
     a, b = struct.unpack('>I', mem[0x4000:0x4004])[0], struct.unpack('>I', mem[0x4006:0x400a])[0]
     assert a & 0x00ff00ff == 0x00ff00ff and b & 0x00ff00ff == 0x00ff00ff             # the low bytes: no CIA there
