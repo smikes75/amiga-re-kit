@@ -100,7 +100,21 @@ def check_disk(conf, adf):
     return adf
 
 
-def build_script(conf, adf, events, t_shot, out_png, setup=()):
+AT_STAMP = 'try ? agnus beam'      # 1.8.0: the beam before a second's events (build_script stamp=True, at_frames)
+
+
+def at_frames(log):
+    """The beam at every stamp of a script built with ``stamp=True``, in the script's order: [(frame, line, clock)].
+    The commands behind a ``wait`` run when the emulator next takes its command queue - in line 0 of a frame."""
+    return [(int(f), int(v), int(h)) for f, v, h in
+            re.findall(re.escape(AT_STAMP) + r'[ \t]*\n.*?Frame : (\d+).*?Position : \((\d+),(\d+)\)', log, re.S)]
+
+
+def build_script(conf, adf, events, t_shot, out_png, setup=(), stamp=False):
+    """``stamp`` (1.8.0, ABTA KIT-GAP G19): before the events of every second the script asks the debugger for the beam
+    (AT_STAMP; from the Commander through `debugger` ... `commander`) - at_frames() reads the frames off the log. A
+    ``wait`` counts seconds of the master clock from where the commands before it ran, so the frame of second T is not
+    T times a frame rate (short and long fields, a frame's rest lost at every wait)."""
     lines = config.machine(conf)[1] + [                 # 1.0.96: a kit profile adds its lines (A500_OCS_512K: no slow memory)
         'amiga set WARP_MODE ALWAYS',
         'denise set FRAME_SKIPPING 0',
@@ -114,13 +128,19 @@ def build_script(conf, adf, events, t_shot, out_png, setup=()):
         if t != int(t):
             raise HeadlessError('time %s: the emulator script waits in whole seconds - give a whole second (an event inside a '
                                 'second is placed by a breakpoint or by a line of the inputs file, docs/HEADLESS.md)' % t)
+    console, last = 'commander', None
     for t, cmd in sorted(events, key=lambda e: e[0]):
         if t > t_shot:
             break
         if t > now:
             lines.append('wait %d' % (t - now))
             now = t
+        if stamp and t != last:
+            lines += ['debugger', AT_STAMP, 'commander'] if console == 'commander' else [AT_STAMP]
+            last = t
         lines.append(check_event(cmd))
+        if cmd.strip().lower() in ('debugger', 'commander'):
+            console = cmd.strip().lower()
     if t_shot > now:
         lines.append('wait %d' % (t_shot - now))
     lines.append('screenshot save %s' % out_png)

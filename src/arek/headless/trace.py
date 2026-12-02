@@ -605,7 +605,7 @@ def require_patch(vahl, variables):
 def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None, adf=None,
             timeout=1200, setup=(), inputs=None, reglog=None, audlog=None, skip=None, from_frame=None,
             buslog=None, bus_frames=None, reglog_regs=None, shots=None, shot_frames=None, pokes=None, inputs_v=None,
-            capture_at=None, capture_dir=None, capture_addr=None, capture_regions=(), capture_ram=524288):
+            capture_at=None, capture_dir=None, capture_addr=None, capture_regions=(), capture_ram=524288, at_frames=False):
     """Run the original with ``events`` (``[(second, retroshell command)]``),
     arm the trace at ``t_arm`` and stop at ``t_end``. Writes ``out`` (the
     trace), ``out + '.retrosh'`` (the script) and ``out + '.log'``; returns
@@ -614,7 +614,12 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
     1.0.55 ``capture_at`` = F with ``capture_dir``: the first breakpoint hit in frame F or later (at ``capture_addr``,
     when given) is recorded and STOPS the run; the machine is dumped into ``capture_dir`` as ``arek bpstate`` does
     (cpu.json with the CIAs and the drive, creg.bin, the RAM) - a state and a trace of one run, with the run's own
-    inputs file and frame numbers. Needs a build with vamiga-stop-899da5d.patch (VAHL_STOP_FRAME)."""
+    inputs file and frame numbers. Needs a build with vamiga-stop-899da5d.patch (VAHL_STOP_FRAME).
+
+    1.8.0 ``at_frames`` (ABTA KIT-GAP G19): the frame every second's events ran in goes to ``out + '.at.json'``
+    ([{"t", "frame", "v", "h", "commands"}], read back by ``at_frames_of``) - a rebuild that gets the same events (a
+    disk out of the drive, another one in) applies them in those frames. The script asks the debugger for the beam
+    before each second's commands (shot.build_script stamp); the trace itself is the same with and without."""
     from . import shot
     if not breaks and not watches and not (buslog or reglog or audlog or shots or pokes):
         raise TraceError('nothing to trace: give breakpoints and/or watchpoints (or only logs/shots/pokes)')
@@ -656,7 +661,7 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
     # 1.2.1: the end picture by an absolute path - VAHeadless saved a relative one into /tmp (as .raw), so it was never
     # next to the trace; it now tells whether the run reached --end, and is kept as out.png
     end = os.path.abspath(out)
-    for old in [out, out + '.log', end + '.png', end + '.raw', reglog, audlog, buslog]:
+    for old in [out, out + '.log', out + '.at.json', end + '.png', end + '.raw', reglog, audlog, buslog]:
         if old and os.path.exists(old):
             os.unlink(old)
     for _, raw in shot_files(shots) if shots else ():
@@ -665,10 +670,20 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
                 os.unlink(old)
     arm = arm_events(t_arm, breaks, watches) if (breaks or watches) else []
     script = shot.build_script(conf, adf, list(events) + arm,
-                               t_end, end + '.png', setup)
+                               t_end, end + '.png', setup, stamp=at_frames)
     with open(out + '.retrosh', 'w') as f:
         f.write(script)
     log = shot.run_script(conf, script, capture=True, timeout=timeout, env=e, log_path=out + '.log')
+    if at_frames:
+        import json
+        batches = {}
+        for t, cmd in sorted(list(events) + arm, key=lambda x: x[0]):
+            if t <= t_end:
+                batches.setdefault(t, []).append(cmd)
+        rows = [{'t': t, 'frame': f, 'v': v, 'h': h, 'commands': cmds}
+                for (t, cmds), (f, v, h) in zip(batches.items(), shot.at_frames(log))]
+        with open(out + '.at.json', 'w') as f:
+            json.dump(rows, f, indent=1)
     if stop:
         from . import bpstate
         if not os.path.exists(stop[1]):
@@ -719,6 +734,13 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
                              'build takes at most 64 windows (see %s.log)' % (len(lost), len(want), ', '.join(str(f) for f in lost[:8]),
                                                                            ', ...' if len(lost) > 8 else '', out))
     return sum(1 for _ in records(out))
+
+
+def at_frames_of(out):
+    """The rows ``capture(..., at_frames=True)`` wrote beside trace ``out``: [{"t", "frame", "v", "h", "commands"}]."""
+    import json
+    with open(out + '.at.json') as f:
+        return json.load(f)
 
 
 def summary(src, fields=None):

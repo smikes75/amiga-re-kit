@@ -146,3 +146,31 @@ def test_machine_profiles_and_the_override(monkeypatch):
     assert config.machine({'ROM': '/r', 'MACHINE': 'A500_ECS_2MB'})[1] == ['regression setup A500_ECS_2MB "/r"']
     monkeypatch.setenv('AREK_MACHINE', 'A500_OCS_512K')
     assert config.machine({'ROM': '/r', 'MACHINE': 'A500_OCS_1MB'}) == ('A500_OCS_512K', ['regression setup A500_OCS_1MB "/r"', 'mem set SLOW_RAM 0'])
+
+
+def test_the_script_stamps_the_beam_before_every_seconds_events_and_the_log_gives_the_frames():
+    """1.8.0 (Alien Breed: Tower Assault, ABTA KIT-GAP G19): `arek trace run --at-frames` - in which frame did
+    `--at 156 "df0 eject"` run? A wait counts seconds of the master clock from where the commands before it ran, and the
+    commands behind it run when the emulator next takes its command queue (line 0 of a frame): second 80 of Tower
+    Assault's boot is frame 3950, not 80 x 49.92 = 3994. The script asks the debugger for the beam before the commands
+    of each second - from the Commander through `debugger` / `commander`, inside a debugger block as it stands."""
+    from arek import cli
+    ev = [(8, 'mouse1 press left'), (15, 'debugger'), (15, 'w.w 3 $7010e'), (15, 'commander'), (16, 'mouse1 press left'),
+          (16, 'debugger'), (16, 'break at $c008ca 0'), (16, 'commander'), (20, 'debugger'), (21, 'r cpu'), (21, 'commander')]
+    plain = shot.build_script({'ROM': '/r'}, '/a.adf', ev, 30, '/o.png').splitlines()
+    lines = shot.build_script({'ROM': '/r'}, '/a.adf', ev, 30, '/o.png', stamp=True).splitlines()
+    assert [x for x in lines if x != shot.AT_STAMP] != plain and 'try ? agnus beam' == shot.AT_STAMP
+    at = lines.index('wait 8')
+    assert lines[at:at + 5] == ['wait 8', 'debugger', shot.AT_STAMP, 'commander', 'mouse1 press left']
+    at = lines.index('wait 7')
+    assert lines[at:at + 7] == ['wait 7', 'debugger', shot.AT_STAMP, 'commander', 'debugger', 'w.w 3 $7010e', 'commander']
+    at = lines.index('wait 4')
+    assert lines[at:at + 8] == ['wait 4', 'debugger', shot.AT_STAMP, 'commander', 'debugger', 'wait 1', shot.AT_STAMP, 'r cpu']   # second 21 begins inside the debugger
+    assert lines.count(shot.AT_STAMP) == 5 and lines[-2:] == ['wait 9', 'screenshot save /o.png']
+    log = ('wait 8\n\nLine 5: wait 8\nstd::exception\nvAmiga% debugger\nEntering RetroShell Debugger\n\ntry ? agnus beam\n\n'
+           '                   Frame : 395 (PAL)\n                Position : (0,33)\n                 Latched : (0,0)\n'
+           '                     LOF : 1\n\ncommander\nmouse1 press left\nwait 72\n\nvAmiga% try ? agnus beam\n\n'
+           '                   Frame : 3950 (PAL)\n                Position : (0,20)\n\n'
+           'try debugger\nr cpu\n? agnus beam\n\n                   Frame : 4000 (PAL)\n                Position : (310,28)\n')
+    assert shot.at_frames(log) == [(395, 0, 33), (3950, 0, 20)]              # the stop script's own `? agnus beam` is not a stamp
+    assert cli.build_parser().parse_args(['trace', 'run', 'o.vtr', '--arm', '1', '--end', '2', '--break', '0x100', '--at-frames']).at_frames

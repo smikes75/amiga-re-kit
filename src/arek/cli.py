@@ -920,7 +920,11 @@ def cmd_trace(a):
                           shot_frames=a.shot_frames or None, pokes=a.poke,
                           inputs_v=[int(x) for x in a.inputs_v.split(':')] if a.inputs_v else None,
                           capture_at=a.capture_at, capture_dir=a.capture_dir, capture_addr=a.capture_addr,
-                          capture_regions=[(int(b, 0), int(n, 0)) for b, n in (r.split(':') for r in a.capture_region)])
+                          capture_regions=[(int(b, 0), int(n, 0)) for b, n in (r.split(':') for r in a.capture_region)],
+                          at_frames=a.at_frames)
+        if a.at_frames:
+            for r in trace.at_frames_of(a.file):
+                print('at %g s: frame %d (line %d, clock %d): %s' % (r['t'], r['frame'], r['v'], r['h'], '; '.join(r['commands'])))
         if a.capture_at is not None:
             print('%s: the state at the stop (cpu.json, creg.bin, RAM) - arek host state %s OUT' % (a.capture_dir, a.capture_dir))
         if a.shots:
@@ -1338,6 +1342,8 @@ def build_parser():
     s.add_argument('--skip', type=int, help='run: no records for the first N hits')
     s.add_argument('--from-frame', type=int, help='run: no records before this frame')
     s.add_argument('--reg', nargs='*', help='regs: only these registers, e.g. DMACON AUD0VOL')
+    s.add_argument('--at-frames', action='store_true', help='run: the frame every --at second\'s commands ran in, printed and '
+                   'written to FILE.at.json (a rebuild applies the same events - a disk change - in those frames)')
     s.add_argument('--buslog', help='run: chip bus use per line, CPU waits and blits here (buslog patch)')
     s.add_argument('--bus-frames', metavar='FIRST:LAST', help='run: frames the bus log covers (default all)')
     s.add_argument('--frame', type=int, help='bus: the slot map of this frame, one line per raster line; inputs-index: the state\'s frame')

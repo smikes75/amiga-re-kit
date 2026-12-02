@@ -7,6 +7,15 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.8.0 (2026-12-02)
+
+- `arek trace run --at-frames` (ABTA KIT-GAP G19): the frame every `--at` second's commands ran in, printed and
+  written to `FILE.at.json`. A script's waits count seconds of the master clock from where the commands before them
+  ran and the commands run in line 0 of the next frame, so second T is not T x 49.92 frames (Tower Assault: second 80
+  = frame 3950; short fields, a frame's rest lost at every wait). A rebuild applies the same events - a disk out of
+  the drive, another one in - in those frames. The script asks the debugger for the beam before each second's
+  commands; the trace is the same with and without (measured). docs/HEADLESS.md.
+
 ## 1.7.7 (2026-12-02)
 
 - A PC-relative operand is a read of the program stream. Moira's bus pattern holds it as a prefetch; the translation

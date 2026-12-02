@@ -293,6 +293,23 @@ measure again what was measured with an older kit.
 1.0.43: a time with a fraction (`--arm 2.5`, `--at 2.5 CMD`) is refused - the script waits in whole seconds and cut
 it before; `--inputs` without `--break` is refused - a line of the inputs file is applied when a breakpoint is hit.
 
+In which frame an `--at` event runs (1.8.0, ABTA KIT-GAP G19): `arek trace run ... --at-frames` prints it and writes
+`FILE.at.json` (`[{"t", "frame", "v", "h", "commands"}]`, `trace.at_frames_of(FILE)`):
+
+    at 80 s: frame 3950 (line 0, clock 20): df0 eject; df0 insert "/.../B.adf"
+
+The script is a chain of `wait N` between the seconds' commands. A wait counts N seconds of the master clock (28 MHz)
+from where the commands before it ran; when it is over the emulator queues the script's next commands and takes them
+with its command queue - in line 0 of the next frame. So the frame of second T is not T times a frame rate: a frame
+has 312 or 313 lines (50.08 or 49.92 a second - Tower Assault plays on short ones after its logo), the rest of a frame
+is lost at every wait, and the first seconds after power-on are short of a few frames (second 8 = frame 395). Tower
+Assault's `--at 80 "df0 eject"` runs in frame 3950 where 80 x 49.92 says 3994; a rebuild that swapped the disk by that
+arithmetic changed it some 40 frames late (no difference while the game waits for fire, another outcome where it
+polls /CHNG - the levels on disk 4). With `--at-frames` the script asks the debugger for the beam before each second's
+commands (`try ? agnus beam`, from the Commander through `debugger` / `commander`); the trace is byte for byte the
+same with and without (measured: 1551 records with RAM hashes to second 84). Give the rebuild the frames it prints:
+an event takes effect from that frame's line 0.
+
 A run of the emulator (`arek trace run`, `shot`, `bpstate`): its exit status is checked, the log is kept
 also when it fails or times out, the reglog / audlog / buslog and pictures of an earlier run under the
 same names are removed first, every asked picture must have been written, and VAHL_* variables exported
