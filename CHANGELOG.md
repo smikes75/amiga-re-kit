@@ -7,6 +7,18 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.10.1 (2026-12-02)
+
+- A Copper list rebuilt every frame no longer costs a new bus map at every byte (Shadow of the Beast III, KIT-GAP
+  G2: 2 300 instructions rewritten while the Copper runs them, 0.45 s a frame). A CPU write to a word the Copper
+  fetches counts once a word and only when the word changed; the data of a MOVE the map does not read (a colour, a
+  bitplane pointer, BPLCON1-3, a modulo, BPLxDAT, a COPJMP strobe) is not kept; the fetched words and the writes are
+  kept by address (12 288 and 8 192 a frame: 4 096 and 512 were full long before that game's frame ended); the
+  sprite DMA's control words are kept like the Copper's; a word the blitter stores in the list reaches the model at
+  its slot. That game: 5 500 frames 581 s -> 29 s, 119 maps worked out again in the run; one frame's map differs
+  from 1.10.0's (the first with the game's list - 1.10.0's record was full there; not measured against vAmiga).
+  Tower Assault unchanged (boot 8873 / 8873, level 29, six levels). `HOST_STATS=1`: the counts at a run's end.
+
 ## 1.10.0 (2026-12-02)
 
 - The blitter's words reach memory when the blitter writes them. The runtime works an area blit out at the BLTSIZE

@@ -542,6 +542,29 @@ blit that reads a word it wrote a round before sees the new word (the hardware t
 
 **Translate again** (the hooks are in the runtime); a translation made before 1.10.0 runs as before, every blit at once.
 
+### A list rebuilt every frame: what asks for a new map (1.10.1)
+
+The bus model keeps the words the Copper fetched in a frame and works the frame's map out again when the CPU changes
+one that is still to come (1.7.3). Shadow of the Beast III rebuilds a list of 2 300 instructions every frame while the
+Copper runs it: a new map at every byte written, 0.45 s a frame (27 times the run time), and the records (4 096
+fetches, 512 writes) full long before the frame's end. From 1.10.1:
+
+- a write is one word (the runtime's hook comes a byte at a time) and counts only when the word has changed - a list
+  written again with the values it had asks for nothing;
+- the data word of a MOVE the map does not read is not kept: a colour, a bitplane pointer, BPLCON1-3, a modulo,
+  BPLxDAT, a COPJMP strobe, a MOVE that stops the Copper. The first words, the WAITs and the MOVEs to DMACON, DIW,
+  DDF, BPLCON0, the sprite registers, COPxLC and INTREQ are;
+- the records are kept by address (12 288 words, 8 192 writes a frame);
+- the two control words the sprite DMA fetches are kept like the Copper's words: written before their fetch they ask
+  for a new map, behind it they are read as they stood;
+- a word the blitter stores in the list (in time, 1.10.0) reaches the model with the store's slot.
+
+Measured on that game (its translation, 5 500 frames from the loader): 581 s -> 29 s; 119 maps worked out again in
+the whole run; a frame keeps 2 940 words and 29 writes at most. The maps of frames 0 - 4 419 are 1.10.0's but for
+one frame (4 310, the first with the game's list: sprites 0 and 1 on lines 156 - 222; 1.10.0's record of writes was
+full there) - not measured against vAmiga yet. Tower Assault's scenarios unchanged (boot 8873 / 8873, level 29 8832 /
+8832, six levels). `HOST_STATS=1` prints the counts at the end of a `host_trace` run.
+
 ### A level rises when its request and its enable are there (1.10.0)
 
 The host hears of a request (VERTB, a CIA, Paula) at the instruction boundary behind it, of the CPU's INTENA write at

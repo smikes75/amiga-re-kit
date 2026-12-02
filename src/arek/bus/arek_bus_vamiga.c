@@ -40,19 +40,42 @@ static int arek_bpl_restop(uint8_t *L, int ws, int we, int p, int olds, int news
 
 /* Pevne DMA snimku: obnova, sprity, bitplany, copper. Copper: kazdy krok ceka na volnou sbernici, FETCH/REQ jen v sudem taktu,
  * dalsi krok za 2 takty (vAmiga CopperEvents). Registry, ktere copper zapsal minuly snimek, plati na zacatku dalsiho (copr/copw). */
-/* 1.7.3: a Copper fetch - the word as it stood at slot k (the CPU's later writes this frame undone), kept in the list */
-static uint32_t arek_bus_cop_rd(ArekBus *b, uint32_t a, uint32_t k) {
+/* 1.10.1: where the word at `a` sits in a table kept by address (tab[h] = address + 1, 0 = free) - its slot, or the free
+ * slot it would take (-1: the table is full) */
+static int arek_ah_find(const uint32_t *tab, uint32_t a) {
+    uint32_t h = ((a >> 1) * 2654435761u) >> 18;                   /* AREK_BUS_CF = 2^14 */
+    for (int n = 0; n < AREK_BUS_CF; n++, h = (h + 1) & (AREK_BUS_CF - 1)) if (!tab[h] || tab[h] == a + 1) return (int)h;
+    return -1;
+}
+/* 1.7.3: a Copper fetch - the word as it stood at slot k (the CPU's later writes this frame undone), kept in the table.
+ * 1.10.1: rel = 0 for a word whose value cannot change the map - read as it stands, not kept (a write to it asks for
+ * no new map) */
+static uint32_t arek_bus_cop_rd(ArekBus *b, uint32_t a, uint32_t k, int rel) {
+    if (!rel) return b->rd16(b->ctx, a);
     uint32_t w = (uint32_t)-1, best = 0xffffffffu;
-    for (int i = 0; i < b->cwn; i++) if (b->cw_addr[i] == a && b->cw_slot[i] > k && b->cw_slot[i] < best) { best = b->cw_slot[i]; w = b->cw_old[i]; }
+    int h = arek_ah_find(b->cf_addr, a);
+    if (h >= 0 && !b->cf_addr[h]) {                                /* the word's first fetch of this map */
+        if (b->cfn < AREK_BUS_CF / 4 * 3) { b->cf_addr[h] = a + 1; b->cf_slot[h] = k; b->cfn++;
+            if (a < b->cop_lo) b->cop_lo = a; if (a + 2 > b->cop_hi) b->cop_hi = a + 2; }
+    } else if (h >= 0 && k > b->cf_slot[h]) b->cf_slot[h] = k;
+    if (b->cwn) { int c = arek_ah_find(b->cwh_addr, a);
+        if (c >= 0 && b->cwh_addr[c]) for (int i = b->cwh_head[c]; i >= 0; i = b->cw_next[i]) if (b->cw_slot[i] > k && b->cw_slot[i] < best) { best = b->cw_slot[i]; w = b->cw_old[i]; } }
     if (w == (uint32_t)-1) w = b->rd16(b->ctx, a);
-    if (b->cfn < AREK_BUS_CF) { b->cf_slot[b->cfn] = k; b->cf_addr[b->cfn] = a; b->cfn++;
-        if (a < b->cop_lo) b->cop_lo = a; if (a + 2 > b->cop_hi) b->cop_hi = a + 2; }
     return w;
+}
+/* 1.10.1: does the data word of a MOVE to `reg` change the map? Not for a register the map does not read: the colours,
+ * the bitplane pointers and data, BPLCON1-3, the modulos, a COPJMP strobe - and not for a MOVE that stops the Copper */
+static int arek_cop_rel(const ArekBus *b, uint32_t reg) {
+    if (reg >= 0x180 || (reg >= 0x0e0 && reg < 0x100) || (reg >= 0x102 && reg < 0x120) || reg == 0x088 || reg == 0x08a) return 0;
+    if (reg < 0x040 || (reg < 0x080 && b->cdang == 0)) return 0;
+    return 1;
 }
 void arek_bus_frame_map(ArekBus *b) {
     const uint32_t H = (uint32_t)b->hpos, NL = (uint32_t)(b->lines < b->maxlines ? b->lines : b->maxlines);
-    b->cfn = 0; b->cop_lo = 0xffffffffu; b->cop_hi = 0;
-    if (!b->remap) b->cwn = 0;
+    if (b->cfn > b->cf_max) b->cf_max = b->cfn;
+    if (b->cwn > b->cw_max) b->cw_max = b->cwn;
+    b->cfn = 0; b->cop_lo = 0xffffffffu; b->cop_hi = 0; memset(b->cf_addr, 0, sizeof b->cf_addr);
+    if (!b->remap) { if (b->cwn) memset(b->cwh_addr, 0, sizeof b->cwh_addr); b->cwn = 0; }
     memset(b->own, 0, (size_t)b->maxlines * H); b->cop_int = -1; b->cop_irq_n = 0;   /* cela mapa: radky za koncem snimku drzi pristupy, ktere pretekly (jinak by zustaly obsazene) */
     uint16_t R[0x100]; memcpy(R, b->regs, sizeof R);
     /* registry, ktere copper zapsal: plati jeho hodnota, dokud registr neprepise procesor (arek_bus_cpu_write) - i ve snimcich, kdy
@@ -78,7 +101,7 @@ void arek_bus_frame_map(ArekBus *b) {
         if (((od_ ^ nd_) & 0x30) && (nd_ & 0x20) && (v < 25 || v >= NL - 1)) for (int n_ = 0; n_ < 8; n_++) { BSpr *p_ = &S[n_]; \
             for (int q_ = 0; q_ < 2; q_++) { int s_ = 0x15 + 4 * n_ + 2 * q_; \
                 if (s_ < (int)(hh) + 2 || (int)v != (p_->st ? p_->ve : b->spr_ve0[n_])) continue; \
-                uint32_t w_ = b->rd16(b->ctx, p_->ptr); arek_bus_at(b, v * H + (uint32_t)s_, p_->ptr); p_->ptr += 2; L[s_] = (uint8_t)(16 + n_); \
+                uint32_t w_ = arek_bus_cop_rd(b, p_->ptr, v * H + (uint32_t)s_, 1); arek_bus_at(b, v * H + (uint32_t)s_, p_->ptr); p_->ptr += 2; L[s_] = (uint8_t)(16 + n_); \
                 if (!q_) p_->vs = (p_->vs < 0 ? 0 : (p_->vs & 0x100)) | (int)(w_ >> 8); \
                 else { p_->vs = (p_->vs < 0 ? 0 : (p_->vs & 0xff)) | (int)((w_ & 4) << 6); p_->ve = (int)((w_ >> 8) | ((w_ & 2) << 7)); p_->st = 1; p_->on = 0; } } } } while (0)
 #define AREK_JOURNAL(at) while (ji < b->jn && b->jt[ji] <= (uint32_t)(at)) { uint32_t jr = b->jreg[ji]; uint16_t jv = b->jval[ji]; ji++; \
@@ -125,7 +148,9 @@ void arek_bus_frame_map(ArekBus *b) {
                 else if (p->on) { if (s1 < sp_lim) { L[s1] = 16 + n; arek_bus_at(b, v * H + s1, p->ptr); p->ptr += 2; } if (s2 < sp_lim) { L[s2] = 16 + n; arek_bus_at(b, v * H + s2, p->ptr); p->ptr += 2; } continue; }
             }
             if (fetch) {
-                uint32_t pos = b->rd16(b->ctx, p->ptr), ctl = b->rd16(b->ctx, p->ptr + 2); p->ptr += 4;
+                /* 1.10.1: the two control words as they stood at their slots (the CPU's writes of this frame behind them undone; one
+                 * before them asks for a new map) - as the Copper's words */
+                uint32_t pos = arek_bus_cop_rd(b, p->ptr, v * H + (uint32_t)s1, 1), ctl = arek_bus_cop_rd(b, p->ptr + 2, v * H + (uint32_t)s2, 1); p->ptr += 4;
                 if (s1 < sp_lim) { L[s1] = 16 + n; arek_bus_at(b, v * H + s1, p->ptr - 4); } if (s2 < sp_lim) { L[s2] = 16 + n; arek_bus_at(b, v * H + s2, p->ptr - 2); }
                 p->vs = (pos >> 8) | ((ctl & 4) << 6); p->ve = (ctl >> 8) | ((ctl & 2) << 7); p->st = 1; p->on = 0;
                 if (v >= 26) { if (p->vs == (int)v) p->on = 1; if (p->ve == (int)v) p->on = 0; }   /* the registers compare at once (1.0.62): VSTART on this very line - data from the next one */
@@ -161,10 +186,10 @@ void arek_bus_frame_map(ArekBus *b) {
             case 1:   /* FETCH */
                 if (!freeb) { cnext = v * H + h + 1; break; }
                 cact = 1;
-                L[h] = 24; arek_bus_at(b, v * H + h, cp); c1 = arek_bus_cop_rd(b, cp, v * H + h); cp += 2; cst = (c1 & 1) ? 3 : 2; cnext = v * H + h + 2; break;
+                L[h] = 24; arek_bus_at(b, v * H + h, cp); c1 = arek_bus_cop_rd(b, cp, v * H + h, 1); cp += 2; cst = (c1 & 1) ? 3 : 2; cnext = v * H + h + 2; break;
             case 2:   /* MOVE */
                 if (!freeb) { cnext = v * H + h + 1; break; }
-                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = arek_bus_cop_rd(b, cp, v * H + h); cp += 2; cst = 1; cnext = v * H + h + 2;
+                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = arek_bus_cop_rd(b, cp, v * H + h, arek_cop_rel(b, c1 & 0x1fe)); cp += 2; cst = 1; cnext = v * H + h + 2;
                 { uint32_t reg = c1 & 0x1fe;
                   /* 1.0.47 (SWIV KIT-GAP 1; vAmiga Copper::isIllegalAddress, OCS): a MOVE below $40 stops the Copper until the
                    * next frame, one to $40-$7E does unless CDANG is set - a list of zeros (MOVE #0,$000) took every other
@@ -190,7 +215,7 @@ void arek_bus_frame_map(ArekBus *b) {
                 break;
             case 3:   /* WAIT_OR_SKIP: druhe slovo */
                 if (!freeb) { cnext = v * H + h + 1; break; }
-                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = arek_bus_cop_rd(b, cp, v * H + h); cp += 2; cst = (c2 & 1) ? 7 : 4; cnext = v * H + h + 2; break;
+                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = arek_bus_cop_rd(b, cp, v * H + h, 1); cp += 2; cst = (c2 & 1) ? 7 : 4; cnext = v * H + h + 2; break;
             case 10:  /* COP_JMP1: the bus is allocated (when it is free), not needed; from $E0 the next step comes a clock later */
                 if (freeb) { L[h] = 24; arek_bus_at(b, v * H + h, AREK_BUS_AT_NONE); }
                 cst = 11; cnext = v * H + h + (h == 0xe0 ? 1 : 2); break;
@@ -279,17 +304,20 @@ int arek_bus_cpu_reg(ArekBus *b, uint32_t off, uint16_t v, uint32_t now) { retur
 int arek_bus_ram_write(ArekBus *b, uint32_t a, uint32_t now, uint16_t old) {
     a &= ~1u;
     if (!b->journal_on || a < b->cop_lo || a >= b->cop_hi) return 0;
-    int later = 0, seen = 0;
-    for (int i = 0; i < b->cfn; i++) if (b->cf_addr[i] == a) { seen = 1; if (b->cf_slot[i] > now) later = 1; }
-    if (!seen) return 0;
-    if (b->cwn < AREK_BUS_CW) { b->cw_addr[b->cwn] = a; b->cw_slot[b->cwn] = now; b->cw_old[b->cwn] = old; b->cwn++; }
-    return later;
+    int h = arek_ah_find(b->cf_addr, a);
+    if (h < 0 || !b->cf_addr[h]) return 0;                         /* not a word the Copper fetched (or one whose value the map does not read) */
+    if (b->cwn < AREK_BUS_CW) { int c = arek_ah_find(b->cwh_addr, a);
+        if (c >= 0) { int i = b->cwn++;
+            b->cw_addr[i] = a; b->cw_slot[i] = now; b->cw_old[i] = old;
+            if (!b->cwh_addr[c]) { b->cwh_addr[c] = a + 1; b->cwh_head[c] = -1; }
+            b->cw_next[i] = b->cwh_head[c]; b->cwh_head[c] = i; } }
+    return b->cf_slot[h] > now;                                     /* fetched again behind the write: the map from there on is another */
 }
 int arek_bus_remap(ArekBus *b, uint32_t now) {   /* the frame worked out again; what has been (slots up to now) stays */
     static uint8_t old[512 * 256];
     size_t n = (size_t)b->maxlines * (size_t)b->hpos; if (n > sizeof old || !b->journal_on) return 0;
     memcpy(old, b->own, n);
-    b->remap = 1; arek_bus_frame_map(b); b->remap = 0;
+    b->remap = 1; arek_bus_frame_map(b); b->remap = 0; b->remaps++;
     for (size_t k = 0; k < n; k++) {
         uint8_t o = old[k];
         if (k <= now) b->own[k] = o;
@@ -318,7 +346,7 @@ int arek_bus_cpu_reg_at(ArekBus *b, uint32_t off, uint16_t v, uint32_t now, uint
     size_t n = (size_t)b->maxlines * (size_t)b->hpos; if (n > sizeof old) return 0;
     memcpy(old, b->own, n);
     double ci = b->cop_int; int cn = b->cop_irq_n;
-    b->remap = 1; arek_bus_frame_map(b); b->remap = 0;
+    b->remap = 1; arek_bus_frame_map(b); b->remap = 0; b->remaps++;
     (void)ci; (void)cn;
     for (size_t k = 0; k < n; k++) {
         uint8_t o = old[k];

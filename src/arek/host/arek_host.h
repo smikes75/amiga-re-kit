@@ -596,15 +596,30 @@ void oob_write_hook(uint32_t a) {
  * word as it was and the write's slot to the bus model; after it: the frame worked out again from there on (Tower
  * Assault V29, frame 9489: the split's WAIT rewritten from line 83 to 81, the Copper's MOVEs two lines late in the host,
  * the CPU 8 colour clocks behind by line 85 and 44 by line 197) */
-static int H_COPW_PEND = 0; static uint32_t H_COPW_NOW = 0;
+/* 1.10.1 (Shadow of the Beast III, KIT-GAP G2): the runtime calls chip_write_hook before every byte it stores in chip RAM
+ * and chip_wrote_hook behind a CPU write. One write is one word: the word and what it held are kept at the first byte,
+ * and behind the write the bus model hears of it only when the word has changed (a list rebuilt with the values it had
+ * asks for nothing). A word left over from a store without the second call (a blit worked out at once) is settled at
+ * the next write. */
+static uint32_t H_COPW_W = 0xffffffffu, H_COPW_T = 0; static uint16_t H_COPW_OLD = 0;
+static void h_copw_settle(void) {
+    if (H_COPW_W == 0xffffffffu) return;
+    uint32_t w = H_COPW_W; H_COPW_W = 0xffffffffu;
+    if ((uint16_t)rd16_raw(w) == H_COPW_OLD) return;
+    ArekBus *b = arek_glue_bus();
+    if (arek_bus_ram_write(b, w, H_COPW_T, H_COPW_OLD)) arek_bus_remap(b, H_COPW_T);
+}
 void chip_write_hook(uint32_t a) {
     ArekBus *b = arek_glue_bus();
     if (!AREK_GLUE.ready || a < b->cop_lo || a >= b->cop_hi) return;
-    uint32_t w = a & ~1u; uint16_t old = (uint16_t)rd16_raw(w);
-    long now = b->last_slot >= 0 ? b->last_slot : (long)h_now();
-    if (arek_bus_ram_write(b, w, (uint32_t)now, old)) { H_COPW_PEND = 1; H_COPW_NOW = (uint32_t)now; }
+    if (H_BLQ_LOG) return;                              /* 1.10.1: a blit being worked out - its words come at their slots (h_blit_wr) */
+    uint32_t w = a & ~1u;
+    if (H_COPW_W == w) return;                          /* the word's second byte */
+    h_copw_settle();
+    H_COPW_W = w; H_COPW_OLD = (uint16_t)rd16_raw(w);
+    H_COPW_T = (uint32_t)(b->last_slot >= 0 ? b->last_slot : (long)h_now());
 }
-void chip_wrote_hook(void) { if (H_COPW_PEND) { H_COPW_PEND = 0; arek_bus_remap(arek_glue_bus(), H_COPW_NOW); } }
+void chip_wrote_hook(void) { h_copw_settle(); }
 /* 1.5.2 (Alien Breed: Tower Assault, ABTA KIT-GAP G7): a read of a write-only custom register (all but $002-$01E and
  * $07C) writes the word on the bus into it and gives that word - vAmiga's peekCustomFaulty16 (from UAE): `tst.w
  * COPJMP1` restarts the Copper. The read waited for its slot as any custom access; DMA in the slots it waited counts. */
@@ -631,8 +646,19 @@ void blit_end_hook(void) {
     if (H_BLQ_N) { H_BLQ_BLITS++; H_BLQ_WORDS += H_BLQ_N; }
 }
 #endif
-static void h_blit_store(int i) { if (H_BLQ_A[i] != H_BLQ_NONE) { MEM[H_BLQ_A[i]] = (uint8_t)(H_BLQ_V[i] >> 8); MEM[H_BLQ_A[i] + 1] = (uint8_t)H_BLQ_V[i]; } }
-static void h_blit_flush(void) { H_BLQ_FLUSHED += H_BLQ_N - H_BLQ_I; while (H_BLQ_I < H_BLQ_N) h_blit_store(H_BLQ_I++); H_BLQ_N = H_BLQ_I = 0; }
+/* slot: where the blitter writes the word (1.10.1: a word of the Copper's list reaches the bus model with that slot, as a
+ * CPU write does - chip_write_hook) */
+static void h_blit_store(int i, uint32_t slot) {
+    uint32_t a = H_BLQ_A[i];
+    if (a == H_BLQ_NONE) return;
+    ArekBus *b = arek_glue_bus(); int list = a >= b->cop_lo && a < b->cop_hi; uint16_t old = (uint16_t)((MEM[a] << 8) | MEM[a + 1]);
+    MEM[a] = (uint8_t)(H_BLQ_V[i] >> 8); MEM[a + 1] = (uint8_t)H_BLQ_V[i];
+    if (list && old != H_BLQ_V[i] && arek_bus_ram_write(b, a, slot, old)) arek_bus_remap(b, slot);
+}
+static void h_blit_flush(void) {
+    uint32_t now = (uint32_t)(arek_glue_bus()->last_slot >= 0 ? arek_glue_bus()->last_slot : (long)h_now());
+    H_BLQ_FLUSHED += H_BLQ_N - H_BLQ_I; while (H_BLQ_I < H_BLQ_N) h_blit_store(H_BLQ_I++, now); H_BLQ_N = H_BLQ_I = 0;
+}
 static void h_blit_wr(ArekBus *b, uint32_t slot, int last) {
     (void)b;
     if (last) { if (H_BLQ_I < H_BLQ_N) h_blit_flush(); H_BLQ_N = H_BLQ_I = 0; return; }
@@ -640,7 +666,7 @@ static void h_blit_wr(ArekBus *b, uint32_t slot, int last) {
     { int ln = (int)(slot / HOST_HPOS); uint32_t a = H_BLQ_A[H_BLQ_I];
       if (ln > ARD_NEXT) ard_until(ln);                    /* the lines the beam has passed keep the picture they had */
       if (a != H_BLQ_NONE && ln < H_LINES) ard_wrote(a, (uint16_t)((MEM[a] << 8) | MEM[a + 1]), ln, (int)(slot % HOST_HPOS)); }   /* and the line it is in the words fetched before */
-    h_blit_store(H_BLQ_I++);
+    h_blit_store(H_BLQ_I++, slot);
 }
 /* BLTSIZE: what an unfinished blit has left goes to memory, the new blit's words are kept back when the model times it */
 static void h_blit_begin(void) {

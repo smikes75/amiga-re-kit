@@ -52,8 +52,12 @@ typedef struct ArekBus {
     /* 1.0.6 (Turrican II KIT-GAPS 7): KAZDY zapis copperu MOVE INTREQ,SET|bity v tomto snimku - cas (+ cop_lat) a bity & 0x7fff
      * (uvod Turricanu II zveda RBF $0800 = uroven 5 copperem); cop_int = cas prvniho s bitem COPER (jako dosud) */
 #define AREK_BUS_COPIRQ 8
-#define AREK_BUS_CF 4096                /* 1.7.3: Copper fetches a frame the map keeps (more: the rest is not watched) */
-#define AREK_BUS_CW 512                 /* 1.7.3: CPU writes to the Copper's words a frame */
+/* 1.7.3: the words the Copper fetched this frame and the CPU's writes to them. 1.10.1 (Shadow of the Beast III, KIT-GAP G2:
+ * a list of 2 300 instructions rebuilt every frame - a map worked out again at every write, 27 times the run time):
+ * kept by address (open hashing), a word whose value cannot change the map is not kept at all (the data of a MOVE to a
+ * colour, a bitplane pointer, BPLCON1-3, a modulo, BPLxDAT, a COPJMP strobe), a write is one word however many bytes */
+#define AREK_BUS_CF 16384               /* hash slots for the fetched words (a power of two; 3/4 used at most: the rest is not watched) */
+#define AREK_BUS_CW 8192                /* CPU writes to them a frame */
     struct { double t; uint16_t bits; } cop_irq[AREK_BUS_COPIRQ]; int cop_irq_n;
     uint32_t cpu_n, wait_n;    /* cte volajici: pristupy procesoru a takty cekani v tomto snimku */
     /* vnitrni: registry, ktere copper psal minuly snimek (plati na zacatku dalsiho), blitter, rozpracovana instrukce */
@@ -80,8 +84,10 @@ typedef struct ArekBus {
      * (slot, address) and their range; the CPU's writes this frame to words the Copper fetches (address, the word
      * before, slot) - a fetch reads the word as it stood at its slot when the map is worked out again */
     uint32_t cop_lo, cop_hi; int cfn, cwn;
-    uint32_t cf_slot[AREK_BUS_CF], cf_addr[AREK_BUS_CF];
-    uint32_t cw_addr[AREK_BUS_CW], cw_slot[AREK_BUS_CW]; uint16_t cw_old[AREK_BUS_CW];
+    uint32_t cf_slot[AREK_BUS_CF], cf_addr[AREK_BUS_CF];      /* by address: the word's address + 1 (0 = free), its LAST fetch's slot */
+    uint32_t cw_addr[AREK_BUS_CW], cw_slot[AREK_BUS_CW]; uint16_t cw_old[AREK_BUS_CW]; int32_t cw_next[AREK_BUS_CW];
+    uint32_t cwh_addr[AREK_BUS_CF]; int32_t cwh_head[AREK_BUS_CF];   /* 1.10.1: the written words by address: address + 1, the word's newest write (cw_next: the one before) */
+    long remaps; int cw_max, cf_max;     /* 1.10.1: maps worked out again inside a frame (arek_bus_remap, arek_bus_cpu_reg_at); the most writes and fetched words kept in a frame - for the host's count */
     int order2;                          /* 1.0.53: honour the bus table's fourth byte (the host's timing model) */
     uint32_t in_defer;                   /* 1.0.53: the instruction's last prefetch is still to come - 1 at its end, 2 / 3 before the data access after one / two (timing.bus_order) */
     int cpu_fast;                        /* 1.0.51: a faster CPU (the host moves its time back): a slot the CPU itself took is free for it */
