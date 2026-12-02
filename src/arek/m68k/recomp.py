@@ -256,6 +256,15 @@ static uint32_t OOB_LASTW = 0;
 #ifndef OOB_WRITE
 #define OOB_WRITE(a) ((void)(a))
 #endif
+#if defined(COP_RAM_HOOK)                /* 1.7.3 (ABTA G16): the host's bus model hears the CPU change the Copper's list */
+void chip_write_hook(uint32_t a);
+void chip_wrote_hook(void);
+#define CHIP_PRE(a) chip_write_hook(a)
+#define CHIP_POST() chip_wrote_hook()
+#else
+#define CHIP_PRE(a) ((void)0)
+#define CHIP_POST() ((void)0)
+#endif
 static int OOB_WR_N = 0;                 /* 1.7.2: the raw write that just ran found no memory */
 #define ADDR24(a) ((a) & 0xffffffu)
 static inline uint32_t chip_at(uint32_t a) { return a < CHIP_MIRROR ? a % MEMSZ : 0xffffffffu; }   /* chip RAM offset, or none */
@@ -411,9 +420,9 @@ static void wr8_raw(uint32_t a, uint32_t v) {
 #ifdef CIA_HOOK
     if (CIA(a)) { cia_write_hook(a, (uint8_t)v); return; }
 #endif
-    if (a < MEMSZ) { MEM[a] = v; WRLOG[a] = 1; PROF_WRITE(a); return; }
+    if (a < MEMSZ) { CHIP_PRE(a); MEM[a] = v; WRLOG[a] = 1; PROF_WRITE(a); return; }
     uint32_t c = chip_at(a);
-    if (c != 0xffffffffu) { MEM[c] = v; WRLOG[c] = 1; PROF_WRITE(c); return; }
+    if (c != 0xffffffffu) { CHIP_PRE(c); MEM[c] = v; WRLOG[c] = 1; PROF_WRITE(c); return; }
     uint8_t *p = slow_at(a);
     if (!p && custom_mirror(a)) { v &= 0xff; hw_write(a & 0x1fe, (v << 8) | v); return; }
     if (!p) { oob(a); OOB_WR_N++; return; }
@@ -423,13 +432,13 @@ static void wr8_raw(uint32_t a, uint32_t v) {
     PROF_WRITE(MEMSZ + (a - SLOWBASE));
 #endif
 }
-static void wr8(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xff); OOB_WR_N = 0; wr8_raw(a, v); if (OOB_WR_N) OOB_WRITE(a); }
+static void wr8(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xff); OOB_WR_N = 0; wr8_raw(a, v); if (OOB_WR_N) OOB_WRITE(a); CHIP_POST(); }
 static void wr16_raw(uint32_t a, uint32_t v) {
     a = ADDR24(a);
     if (CUSTOM(a) || custom_mirror(a)) { hw_write(a & 0x1fe, v); return; }
     wr8_raw(a, v >> 8); wr8_raw(a + 1, v);
 }
-static void wr16(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xffff); OOB_WR_N = 0; wr16_raw(a, v); if (OOB_WR_N) OOB_WRITE(a); }   /* 1.7.2: one bus cycle, one hook */
+static void wr16(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xffff); OOB_WR_N = 0; wr16_raw(a, v); if (OOB_WR_N) OOB_WRITE(a); CHIP_POST(); }   /* 1.7.2: one bus cycle, one hook */
 static void wr32(uint32_t a, uint32_t v) { wr16(a, v >> 16); wr16(a + 2, v); }
 
 /* Blitter v rezimu oblasti: A/B/C -> D podle minterm tabulky (BLTCON0 bity 7-0),

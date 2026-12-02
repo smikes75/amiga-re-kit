@@ -535,6 +535,17 @@ line with 5 lowres planes took 8 colour clocks instead of 6 and the run went apa
 frame 9388 equal with whole-RAM hashes. tests/data/oob_write.s: 8 kinds of write to $200000 at 128 places - 768 of 768
 (23 before). A translation made before 1.7.2 keeps the old runtime: translate again.
 
+The Copper's list as the CPU changes it (1.7.3, ABTA KIT-GAP G16): vAmiga's Copper fetches its list from RAM as it
+stands; the host's bus model works a frame's Copper out at the frame's start (and again at a CPU write to a register
+that steers DMA). A CPU write to a word the Copper fetches later in the same frame now reaches the model
+(`chip_write_hook` / `chip_wrote_hook` from the translation's runtime, `COP_RAM_HOOK` in arek_host_pre.h): the word
+before the write and its slot are kept (`arek_bus_ram_write`; a fetch before that slot reads the old word when the frame
+is worked out again) and the frame is worked out from the write on (`arek_bus_remap`). Tower Assault V29, frame 9489:
+the split's WAIT rewritten from line 83 to 81 while the Copper waited on line 52 - in the host the Copper's MOVEs came
+two lines late, the CPU 8 colour clocks behind by line 85, 44 by line 197, the object tables apart from frame 10036;
+fixed, 2356 records to frame 10277 equal (one RAM snapshot during a blit apart). tests/data/cop_ram.s: 129 of 129
+vAmiga records (none before). Translate again: the hooks are in the runtime.
+
 Known: a blit's writes land earlier than vAmiga's (a record taken while a blit runs - V50's VBL at line 0 during a blit
 started on line 311 - shows its rows written; the next record agrees); a level taken inside a wait loop the translation
 runs as one step (`btst #6,DMACONR` / `bne`) can stack the loop's other instruction (same time, another PC).

@@ -495,6 +495,20 @@ void oob_write_hook(uint32_t a) {
     arek_bus_pat_oob(b);                                  /* clr.b (a1): the translation's call took the read's cycle, the write is the pattern's rest */
 }
 #endif
+/* 1.7.3 (ABTA KIT-GAP G16): the CPU writes a word the Copper fetches later in this frame - vAmiga's Copper reads its
+ * list as it stands then; the host's map had been worked out from the list at the frame's start. Before the write: the
+ * word as it was and the write's slot to the bus model; after it: the frame worked out again from there on (Tower
+ * Assault V29, frame 9489: the split's WAIT rewritten from line 83 to 81, the Copper's MOVEs two lines late in the host,
+ * the CPU 8 colour clocks behind by line 85 and 44 by line 197) */
+static int H_COPW_PEND = 0; static uint32_t H_COPW_NOW = 0;
+void chip_write_hook(uint32_t a) {
+    ArekBus *b = arek_glue_bus();
+    if (!AREK_GLUE.ready || a < b->cop_lo || a >= b->cop_hi) return;
+    uint32_t w = a & ~1u; uint16_t old = (uint16_t)rd16_raw(w);
+    long now = b->last_slot >= 0 ? b->last_slot : (long)h_now();
+    if (arek_bus_ram_write(b, w, (uint32_t)now, old)) { H_COPW_PEND = 1; H_COPW_NOW = (uint32_t)now; }
+}
+void chip_wrote_hook(void) { if (H_COPW_PEND) { H_COPW_PEND = 0; arek_bus_remap(arek_glue_bus(), H_COPW_NOW); } }
 /* 1.5.2 (Alien Breed: Tower Assault, ABTA KIT-GAP G7): a read of a write-only custom register (all but $002-$01E and
  * $07C) writes the word on the bus into it and gives that word - vAmiga's peekCustomFaulty16 (from UAE): `tst.w
  * COPJMP1` restarts the Copper. The read waited for its slot as any custom access; DMA in the slots it waited counts. */

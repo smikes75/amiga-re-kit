@@ -1,4 +1,4 @@
-"""1.7.1 / 1.7.2 (Alien Breed: Tower Assault, ABTA KIT-GAPS G13, G14 and G15).
+"""1.7.1 - 1.7.3 (Alien Breed: Tower Assault, ABTA KIT-GAPS G13 - G16).
 
 G13: a read of unmapped memory sees the DMA of its own slot. Moira reads one colour clock into the bus cycle (sync(2),
 then the access); Agnus has run that slot by then. V31, frame 8915: the prefetch in slot 108, the read at 110 - BPL5's
@@ -141,4 +141,52 @@ def test_a_write_to_unmapped_memory_takes_no_slot(tmp_path):
     mem = (tmp_path / 'out.bin').read_bytes()
     got = rec(mem[TABLE:struct.unpack('>I', mem[0x5fffc:0x60000])[0]])
     assert len(got) == 768 and len({w[3] >> 8 for w in want}) == 8
+    assert [i for i, (g, w) in enumerate(zip(got, want)) if g != w] == []
+
+
+def test_the_copper_fetches_its_list_as_the_cpu_left_it(tmp_path):
+    """1.7.3 (ABTA KIT-GAP G16): the CPU rewrites a WAIT of the Copper's list after the frame's start, before the
+    Copper fetches it. vAmiga's Copper reads the new word; the host's bus model had worked the frame out from the list
+    at its start (Tower Assault V29, frame 9489: the split's WAIT 83 -> 81, the Copper's MOVEs two lines late, the CPU
+    44 colour clocks behind by line 197). tests/data/cop_ram.s: WAIT 30, WAIT X, MOVE INTREQ SET|COPER - X rewritten on
+    line 10 of every frame; COPER's entry (VHPOSR) in all 129 vAmiga records (none before: the previous frame's X)."""
+    if not bus.compiler():
+        pytest.skip('no C compiler')
+    ENTRY, L3 = 0x40060, 0x4009a
+    with open(os.path.join(DATA, 'cop_ram.bin'), 'rb') as f:
+        pay = f.read()
+    ram = bytearray(0x80000)
+    ram[0x40000:0x40000 + len(pay)] = pay
+    for at, v in ((0x6c, L3), (0x80, 0x4000a), (0x5fff8, 0x60000)):
+        ram[at:at + 4] = struct.pack('>I', v)
+    ram[0x5fff6:0x5fff8] = struct.pack('>H', 850)
+    st = tmp_path / 'state'
+    st.mkdir()
+    (st / 'chip.bin').write_bytes(ram)
+    (st / 'slow.bin').write_bytes(bytes(0x80000))
+    creg = bytearray(512)
+    for off, v in ((0x80, 0x0004), (0x82, 0x0100), (0x9a, 0x4030)):       # COP1LC = the list; INTENA COPER VERTB
+        creg[off:off + 2] = struct.pack('>H', v)
+    (st / 'creg.bin').write_bytes(creg)
+    (st / 'state.txt').write_text('ffff 8000ffff 1 0 0 0 ffffffff 0\n40100 40104 ffffffff fe86ee 1558 c014b6 dff000 7e000\n'
+                                  '2004 104 0 40060\nfe 2 0 0 0 5500\n1055\n@lof 1\n')
+    src, _, _ = recomp.generate(bytes(ram), 0, auto=[ENTRY, L3], timing=True, bus_table=True)
+    assert 'chip_write_hook(a)' in src
+    (tmp_path / 'game.c').write_text(src)
+    HOST, BUS = os.path.dirname(host.__file__), os.path.dirname(bus.__file__)
+    exe = tmp_path / 'ht'
+    subprocess.run([bus.compiler(), '-O1', '-w', '-I', BUS, '-I', HOST, '-I', str(tmp_path), '-DGAME_SRC="game.c"',
+                    '-DTICK_PC=0x40060u', '-DHOST_L3_PC=0x4009au', '-DHOST_IPL_MODEL=1', '-DHOST_ENTRY=f_040060',
+                    '-DHOST_L3=f_04009a', os.path.join(HOST, 'arek_host_trace.c'), os.path.join(BUS, 'arek_bus.c'),
+                    os.path.join(BUS, 'arek_bus_vamiga.c'), '-lm', '-o', str(exe)], check=True)
+    r = subprocess.run([str(exe), str(st), str(tmp_path / 'o.vtr'), '135', '--range', '60000:320'], capture_output=True,
+                       text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    table = bytes([x for x in trace.records(str(tmp_path / 'o.vtr')) if x['pc'] == L3][-1]['ranges'][0x60000])
+    with open(os.path.join(DATA, 'cop_ram_vamiga.bin'), 'rb') as f:
+        want_b = f.read()
+    rec = lambda b, n: [struct.unpack('>HH', b[4 * i:4 * i + 4]) for i in range(n)]
+    want = rec(want_b, len(want_b) // 4)
+    got = rec(table, len(want))
+    assert len(want) == 129 and len({w[0] >> 8 for w in want}) > 30          # X moves from frame to frame
     assert [i for i, (g, w) in enumerate(zip(got, want)) if g != w] == []

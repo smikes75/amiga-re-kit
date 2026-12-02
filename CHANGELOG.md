@@ -7,6 +7,16 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.7.3 (2026-12-02)
+
+- The Copper fetches its list as the CPU left it (ABTA KIT-GAP G16). The bus model worked a frame's Copper out from the
+  list at the frame's start; a CPU write to a word the Copper fetches later in that frame now reaches it (runtime hooks
+  `chip_write_hook` / `chip_wrote_hook`, `COP_RAM_HOOK`; `arek_bus_ram_write`, `arek_bus_remap`): the frame is worked
+  out again from the write, earlier fetches keep the word they read. Tower Assault V29, frame 9489: the split's WAIT
+  rewritten from line 83 to 81, the Copper's MOVEs two lines late in the host, the CPU 44 colour clocks behind by line
+  197 and the object tables apart from frame 10036; fixed, 2356 records to frame 10277 equal (62 time and 173 RAM
+  differences before). tests/data/cop_ram.s: 129 of 129 vAmiga records (none before). Translate again.
+
 ## 1.7.2 (2026-12-02)
 
 - A write to unmapped memory takes no bus slot (ABTA KIT-GAP G15). vAmiga's poke of MemSrc::NONE only puts the word on

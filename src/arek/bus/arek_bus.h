@@ -52,6 +52,8 @@ typedef struct ArekBus {
     /* 1.0.6 (Turrican II KIT-GAPS 7): KAZDY zapis copperu MOVE INTREQ,SET|bity v tomto snimku - cas (+ cop_lat) a bity & 0x7fff
      * (uvod Turricanu II zveda RBF $0800 = uroven 5 copperem); cop_int = cas prvniho s bitem COPER (jako dosud) */
 #define AREK_BUS_COPIRQ 8
+#define AREK_BUS_CF 4096                /* 1.7.3: Copper fetches a frame the map keeps (more: the rest is not watched) */
+#define AREK_BUS_CW 512                 /* 1.7.3: CPU writes to the Copper's words a frame */
     struct { double t; uint16_t bits; } cop_irq[AREK_BUS_COPIRQ]; int cop_irq_n;
     uint32_t cpu_n, wait_n;    /* cte volajici: pristupy procesoru a takty cekani v tomto snimku */
     /* vnitrni: registry, ktere copper psal minuly snimek (plati na zacatku dalsiho), blitter, rozpracovana instrukce */
@@ -74,6 +76,12 @@ typedef struct ArekBus {
     int pat_off;                         /* the host's switch: 1 = do not use the patterns (HOST_BUS_PAT=0) */
     const uint8_t *pat; int pat_on, pat_n, pat_i, pat_pj, pat_pd, pat_acc, pat_v, poll_valid; double pat_poll;
     int pat_oob;                        /* 1.7.2: this instruction's data cycles go to unmapped memory: no slot (arek_bus_pat_oob) */
+    /* 1.7.3 (ABTA KIT-GAP G16): the Copper list in RAM as the CPU changes it during the frame. The map's Copper fetches
+     * (slot, address) and their range; the CPU's writes this frame to words the Copper fetches (address, the word
+     * before, slot) - a fetch reads the word as it stood at its slot when the map is worked out again */
+    uint32_t cop_lo, cop_hi; int cfn, cwn;
+    uint32_t cf_slot[AREK_BUS_CF], cf_addr[AREK_BUS_CF];
+    uint32_t cw_addr[AREK_BUS_CW], cw_slot[AREK_BUS_CW]; uint16_t cw_old[AREK_BUS_CW];
     int order2;                          /* 1.0.53: honour the bus table's fourth byte (the host's timing model) */
     uint32_t in_defer;                   /* 1.0.53: the instruction's last prefetch is still to come - 1 at its end, 2 / 3 before the data access after one / two (timing.bus_order) */
     int cpu_fast;                        /* 1.0.51: a faster CPU (the host moves its time back): a slot the CPU itself took is free for it */
@@ -140,6 +148,11 @@ static inline void arek_bus_cpu_write(ArekBus *b, uint32_t off) { uint32_t i = (
  * map was worked out again. Needs journal_on. */
 int arek_bus_cpu_reg(ArekBus *b, uint32_t off, uint16_t v, uint32_t now);
 int arek_bus_cpu_reg_at(ArekBus *b, uint32_t off, uint16_t v, uint32_t now, uint32_t at);   /* 1.5.2: the effect from slot `at` */
+/* 1.7.3 (ABTA KIT-GAP G16): a CPU write to RAM word `a` (the word before: old) at slot now. Returns 1 when the Copper
+ * fetches the word later in this frame: the caller writes it and calls arek_bus_remap(b, now) - Tower Assault rewrites
+ * its split's WAIT (line 83 -> 81) while the Copper runs the list; the map had the old line, two lines of Copper work late */
+int arek_bus_ram_write(ArekBus *b, uint32_t a, uint32_t now, uint16_t old);
+int arek_bus_remap(ArekBus *b, uint32_t now);
 static inline void arek_bus_mark(ArekBus *b, uint32_t k, uint8_t who) { if (k < (uint32_t)(b->maxlines * b->hpos) && !b->own[k]) b->own[k] = who; }
 /* 1.5.0: a slot's DMA word (an address or AREK_BUS_AT_VAL | word) for the floating bus - kept when dma_at is set */
 static inline void arek_bus_at(ArekBus *b, uint32_t k, uint32_t at) { if (b->dma_at && k < (uint32_t)(b->maxlines * b->hpos)) b->dma_at[k] = at; }

@@ -9,6 +9,7 @@
 #define HW_HOOK 1
 #define CIA_HOOK 1
 #define OOB_HOOK 1                       /* 1.5.0: recomp --oob bus reads the floating bus from the host (oob_read_hook) */
+#define COP_RAM_HOOK 1                   /* 1.7.3 (ABTA G16): CPU writes to the Copper's list reach the bus model (chip_write_hook) */
 #define AREK_GLUE_NO_TICK 1
 #define main recomp_main
 #endif

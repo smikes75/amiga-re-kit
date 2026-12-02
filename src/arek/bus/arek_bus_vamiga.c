@@ -26,8 +26,19 @@ static void arek_bpl_mark(uint8_t *L, int ws, int we, int from, uint16_t c0) {
 
 /* Pevne DMA snimku: obnova, sprity, bitplany, copper. Copper: kazdy krok ceka na volnou sbernici, FETCH/REQ jen v sudem taktu,
  * dalsi krok za 2 takty (vAmiga CopperEvents). Registry, ktere copper zapsal minuly snimek, plati na zacatku dalsiho (copr/copw). */
+/* 1.7.3: a Copper fetch - the word as it stood at slot k (the CPU's later writes this frame undone), kept in the list */
+static uint32_t arek_bus_cop_rd(ArekBus *b, uint32_t a, uint32_t k) {
+    uint32_t w = (uint32_t)-1, best = 0xffffffffu;
+    for (int i = 0; i < b->cwn; i++) if (b->cw_addr[i] == a && b->cw_slot[i] > k && b->cw_slot[i] < best) { best = b->cw_slot[i]; w = b->cw_old[i]; }
+    if (w == (uint32_t)-1) w = b->rd16(b->ctx, a);
+    if (b->cfn < AREK_BUS_CF) { b->cf_slot[b->cfn] = k; b->cf_addr[b->cfn] = a; b->cfn++;
+        if (a < b->cop_lo) b->cop_lo = a; if (a + 2 > b->cop_hi) b->cop_hi = a + 2; }
+    return w;
+}
 void arek_bus_frame_map(ArekBus *b) {
     const uint32_t H = (uint32_t)b->hpos, NL = (uint32_t)(b->lines < b->maxlines ? b->lines : b->maxlines);
+    b->cfn = 0; b->cop_lo = 0xffffffffu; b->cop_hi = 0;
+    if (!b->remap) b->cwn = 0;
     memset(b->own, 0, (size_t)b->maxlines * H); b->cop_int = -1; b->cop_irq_n = 0;   /* cela mapa: radky za koncem snimku drzi pristupy, ktere pretekly (jinak by zustaly obsazene) */
     uint16_t R[0x100]; memcpy(R, b->regs, sizeof R);
     /* registry, ktere copper zapsal: plati jeho hodnota, dokud registr neprepise procesor (arek_bus_cpu_write) - i ve snimcich, kdy
@@ -135,10 +146,10 @@ void arek_bus_frame_map(ArekBus *b) {
             case 1:   /* FETCH */
                 if (!freeb) { cnext = v * H + h + 1; break; }
                 cact = 1;
-                L[h] = 24; arek_bus_at(b, v * H + h, cp); c1 = b->rd16(b->ctx, cp); cp += 2; cst = (c1 & 1) ? 3 : 2; cnext = v * H + h + 2; break;
+                L[h] = 24; arek_bus_at(b, v * H + h, cp); c1 = arek_bus_cop_rd(b, cp, v * H + h); cp += 2; cst = (c1 & 1) ? 3 : 2; cnext = v * H + h + 2; break;
             case 2:   /* MOVE */
                 if (!freeb) { cnext = v * H + h + 1; break; }
-                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = b->rd16(b->ctx, cp); cp += 2; cst = 1; cnext = v * H + h + 2;
+                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = arek_bus_cop_rd(b, cp, v * H + h); cp += 2; cst = 1; cnext = v * H + h + 2;
                 { uint32_t reg = c1 & 0x1fe;
                   /* 1.0.47 (SWIV KIT-GAP 1; vAmiga Copper::isIllegalAddress, OCS): a MOVE below $40 stops the Copper until the
                    * next frame, one to $40-$7E does unless CDANG is set - a list of zeros (MOVE #0,$000) took every other
@@ -163,7 +174,7 @@ void arek_bus_frame_map(ArekBus *b) {
                 break;
             case 3:   /* WAIT_OR_SKIP: druhe slovo */
                 if (!freeb) { cnext = v * H + h + 1; break; }
-                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = b->rd16(b->ctx, cp); cp += 2; cst = (c2 & 1) ? 7 : 4; cnext = v * H + h + 2; break;
+                L[h] = 24; arek_bus_at(b, v * H + h, cp); c2 = arek_bus_cop_rd(b, cp, v * H + h); cp += 2; cst = (c2 & 1) ? 7 : 4; cnext = v * H + h + 2; break;
             case 10:  /* COP_JMP1: the bus is allocated (when it is free), not needed; from $E0 the next step comes a clock later */
                 if (freeb) { L[h] = 24; arek_bus_at(b, v * H + h, AREK_BUS_AT_NONE); }
                 cst = 11; cnext = v * H + h + (h == 0xe0 ? 1 : 2); break;
@@ -246,6 +257,27 @@ void arek_bus_blt_start(ArekBus *b, uint32_t t0, uint16_t con0, uint32_t words) 
 
 /* 1.0.52 (SWIV KIT-GAPS 9): see arek_bus.h */
 int arek_bus_cpu_reg(ArekBus *b, uint32_t off, uint16_t v, uint32_t now) { return arek_bus_cpu_reg_at(b, off, v, now, now); }
+int arek_bus_ram_write(ArekBus *b, uint32_t a, uint32_t now, uint16_t old) {
+    a &= ~1u;
+    if (!b->journal_on || a < b->cop_lo || a >= b->cop_hi) return 0;
+    int later = 0, seen = 0;
+    for (int i = 0; i < b->cfn; i++) if (b->cf_addr[i] == a) { seen = 1; if (b->cf_slot[i] > now) later = 1; }
+    if (!seen) return 0;
+    if (b->cwn < AREK_BUS_CW) { b->cw_addr[b->cwn] = a; b->cw_slot[b->cwn] = now; b->cw_old[b->cwn] = old; b->cwn++; }
+    return later;
+}
+int arek_bus_remap(ArekBus *b, uint32_t now) {   /* the frame worked out again; what has been (slots up to now) stays */
+    static uint8_t old[512 * 256];
+    size_t n = (size_t)b->maxlines * (size_t)b->hpos; if (n > sizeof old || !b->journal_on) return 0;
+    memcpy(old, b->own, n);
+    b->remap = 1; arek_bus_frame_map(b); b->remap = 0;
+    for (size_t k = 0; k < n; k++) {
+        uint8_t o = old[k];
+        if (k <= now) b->own[k] = o;
+        else if (!b->own[k] && (o == AREK_BUS_CPU || (o >= AREK_BUS_AUDIO && o < AREK_BUS_BITPLANE) || o == AREK_BUS_BLITTER || o == 3)) b->own[k] = o;
+    }
+    return 1;
+}
 /* 1.5.2 (ABTA KIT-GAP G7): `at` = the slot from which the write takes effect (vAmiga recordRegisterChange: the write's
  * slot + its delay), `now` = the slot behind which the map has been (kept as it was) */
 int arek_bus_cpu_reg_at(ArekBus *b, uint32_t off, uint16_t v, uint32_t now, uint32_t at) {
