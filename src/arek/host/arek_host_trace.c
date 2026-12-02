@@ -288,6 +288,7 @@ int main(int argc, char **argv) {
     if (ncia == 16) host_cia_state(cia);
     host_sp_state(&m, rest);                                       /* 1.4.0: user and supervisor stacks */
     if (drv) host_drive_state(drv);
+    host_tod_state(rest);                                          /* 1.7.5: the CIAs' TOD counters */
     host_audio_state(rest);
     host_display_init();
     h_pc_cb = on_pc; h_frame_cb = on_frame;

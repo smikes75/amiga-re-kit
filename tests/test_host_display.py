@@ -137,7 +137,7 @@ def exe(tmp_path_factory):
 @pytest.mark.parametrize('name', sorted(CASES))
 def test_c_renderer_equals_python(exe, name):
     ram = CASES[name]
-    regs = {0x096: 0x8300 if name == 'sprite dma off' else 0x83e0}                # DMAEN BPLEN (COPEN BLTEN SPREN)
+    regs = {0x096: 0x8380 if name == 'sprite dma off' else 0x83e0}                # DMAEN BPLEN COPEN (BLTEN SPREN)
     frame = display.render(ram, COP, regs=regs)
     py = frame.pixels
     c, rgb = host.render(ram, COP, regs=regs, exe=exe)
@@ -195,9 +195,9 @@ def test_ham6_hires_sprite_dma_and_six_planes_in_python():
     hl, ll = hr.hires[0x2c], hr.pixels[0x2c]
     assert all(ll[h] == display._avg12(hl[2 * h], hl[2 * h + 1]) for h in range(129, 400))
     assert any(hl[2 * h] != hl[2 * h + 1] for h in range(129, 400))              # real hires detail, not pairs
-    off = display.render(CASES['sprite dma off'], COP, regs={0x096: 0x8300}).pixels[0x40]
-    on = display.render(CASES['sprite dma off'], COP, regs={0x096: 0x8320}).pixels[0x40]
-    nobpl = display.render(CASES['sprite dma off'], COP, regs={0x096: 0x8220}).pixels[0x40]      # 1.0.40: no bitplane DMA - no fetch, and no sprite without one
+    off = display.render(CASES['sprite dma off'], COP, regs={0x096: 0x8380}).pixels[0x40]
+    on = display.render(CASES['sprite dma off'], COP, regs={0x096: 0x83a0}).pixels[0x40]
+    nobpl = display.render(CASES['sprite dma off'], COP, regs={0x096: 0x82a0}).pixels[0x40]      # 1.0.40: no bitplane DMA - no fetch, and no sprite without one
     assert not any(nobpl)
     assert not any(off[h] for h in range(0x121, 0x131)) and any(on[h] for h in range(0x121, 0x131))
     six = display.render(CASES['six planes copper mid line'], COP, regs={0x096: 0x83e0}).writes

@@ -104,8 +104,10 @@ def test_host_runs_a_synthetic_game(tmp_path):
     assert r.returncode == 0, r.stderr
     irqs = [x for x in trace.records(str(out)) if x['pc'] == L3]
     assert [struct.unpack('>H', x['ranges'][0][0x4004:0x4006])[0] >> 15 for x in irqs][1:] == [0, 1, 0]   # the fields alternate
-    # LACE set by the Copper every frame (the CPU's writes in frames 102 / 105 lose): the fields alternate throughout (G39)
+    # LACE set by the Copper every frame (the CPU's writes in frames 102 / 105 lose): the fields alternate throughout (G39).
+    # 1.7.5: with Copper DMA on - the display's Copper stands without COPEN, as vAmiga's (it ran regardless before)
     creg[0x100:0x102] = struct.pack('>H', 0)
+    creg[0x96:0x98] = struct.pack('>H', 0x0280)
     (st / 'creg.bin').write_bytes(creg)
     ram[COPLIST:COPLIST + 8] = bytes.fromhex('01000004fffffffe')
     (st / 'chip.bin').write_bytes(ram)

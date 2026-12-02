@@ -42,7 +42,12 @@ uint64_t CYCLES = 0;
 #ifndef TICK                    /* a host may define its own TICK(pc, n) before this */
 #ifdef TICK_HOOK
 void tick_hook(M68 *m, uint32_t pc, uint32_t clocks);
-#define TICK(pc, n) (COV_TICK(pc), PROF_TICK(n), tick_hook(m, (pc), (n)))
+/* 1.7.5 (ABTA, the loader at $C000A2 timed by the game's rows): the bus rows of the translation whose instruction ticks -
+   0 = the main one; a --lib module or library sets its own in its TICK (overlay code shares its addresses with the main
+   image's, and the host looks the row up by the pc) */
+static const uint8_t *(*BUS_UNIT)(uint32_t, const uint16_t **, const uint8_t **) = 0;
+#define AREK_TICK_UNIT 1
+#define TICK(pc, n) (BUS_UNIT = 0, COV_TICK(pc), PROF_TICK(n), tick_hook(m, (pc), (n)))
 #else
 #define TICK(pc, n) (COV_TICK(pc), PROF_TICK(n), CYCLES += (n))
 #endif
@@ -209,6 +214,10 @@ void hw_write_hook(uint32_t off, uint32_t v);    /* every CPU write to a custom 
 #ifdef CIA_HOOK                          /* the host models the CIAs ($bfxxxx): every byte access goes to it (-DCIA_HOOK) */
 uint8_t cia_read_hook(uint32_t a);       /* a = the full address; the host decodes CIA-A (A12 low, odd bytes) and CIA-B */
 void cia_write_hook(uint32_t a, uint8_t v);   /* (A13 low, even bytes), register = (a >> 8) & 15 - e.g. CIA-B TOD as a seed */
+#ifdef CIA_HOOK16                        /* 1.7.5 (ABTA, move.l $BFD802,d0: CIA-B's TOD as a seed): a word access is ONE access - */
+uint16_t cia_read16_hook(uint32_t a);    /* one wait for the E clock, both CIAs on their halves (vAmiga peekCIA16 / pokeCIA16); */
+void cia_write16_hook(uint32_t a, uint16_t v);   /* as two byte accesses the host synchronised twice */
+#endif
 #define CIA(a) (((a) & 0xe00000u) == 0xa00000u)   /* 1.5.1: $A00000-$BFFFFF - vAmiga's CIA and its mirror $A0-$BE */
 #endif
 #ifndef OOB_ZERO
@@ -393,6 +402,9 @@ static uint32_t rd16_raw(uint32_t a) {   /* the blitter's own reads (run_blit) g
 #endif
        ) { oob(a); return OOB_READ16(a) & 0xffffu; }   /* 1.5.0: one word off the bus, not two bytes */
 #endif
+#if defined(CIA_HOOK) && defined(CIA_HOOK16)
+    if (CIA(a)) return cia_read16_hook(a);
+#endif
     return (rd8_raw(a) << 8) | rd8_raw(a + 1);
 }
 #ifdef AREK_FIRSTREAD
@@ -436,6 +448,9 @@ static void wr8(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xff); OO
 static void wr16_raw(uint32_t a, uint32_t v) {
     a = ADDR24(a);
     if (CUSTOM(a) || custom_mirror(a)) { hw_write(a & 0x1fe, v); return; }
+#if defined(CIA_HOOK) && defined(CIA_HOOK16)
+    if (CIA(a)) { cia_write16_hook(a, (uint16_t)v); return; }
+#endif
     wr8_raw(a, v >> 8); wr8_raw(a + 1, v);
 }
 static void wr16(uint32_t a, uint32_t v) { BUS_ACCESS(a); BUS_VALUE(v & 0xffff); OOB_WR_N = 0; wr16_raw(a, v); if (OOB_WR_N) OOB_WRITE(a); CHIP_POST(); }   /* 1.7.2: one bus cycle, one hook */
@@ -989,6 +1004,9 @@ class Gen:
             self.emit('void overlay_register(uint64_t fp, void (*fn)(M68 *, uint32_t), const char *name, uint32_t base, uint32_t key, uint32_t end);')
         if self.flow.lib and self.bus_table:
             self.emit('void bus_rows_register(uint32_t lo, uint32_t hi, const uint8_t *(*fn)(uint32_t, const uint16_t **, const uint8_t **), uint64_t fp);')
+            sfx = self.bus_sfx()                          # 1.7.5: this module's instructions take its own rows first
+            self.emit('static const uint8_t *bus_row%s(uint32_t pc, const uint16_t **var, const uint8_t **pat);' % sfx)
+            self.emit('#ifdef AREK_TICK_UNIT\n#undef TICK\n#define TICK(pc, n) (BUS_UNIT = bus_row%s, COV_TICK(pc), PROF_TICK(n), tick_hook(m, (pc), (n)))\n#endif' % sfx)
         self.emit()
         for s, e, entry in self.funcs:
             self.gen_func(s, e, entry)
@@ -1002,7 +1020,15 @@ class Gen:
             self.gen_module()
         if self.bus_table and self.flow.lib:
             self.gen_bus_table()                          # behind the module's registration: its rows go under its entry
+            self.emit('#ifdef AREK_TICK_UNIT              /* 1.7.5: what follows the module ticks as the main translation */')
+            self.emit('#undef TICK\n#define TICK(pc, n) (BUS_UNIT = 0, COV_TICK(pc), PROF_TICK(n), tick_hook(m, (pc), (n)))\n#endif')
         return '\n'.join(self.out)
+
+    def bus_sfx(self):
+        """The name suffix of a module's / library's bus table (1.0.72)."""
+        if not self.flow.lib:
+            return ''
+        return '_' + ((self.flow.prefix[0] if self.flow.prefix else None) or 'lib_%x' % self.base)
 
     def gen_bus_table(self):
         """{words, extra accesses, flags} (timing.bus_table_entry) per instruction word, in segments of
@@ -1059,9 +1085,7 @@ class Gen:
         if not segs:
             segs = [[0, 0]]
         lib = self.flow.lib
-        sfx = ''
-        if lib:                                            # 1.0.72: a module's / library's own table under its name
-            sfx = '_' + ((self.flow.prefix[0] if self.flow.prefix else None) or 'lib_%x' % self.base)
+        sfx = self.bus_sfx()                               # 1.0.72: a module's / library's own table under its name
         self.emit('/* bus table (recomp --bus-table): words, extra accesses, flags per instruction word, in %d segment(s) of the image */' % len(segs))
         if not lib:
             self.emit('#define BUS_SPARSE 1')
@@ -1134,6 +1158,9 @@ class Gen:
         self.emit('    return BUSX[hit].fn(pc, &BUS_ROW_VAR, &BUS_ROW_PAT);')
         self.emit('}')
         self.emit('static inline const uint8_t *bus_tab_row(uint32_t pc) {')
+        self.emit('#ifdef AREK_TICK_UNIT              /* 1.7.5: a module\'s instruction - its own row, also where the main image has code */')
+        self.emit('    if (BUS_UNIT) { const uint8_t *r = BUS_UNIT(pc, &BUS_ROW_VAR, &BUS_ROW_PAT); if (r) return r; }')
+        self.emit('#endif')
         self.emit(find % 'BUS_ROW_VAR = BUS_VAR; BUS_ROW_PAT = BUS_PAT;')
         self.emit('    return BUSX_N ? bus_ext_row(pc) : 0;')
         self.emit('}')

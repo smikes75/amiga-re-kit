@@ -127,7 +127,7 @@ int main(void) {
     for (int y = 0; y < 4; y++) for (int b = 0; b < RB; b += 2) w16(HUDM + (uint32_t)(y * RB + b), (uint16_t)(b < 12 ? 0x7ffe : 0));
     for (int c = 0; c < 32; c++) ard_write((uint32_t)(0x180 + 2 * c), (uint16_t)(c * 0x111 + 0x13));
     ard_write(0x08e, 0x2c81); ard_write(0x090, (uint16_t)((0x2c + WH) << 8 | 0xc1)); ard_write(0x092, 0x38); ard_write(0x094, 0xd0);
-    ard_write(0x102, 0); ard_write(0x104, 0x3f); ard_write(0x108, RB - 40); ard_write(0x10a, RB - 40); CREG[0x96 >> 1] = 0x0300;
+    ard_write(0x102, 0); ard_write(0x104, 0x3f); ard_write(0x108, RB - 40); ard_write(0x10a, RB - 40); CREG[0x96 >> 1] = 0x0380;   /* 1.7.5: COPEN - the Copper stands without it */
     Img body = mkimg(IMG, 2, 12, 1), blade = mkimg(IMG + 0x400, 3, 5, 2), small = mkimg(IMG + 0x800, 1, 9, 3);
     ArsConf cf = { OBJPC, 8, 12, 14, 10, 0, 0 }; ars_conf(&cf); ars_on(1);
     int reasons[4] = { 0, 0, 0, 0 };

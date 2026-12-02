@@ -212,6 +212,9 @@ def render(ram, cop1lc=None, chips=None, colors=None, regs=None, lines=LINES, cd
         t, st = v * CCKS + c, cop['st']
         if not st or t < cop['next']:
             return
+        dmacon = r[0x096 >> 1]
+        if dmacon and (dmacon & 0x280) != 0x280:        # 1.7.5: without Copper DMA it stands (vAmiga; DMACON unknown counts as on)
+            return
         if st == 6:                                     # waiting: the first cycle the comparator passes wakes it
             if not compare(v, c):
                 cop['next'] = t + 1

@@ -160,6 +160,11 @@ def state(capture, out, trace=None, inputs_pcs=None):
         dr = meta.get('drive') or {}
         if 'cylinder' in dr and 'offset' in dr:          # 1.0.53: the drive for a host with HOST_FLOPPY - cylinder, byte under the head, colour clocks to the next byte, motor, PRB
             f.write('@drive %d %d %d %d %x\n' % (dr['cylinder'], dr['offset'] // 8, dr.get('dsk_due', 55), 1 if dr.get('motor') else 0, dr.get('prb', 0xff)))
+        for i, name in enumerate(('ciaa', 'ciab')):     # 1.7.5: the TOD counters (Tower Assault seeds its random numbers with CIA-B's)
+            tod = (chips.get(name) or {}).get('tod')
+            if tod and 'counter' in tod:
+                f.write('@tod %d %06x %06x %06x %d %d\n' % (i, tod['counter'], tod.get('alarm', 0), tod.get('latch', 0),
+                                                          1 if tod.get('frozen') else 0, 1 if tod.get('stopped') else 0))
         for line in audio_lines(meta):                   # 1.0.60: Paula's four channels where the original's stood
             f.write(line + '\n')
         lof = capture_lof(capture, meta)

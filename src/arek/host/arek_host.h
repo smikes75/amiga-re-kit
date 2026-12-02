@@ -204,6 +204,65 @@ static void h_cia_poll(void) {
     if (H_CIA_SYNC) { H_EVT_T = due + H_CIA_IRQ_LAT; h_irq_mark(); }   /* 1.0.52: the request comes an E cycle after the model's underflow (vAmiga raises it in the cycle its counter reaches 0) */
     h_cia_due();
 }
+/* 1.7.5 (ABTA: the game seeds its random numbers with move.l $BFD802,d0 - CIA-B's event counter): the CIAs' 24-bit TOD
+ * counters as vAmiga's (TOD.cpp). CIA-A counts at every frame's line 5, clock 84 (VBL_STROBE1), CIA-B at clock 102 of
+ * every line (DAS_TICK). Reading the high byte freezes the three registers (unless CRB's ALARM bit is set), reading the
+ * low byte frees them; writing the high byte stops the counter, writing the low byte starts it again; with CRB's ALARM
+ * bit the writes set the alarm. Counter = alarm sets ICR bit 2 once. A read sees the value of 95 (CIA-A) / 210 (CIA-B)
+ * colour clocks before it - in vAmiga only where the CIA runs (a timer counts): an asleep CIA stamps its increments with
+ * the cycle it fell asleep in. The values come from the capture (`? ciaa tod`, state.txt "@tod"); without them a read
+ * gives $FF as before 1.7.5 (an unknown register) until the game sets the counter. */
+typedef struct { uint32_t val, alarm, latch, pre; int frozen, stopped, matching, known; double inc_t, next; } HTod;
+static HTod H_TOD[2];
+static void h_tod_check(int i, double t) {
+    HTod *d = &H_TOD[i];
+    if (!d->matching && d->val == d->alarm) { h_irq_mark(); *h_cia_icr(i) |= 0x04; h_cia_raise(i); H_EVT_T = t; h_irq_mark(); }
+    d->matching = d->val == d->alarm;
+}
+static void h_tod_reset(void) {
+    memset(H_TOD, 0, sizeof H_TOD);
+    for (int i = 0; i < 2; i++) { H_TOD[i].stopped = 1; H_TOD[i].matching = 1; H_TOD[i].val = 0x010000; H_TOD[i].inc_t = -1e300; H_TOD[i].next = -1; }   /* vAmiga's hard reset */
+}
+static void h_tod_run(double t) {
+    for (int i = 0; i < 2; i++) { HTod *d = &H_TOD[i];
+        if (d->next < 0) {                                /* the first tick behind the host's start */
+            double line0 = h_abs() - fmod(h_now(), (double)HOST_HPOS);
+            d->next = i ? line0 + 102 : H_PAULA.frame_base + 5.0 * HOST_HPOS + 84;
+            if (d->next <= h_abs()) d->next += i ? (double)HOST_HPOS : (double)H_LINES * HOST_HPOS; }
+        while (d->next <= t) {
+            if (!d->stopped) { d->pre = d->val; d->inc_t = d->next; d->val = (d->val + 1) & 0xffffff; h_tod_check(i, d->next); }
+            d->next += i ? (double)HOST_HPOS : (double)H_LINES * HOST_HPOS; } }
+}
+static uint32_t h_tod_seen(int i, double t) {
+    const HTod *d = &H_TOD[i]; int awake = (H_CIA[i].t[0].cr & 1) || (H_CIA[i].t[1].cr & 1);
+    return awake && t - (i ? 210.0 : 95.0) <= d->inc_t ? d->pre : d->val;
+}
+static int h_tod_peek(int i, int reg, uint8_t *v) {      /* registers 8-10; 0 = not known */
+    HTod *d = &H_TOD[i]; if (!d->known) return 0;
+    double t = h_abs(); h_tod_run(t);
+    uint32_t x = h_tod_seen(i, t);
+    if (reg == 10 && !(H_CIA[i].t[1].cr & 0x80) && !d->frozen) { d->latch = d->val; d->frozen = 1; }
+    if (d->frozen) x = d->latch;
+    *v = (uint8_t)(x >> (8 * (reg - 8)));
+    if (reg == 8) d->frozen = 0;
+    return 1;
+}
+static void h_tod_poke(int i, int reg, uint8_t v) {
+    HTod *d = &H_TOD[i]; h_tod_run(h_abs());
+    int sh = 8 * (reg - 8); uint32_t m = ~(0xffu << sh) & 0xffffff;
+    if (H_CIA[i].t[1].cr & 0x80) d->alarm = (d->alarm & m) | ((uint32_t)v << sh);
+    else { d->val = (d->val & m) | ((uint32_t)v << sh); d->pre = d->val; if (reg == 8) { d->stopped = 0; d->known = 1; } if (reg == 10) d->stopped = 1; }
+    h_tod_check(i, h_abs());
+}
+/* state.txt "@tod CIA COUNTER ALARM LATCH FROZEN STOPPED" (hex, arek host state from the capture's `? ciaX tod`). After host_init. */
+static void host_tod_state(const char *text) {
+    for (const char *p = text; p && (p = strstr(p, "@tod ")) != 0; p += 5) {
+        int i, fr, st; unsigned c, a, l;
+        if (sscanf(p, "@tod %d %x %x %x %d %d", &i, &c, &a, &l, &fr, &st) != 6 || i < 0 || i > 1) continue;
+        HTod *d = &H_TOD[i]; d->val = d->pre = c & 0xffffff; d->alarm = a & 0xffffff; d->latch = l & 0xffffff;
+        d->frozen = fr; d->stopped = st; d->matching = d->val == d->alarm; d->known = 1; d->inc_t = -1e300; d->next = -1;
+    }
+}
 /* 1.0.65 (SWIV, the second player's keys): the keyboard as vAmiga's (Keyboard.cpp, KBD_ACCURACY) sends raw key events
  * to CIA-A's serial port. host_key(code, down, t): a press of a key that is down and a release of one that is up are
  * dropped, the others wait in a queue of 10. An idle keyboard sends at once: the code rotated and inverted
@@ -283,9 +342,13 @@ static void host_key(int code, int down, double t) {
 }
 static void hkb_reset(void) { memset(&H_KB, 0, sizeof H_KB); H_KB.cia_icr = H_KB.cia_sdr = HKB_NONE; H_KB.sp_lo = H_KB.sp_hi = -1e300; }
 
-static int h_cia_reg(uint32_t a, int *i) {           /* the CIA and register of an address, or -1 */
-    if ((a & 0xbfe001) == 0xbfe001 && (a & 0xfff0ff) == 0xbfe001) { *i = 0; return (int)((a >> 8) & 15); }
-    if ((a & 0xfff0ff) == 0xbfd000) { *i = 1; return (int)((a >> 8) & 15); }
+/* the CIA and register a byte read reaches, or -1. 1.7.5: vAmiga's decode (Memory::peekCIA8) - register = A8-A11, CIA-A
+ * on the odd byte where A12 is low, CIA-B on the even byte where A13 is low; any A1-A7 (Tower Assault reads CIA-B's TOD
+ * at $BFD802). Before, only $BFEx01 and $BFDx00 were known. */
+static int h_cia_reg(uint32_t a, int *i) {
+    unsigned sel = (a >> 12) & 3;
+    if (a & 1) { if (!(sel & 1)) { *i = 0; return (int)((a >> 8) & 15); } }
+    else if (!(sel & 2)) { *i = 1; return (int)((a >> 8) & 15); }
     return -1;
 }
 static void h_sample(void *ctx, int ch, double t, int value) { (void)ctx; ara_event(ch, t, value); if (h_sample_cb) h_sample_cb(ch, t, value); }
@@ -525,7 +588,7 @@ static int h_faulty_read(uint32_t off, uint32_t *v) {
 #include "arek_host_disk.h"
 #include "arek_host_floppy.h"
 #endif
-static void h_premap_next(void); static int H_NEXTMAP;
+static void h_premap_next(int off, uint16_t v); static int H_NEXTMAP;
 int hw_read_hook(uint32_t off, uint32_t *v) {
     double t = h_now(); long tt = (long)t; int vp = (int)(tt / HOST_HPOS), hp = (int)(tt % HOST_HPOS), lof = H_LOF;
     /* 1.0.40: the frame rolls at an instruction boundary; a read made past the frame's end inside the instruction is
@@ -568,7 +631,7 @@ void hw_write_hook(uint32_t off, uint32_t v) {
        * scheduled in the access: a free even clock, the fetch two clocks later - the bus map's state 6); it fetched at once */
       uint32_t at = (uint32_t)h_now(), now = at; int dly = off == 0x096 ? 2 : (off >= 0x08e && off <= 0x094) || off == 0x100 ? 4 : off == 0x088 || off == 0x08a ? 1 : -1;
       if (H_CIA_SYNC && dly >= 0 && bb->last_slot >= 0) { now = (uint32_t)bb->last_slot; at = now + (uint32_t)dly; }   /* the past ends with the write's own slot */
-      if (arek_bus_cpu_reg_at(bb, off, (uint16_t)v, now, at) && H_NEXTMAP) h_premap_next(); }   /* 1.0.56: the re-map cleared the next frame's first lines behind the end */   /* 1.0.52: DMA registers written in the middle of a frame (with the timing model) */
+      if ((arek_bus_cpu_reg_at(bb, off, (uint16_t)v, now, at) || (off >= 0x080 && off <= 0x086)) && H_NEXTMAP) h_premap_next((int)off, (uint16_t)v); }   /* 1.0.56: the re-map cleared the next frame's first lines behind the end; 1.7.5: COPxLC - the next frame's Copper starts there */   /* 1.0.52: DMA registers written in the middle of a frame (with the timing model) */
     if ((off >= 0x080 && off <= 0x086) || (off >= 0x08e && off <= 0x094) || (off >= 0x0e0 && off <= 0x10a) ||
         (off >= 0x120 && off <= 0x1be)) {
         ard_until((int)(h_now() / HOST_HPOS));
@@ -577,6 +640,10 @@ void hw_write_hook(uint32_t off, uint32_t v) {
         if (H_CIA_SYNC && h_now() >= (double)H_LINES * HOST_HPOS && H_LATE_N < (int)(sizeof H_LATE / sizeof H_LATE[0])) { H_LATE[H_LATE_N].off = (uint16_t)off; H_LATE[H_LATE_N].v = (uint16_t)v; H_LATE_N++; }
         else ard_write(off, (uint16_t)v);
     }
+    if ((off == 0x088 || off == 0x08a) && !(H_CIA_SYNC && h_now() >= (double)H_LINES * HOST_HPOS)) {   /* 1.7.5: COPJMP1 / COPJMP2 by the CPU (arek_display.h ard_copjmp) */
+        ard_until((int)(h_now() / HOST_HPOS));
+        { ArekBus *bb = arek_glue_bus(); long sl = H_CIA_SYNC && bb->last_slot >= 0 ? bb->last_slot : (long)h_now();
+          ard_copjmp((int)((off - 0x088) >> 1), (sl / HOST_HPOS) * ARD_CCKS + sl % HOST_HPOS + 1); } }   /* the renderer counts ARD_CCKS a line */
     if (off == 0x02a) H_LOF = (v >> 15) & 1;                   /* 1.5.3: VPOSW's LOF bit - the field's length from the next frame on (vAmiga: at once) */
     if (off == 0x02e) { ard_until((int)(h_now() / HOST_HPOS)); ARD_CDANG = (int)((v >> 1) & 1); arek_glue_bus()->cdang = ARD_CDANG; }   /* 1.0.47: COPCON */
     if (off == 0x096) ard_until((int)(h_now() / HOST_HPOS));   /* the lines before a DMACON write see the old value (the runtime applies it) */
@@ -636,41 +703,37 @@ static void h_cia_wait2(int write) {
     arek_glue_slow(clk * 0.5);
 }
 static void h_cia_wait(void) { h_cia_wait2(0); }
-uint8_t cia_read_hook(uint32_t a) {
-    h_cia_wait();
-#ifdef HOST_CIA_READ
-    { uint8_t hv; if (HOST_CIA_READ(a, &hv)) return hv; }
-#endif
-    int i, reg = h_cia_reg(a, &i);
-    if (i == 0 && reg >= 0) hkb_run(h_abs());
+/* a register of CIA i: what a read gives (a = the address, for the unknown count) and what a write does - 1.7.5: by CIA
+ * and register, the byte and word hooks below decode the address as vAmiga does */
+static uint8_t h_cia_peek(int i, int reg, uint32_t a) {
+    if (i == 0) hkb_run(h_abs());
     if (reg >= 4 && reg <= 7) { h_cia_run(i, (reg - 4) >> 1); h_cia_due(); uint16_t c = h_cia_seen(&H_CIA[i].t[(reg - 4) >> 1]); return (uint8_t)((reg & 1) ? c >> 8 : c); }
     if (reg == 13) { h_cia_run(i, 0); h_cia_run(i, 1); h_cia_due(); uint8_t *icr = h_cia_icr(i), r = (uint8_t)(*icr | ((*icr & H_CIA[i].mask) ? 0x80 : 0)); *icr = 0; return r; }
     if (reg == 14 || reg == 15) { int k = reg - 14; h_cia_run(i, k); h_cia_due(); return H_CIA[i].t[k].cr; }
-    switch (a) {
+    if (reg >= 8 && reg <= 10) { uint8_t v; if (h_tod_peek(i, reg, &v)) return v; }
 #ifdef HOST_FLOPPY
-    case 0xbfe001: hfl_run(h_abs()); return (uint8_t)((H_CIAA_PRA & 0xc3) | (hfl_pra() & 0x3c));   /* /CHNG /WPRO /TK0 /RDY from the drive */
-    case 0xbfd100: return HFL.prb;
+    if (i == 0 && reg == 0) { hfl_run(h_abs()); return (uint8_t)((H_CIAA_PRA & 0xc3) | (hfl_pra() & 0x3c)); }   /* /CHNG /WPRO /TK0 /RDY from the drive */
+    if (i == 1 && reg == 1) return HFL.prb;
 #else
-    case 0xbfe001: return H_CIAA_PRA;
+    if (i == 0 && reg == 0) return H_CIAA_PRA;
 #endif
-    case 0xbfec01: return H_CIAA_SDR;
-    }
+    if (i == 0 && reg == 12) return H_CIAA_SDR;
     H_IO_UNKNOWN++; H_IO_LAST = a; return 0xff;
 }
-void cia_write_hook(uint32_t a, uint8_t v) {
-#ifdef HOST_CIA_WRITE
-    if (HOST_CIA_WRITE(a, v)) { h_cia_wait2(1); return; }
-#endif
-    if (H_CIA_SYNC) h_cia_wait2(1);                     /* 1.0.52: the write lands after its wait for the E clock - a timer it starts, starts then */
+static void h_cia_poke(int i, int reg, uint8_t v) {
 #ifdef HOST_FLOPPY
-    if (a == 0xbfd100) { hfl_run(h_abs()); hfl_prb(HFL.prb, v); }                /* CIA-B PRB: motor, select, side, direction, step */
+    /* CIA-B PRB: motor, select, side, direction, step. 1.7.5 (ABTA, the game's first read a byte late): vAmiga writes the
+     * CIA at the E clock's sync point (Agnus::syncWithEClock ran the events up to it), the host's time is one colour clock
+     * further at the end of the access - a drive selected with its motor in the colour clock of a byte missed that byte's
+     * turn of the disk, and every word of the read came 56 colour clocks late (another line with three disk slots) */
+    if (i == 1 && reg == 1) { double ta = H_CIA_SYNC ? h_abs() - 1.0 : h_abs(); hfl_run(ta); hfl_prb(HFL.prb, v, ta); }
 #endif
-    int i, reg = h_cia_reg(a, &i);
     if (reg >= 4 && reg <= 7) {                         /* the latch; the high byte loads a stopped timer (and starts a one-shot) */
         int k = (reg - 4) >> 1; HCiaTimer *t = &H_CIA[i].t[k]; h_cia_run(i, k);
         if (reg & 1) { t->latch = (uint16_t)((t->latch & 0xff) | (v << 8)); if (!(t->cr & 1)) { t->cnt = t->latch; if (t->cr & 8) { t->cr |= 1; t->fresh = 1; t->e0 = h_eticks() + H_CIA_START + H_CIA_SYNC; } } }   /* 1.0.55: a start that also loads counts one E cycle later (vAmiga: the load clears CountA2) */
         else t->latch = (uint16_t)((t->latch & 0xff00) | v);
-    } else if (reg == 13) { if (v & 0x80) H_CIA[i].mask |= v & 0x7f; else H_CIA[i].mask &= (uint8_t)~v; h_cia_raise(i); }
+    } else if (reg >= 8 && reg <= 10) h_tod_poke(i, reg, v);
+    else if (reg == 13) { if (v & 0x80) H_CIA[i].mask |= v & 0x7f; else H_CIA[i].mask &= (uint8_t)~v; h_cia_raise(i); }
     else if (reg == 14 || reg == 15) {                 /* control: START (0), ONESHOT (3), FORCE LOAD (4, not stored) */
         int k = reg - 14; HCiaTimer *t = &H_CIA[i].t[k]; h_cia_run(i, k);
         if (v & 0x10) { t->cnt = t->latch; t->fresh = 1; if (H_CIA_SYNC && (t->cr & 1)) t->e0 = h_eticks() + 1; }   /* a forced load skips a count */
@@ -679,21 +742,75 @@ void cia_write_hook(uint32_t a, uint8_t v) {
         t->cr = (uint8_t)(v & 0xef);
     }
     if (reg >= 4 && reg <= 15) h_cia_due();           /* a latch, the mask or a control register changed what is due */
-    if (a == 0xbfe201) H_CIAA_DDRA = v;
-    if (a == 0xbfe001 && (H_CIAA_DDRA & 2)) { H_LED_OFF = (v >> 1) & 1; H_CIAA_PRA = (uint8_t)((H_CIAA_PRA & ~2) | (v & 2)); }
-    if (a == 0xbfec01) H_CIAA_SDR = v;                 /* SDR is loaded by a write: the keyboard handshake writes $FF and reads it back (G53 - a held key repeated) */
+    if (i == 0 && reg == 2) H_CIAA_DDRA = v;
+    if (i == 0 && reg == 0 && (H_CIAA_DDRA & 2)) { H_LED_OFF = (v >> 1) & 1; H_CIAA_PRA = (uint8_t)((H_CIAA_PRA & ~2) | (v & 2)); }
+    if (i == 0 && reg == 12) H_CIAA_SDR = v;           /* SDR is loaded by a write: the keyboard handshake writes $FF and reads it back (G53 - a held key repeated) */
+}
+uint8_t cia_read_hook(uint32_t a) {
+    h_cia_wait();
+#ifdef HOST_CIA_READ
+    { uint8_t hv; if (HOST_CIA_READ(a, &hv)) return hv; }
+#endif
+    int i, reg = h_cia_reg(a, &i);
+    if (reg < 0) { H_IO_UNKNOWN++; H_IO_LAST = a; return 0xff; }   /* vAmiga: the byte of IRD */
+    return h_cia_peek(i, reg, a);
+}
+void cia_write_hook(uint32_t a, uint8_t v) {
+#ifdef HOST_CIA_WRITE
+    if (HOST_CIA_WRITE(a, v)) { h_cia_wait2(1); return; }
+#endif
+    if (H_CIA_SYNC) h_cia_wait2(1);                     /* 1.0.52: the write lands after its wait for the E clock - a timer it starts, starts then */
+    int reg = (int)((a >> 8) & 15);                    /* 1.7.5: vAmiga pokeCIA8 - CIA-A where A12 is low, CIA-B where A13 is low, either byte */
+    if (!(a & 0x1000)) h_cia_poke(0, reg, v);
+    if (!(a & 0x2000)) h_cia_poke(1, reg, v);
     if (!H_CIA_SYNC) h_cia_wait2(1);
+}
+/* 1.7.5: a word access is one access with one wait for the E clock (vAmiga peekCIA16 / pokeCIA16): CIA-B on the high byte
+ * where A13 is low, CIA-A on the low byte where A12 is low, $FF for a CIA that is not selected. Tower Assault's
+ * move.l $BFD802,d0 (two words: CIA-B's TOD low byte, $FF) waited twice per word as two byte reads */
+uint16_t cia_read16_hook(uint32_t a) {
+    h_cia_wait();
+    int reg = (int)((a >> 8) & 15); unsigned sel = (a >> 12) & 3; uint8_t hi = 0xff, lo = 0xff;
+#ifdef HOST_CIA_READ
+    int hh = HOST_CIA_READ(a & ~1u, &hi), hl = HOST_CIA_READ(a | 1u, &lo);
+#else
+    int hh = 0, hl = 0;
+#endif
+    if (!hh && !(sel & 2)) hi = h_cia_peek(1, reg, a);
+    if (!hl && !(sel & 1)) lo = h_cia_peek(0, reg, a | 1u);
+    if (sel == 3 && !hh && !hl) { H_IO_UNKNOWN++; H_IO_LAST = a; }     /* vAmiga: IRD */
+    return (uint16_t)(hi << 8 | lo);
+}
+void cia_write16_hook(uint32_t a, uint16_t v) {
+#ifdef HOST_CIA_WRITE
+    int hh = HOST_CIA_WRITE(a & ~1u, (uint8_t)(v >> 8)), hl = HOST_CIA_WRITE(a | 1u, (uint8_t)v);
+#else
+    int hh = 0, hl = 0;
+#endif
+    h_cia_wait2(1);
+    int reg = (int)((a >> 8) & 15);
+    if (!hl && !(a & 0x1000)) h_cia_poke(0, reg, (uint8_t)v);
+    if (!hh && !(a & 0x2000)) h_cia_poke(1, reg, (uint8_t)(v >> 8));
 }
 
 /* the next frame's map behind the end of the current one, so an instruction crossing the frame end sees the refresh
  * and the copper of line 0 (measured: a cmpi on 312:219 takes 18 CCK in the original, 11 without this) */
 static uint8_t OWN_NEXT[HOST_MAXLINES * HOST_HPOS];
-static void h_premap_next(void) {
+/* 1.7.5 (ABTA, the game's start on line 310: COP1LC, then DMACON $83D0): the write that asks for the map again is not
+ * in the registers yet - the next frame was mapped with DMA still off, no Copper on line 0, and the instruction across
+ * the frame's end took slot 0 (vAmiga: refresh and Copper up to clock 6, the CPU in 7; 7 colour clocks) */
+static void h_premap_next(int off, uint16_t v) {
     ArekBus *b = arek_glue_bus(); ArekBus t = *b; static uint16_t R2[0x100];
     memcpy(R2, b->regs, sizeof R2); t.regs = R2; t.own = OWN_NEXT; t.lines = H_LINES;
+    if (off == 0x096) { if (v & 0x8000) R2[0x096 >> 1] |= v & 0x7fff; else R2[0x096 >> 1] &= (uint16_t)~v; }
+    else if (off >= 0) R2[(off & 0x1fe) >> 1] = v;
     memcpy(t.spr_ve0, b->spr_ve_end, sizeof t.spr_ve0);   /* 1.0.73: the next frame starts with the sprites' VSTOP of this one's end */
     arek_bus_frame_map(&t);
-    for (int k = 0; k < 2 * HOST_HPOS; k++) { uint32_t j = (uint32_t)H_LINES * HOST_HPOS + k; if (j < (uint32_t)HOST_MAXLINES * HOST_HPOS && !b->own[j]) b->own[j] = OWN_NEXT[k]; }
+    for (int k = 0; k < 2 * HOST_HPOS; k++) { uint32_t j = (uint32_t)H_LINES * HOST_HPOS + k;
+        if (j >= (uint32_t)HOST_MAXLINES * HOST_HPOS) break;
+        uint8_t o = b->own[j];                            /* 1.7.5: what an earlier premap put there goes (the CPU's, the disk's, audio and the blitter stay) */
+        if (o == AREK_BUS_REFRESH || (o >= AREK_BUS_BITPLANE && o <= AREK_BUS_COPPER)) b->own[j] = o = 0;
+        if (!o) b->own[j] = OWN_NEXT[k]; }
 }
 /* the events of time: the end of the frame (VERTB), the copper's INTREQ write (COPER) */
 /* 1.0.56: called by the bus model at a CPU access and while it waits (for a blit that holds the bus, for lines): the
@@ -703,7 +820,7 @@ static void h_premap_next(void) {
  * 1.0.58: and the next frame's first lines behind the map's end, when the instruction that reaches the last two lines
  * began before them (a lea waiting for a blit from line 310 on: no Copper, no refresh behind the frame's end) */
 static void h_bus_ahead(ArekBus *b, uint32_t slot) {
-    if (!H_NEXTMAP && (double)slot >= (double)H_LINES * HOST_HPOS - 2 * HOST_HPOS) { h_premap_next(); H_NEXTMAP = 1; }
+    if (!H_NEXTMAP && (double)slot >= (double)H_LINES * HOST_HPOS - 2 * HOST_HPOS) { h_premap_next(-1, 0); H_NEXTMAP = 1; }
 #ifdef HOST_FLOPPY
     hfl_ahead(H_PAULA.frame_base + (double)slot, 160.0);
 #endif
@@ -711,7 +828,7 @@ static void h_bus_ahead(ArekBus *b, uint32_t slot) {
 }
 static void host_events(void) {
     double len = (double)H_LINES * HOST_HPOS;
-    if (!H_NEXTMAP && h_now() >= len - 2 * HOST_HPOS) { h_premap_next(); H_NEXTMAP = 1; }
+    if (!H_NEXTMAP && h_now() >= len - 2 * HOST_HPOS) { h_premap_next(-1, 0); H_NEXTMAP = 1; }
 #ifdef HOST_FLOPPY
     { double fe = H_PAULA.frame_base + len, ta = h_abs(); hfl_run(ta < fe ? ta : fe); if (ta < fe) hfl_ahead(ta, 160.0); }   /* the disk up to now (to the frame's end before it rolls) and its slots ahead */
 #endif
@@ -757,6 +874,7 @@ static void host_events(void) {
 #endif
     arek_glue_bus()->ahead_to = (uint32_t)h_now() + 96;
     h_cia_poll();
+    if (H_TOD[0].known || H_TOD[1].known) h_tod_run(h_abs());   /* 1.7.5: an alarm when its count comes */
     { double kd = hkb_due(); if (kd > -1e299 && kd <= h_abs()) hkb_run(h_abs()); }   /* 1.0.65: the keyboard's bytes reach the CIA when they are due */
     ArekBus *b = arek_glue_bus();
     /* 1.0.70: with the model the request has the Copper's own time - its write lands a colour clock after its slot, as a CPU
@@ -775,7 +893,7 @@ static void host_reset(void) {
     static const HCia cia0 = { { { 0xffff, 0xffff, 0, 0 }, { 0xffff, 0xffff, 0, 0 } }, 0 };
     H_LINES = 313; H_LOF = 1; H_LINES_FORCED = 0;
     H_FRAME = 0; H_COP_DONE = 0; H_COP_IDX = 0; H_BLIT_PEND = 0; H_LATE_N = 0; H_IRQ_DEPTH = 0; H_VERTB_PEND = 0; H_NEXTMAP = 0;
-    H_CIA[0] = cia0; H_CIA[1] = cia0; H_CIAB_ICR = 0; H_CIAA_DDRA = 0x03; H_CIA_DUE = 0; hkb_reset();
+    H_CIA[0] = cia0; H_CIA[1] = cia0; H_CIAB_ICR = 0; H_CIAA_DDRA = 0x03; H_CIA_DUE = 0; hkb_reset(); h_tod_reset();
     H_IO_UNKNOWN = 0; H_IO_LAST = 0; H_IRQS = 0; H_PC = 0;
     RET_PC = NO_RET;
     H_JDEPTH = 0;
@@ -971,6 +1089,9 @@ static void h_boundary(void) {
     { int ln = (int)(h_now() / HOST_HPOS); if (ln > ARD_NEXT) ard_until(ln); }
 }
 void tick_hook(M68 *m, uint32_t pc, uint32_t clocks) {
+#ifdef AREK_TICK_UNIT
+    const uint8_t *(*unit)(uint32_t, const uint16_t **, const uint8_t **) = BUS_UNIT;   /* 1.7.5: a handler taken below ticks its own */
+#endif
     h_boundary();
     H_PC = pc; H_TICKS++;
     while (H_JDEPTH && (int)((m->srhi >> 8) & 7) < H_JLEV[H_JDEPTH - 1]) H_JDEPTH--;   /* a handler entered by a jump is over */
@@ -988,6 +1109,9 @@ void tick_hook(M68 *m, uint32_t pc, uint32_t clocks) {
         if (h_pc_cb) h_pc_cb(m, pc);      /* after the rte the pc is reached again: the breakpoint fires twice */
     }
     H_OOB_PC = pc;
+#ifdef AREK_TICK_UNIT
+    BUS_UNIT = unit;
+#endif
     arek_glue_insn(pc, clocks);
 }
 

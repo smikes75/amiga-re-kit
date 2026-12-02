@@ -56,7 +56,8 @@ static void hfl_reset(void) {
 /* 1.4.0 (ABTA G5): DF0's image changed since the model last looked - a disk change (see the head of the file) */
 static void hfl_disk_sync(void) {
     if (!HFL.gen_on) { HFL.gen = AHD_GEN[0]; HFL.gen_on = 1; return; }
-    if (HFL.gen != AHD_GEN[0]) { HFL.gen = AHD_GEN[0]; HFL.tvalid = 0; HFL.dskchange = 0; }
+    if (HFL.gen != AHD_GEN[0]) { HFL.gen = AHD_GEN[0]; HFL.tvalid = 0; HFL.dskchange = 0;
+        HFL.off = 0; }                                   /* 1.7.5 (ABTA, disk 2: the first sector read was another): vAmiga puts the head at the track's start when a disk goes in (FloppyDrive DCH_INSERT) */
 }
 /* the project's start: the head's cylinder, the byte of the track under it, colour clocks from the start to the next byte */
 /* The byte clock. vAmiga starts it at power-on and serves a byte in every 56th colour clock from then on: in absolute
@@ -140,9 +141,9 @@ static uint8_t hfl_pra(void) {
     }
     return r;
 }
-static void hfl_prb(uint8_t oldv, uint8_t newv) {
+static void hfl_prb(uint8_t oldv, uint8_t newv, double t) {   /* 1.7.5: t = the write's moment (the host's E-clock sync point) */
     hfl_disk_sync();
-    HFloppy *f = &HFL; double t = h_abs();
+    HFloppy *f = &HFL;
     int omtr = oldv & 0x80, osel = oldv & 0x08, ostep = oldv & 1, nmtr = newv & 0x80, nsel = newv & 0x08, nstep = newv & 1;
     f->prb = newv;
     if (osel && !nsel) { if (!omtr || !nmtr) hfl_motor(f, 1, t); else hfl_motor(f, 0, t); }

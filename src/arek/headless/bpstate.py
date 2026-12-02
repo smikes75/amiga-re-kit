@@ -108,6 +108,7 @@ def stop_script(tmp, tag, ram_len=524288, ram_regions=(), screenshot=False):
     lines = ['try debugger', 'r cpu', '? agnus', '? agnus beam']
     lines += ['try r %s' % chip for chip in CHIPS]
     lines += ['try ? ciaa', 'try ? ciab']                # 1.0.50: asleep or not, and since when (cia_regs)
+    lines += ['try ? ciaa tod', 'try ? ciab tod']        # 1.7.5: the 24-bit TOD counters (parse_cia_tod)
     lines += ['try ? df0', 'try ? paula dc', 'try ? agnus events']   # 1.0.53: the drive's head and the disk controller (parse_drive)
     lines += ['try ? paula channels']                    # 1.0.60: the four audio state machines (parse_audio; a build with vamiga-audstate-899da5d.patch)
     lines += ['commander', 'mem save bin %s 0 %d' % (dump, ram_len)]
@@ -130,6 +131,8 @@ def parse_stop(out, dump, regions):
     st['chips'] = parse_chips(out)
     for name, sl in parse_cia_sleep(out).items():
         st['chips'].setdefault(name, {}).update(sl)
+    for name, tod in parse_cia_tod(out).items():
+        st['chips'].setdefault(name, {})['tod'] = tod
     st['drive'] = parse_drive(out)
     audio = parse_audio(out)
     if audio:
@@ -307,6 +310,32 @@ def parse_cia_sleep(out):
             res[cur]['sleep_cycle'] = int(m.group(1))
     return {k: v for k, v in res.items() if v}
 
+
+
+def parse_cia_tod(out):
+    """``? ciaa tod`` / ``? ciab tod`` of the stop script (1.7.5): {"ciab": {"counter": 0x1a2b3c, "alarm": ..., "latch":
+    ..., "frozen": False, "stopped": False}} - vAmiga prints hi:mid:lo in hex."""
+    res, cur = {}, None
+    hx = r'(?:0x)?([0-9a-fA-F]+)'
+    for line in out.splitlines():
+        s = line.strip()
+        m = re.fullmatch(r'(?:try )?\? (cia[ab]) tod', s)
+        if m:
+            cur = m.group(1)
+            res[cur] = {}
+            continue
+        if cur is None:
+            continue
+        if re.match(r'(try |r |\? |commander|mem |screenshot|shutdown)', s):
+            cur = None
+            continue
+        m = re.match(r'(Counter|Alarm|Latch)\s*:\s*%s:%s:%s' % (hx, hx, hx), s)
+        if m:
+            res[cur][m.group(1).lower()] = int(m.group(2), 16) << 16 | int(m.group(3), 16) << 8 | int(m.group(4), 16)
+        m = re.match(r'(Frozen|Stopped)\s*:\s*(\w+)', s)
+        if m:
+            res[cur][m.group(1).lower()] = m.group(2).lower() in ('yes', 'true', '1')
+    return {k: v for k, v in res.items() if 'counter' in v}
 
 
 def parse_chips(out):

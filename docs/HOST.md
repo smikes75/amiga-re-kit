@@ -554,6 +554,36 @@ $33FC (the prefetched next opcode) and 0 four colour clocks later; the host wrot
 set's sound went apart. V02: 1573 of 1573 sound frames (1572 before). tests/data/clr_wo.s: clr.w / clr.b / st of
 AUD0VOL and clr.w COLOR00 give vAmiga's two writes ($303C, then 0 or $FFFF 4 colour clocks later). Translate again.
 
+The boot from the disks (1.7.5, the rest of ABTA KIT-GAP G7), measured on Tower Assault instruction by instruction
+against vAmiga from the loader's entry (frame 844) to the game:
+- a module's instructions take the module's bus rows (`BUS_UNIT`): its TICK names its table, the main translation's
+  bus_tab_row asks it first. The loader at $C000A2-$C000B8 shares its addresses with the game's code in the main image
+  and was timed by the game's rows (16 colour clocks late at $C002BC, frame 1210); the host's tick_hook keeps the unit
+  across an interrupt taken inside it.
+- the next frame's first lines (premapped behind the frame's end) are mapped again with the write that asks for it - a
+  DMACON $83D0 on line 310 was not in the registers yet (no Copper on line 0, 7 colour clocks) - and after a COPxLC write.
+- the display's Copper stands without COPEN (vAmiga: no bus for it; arek_display.h and arek.display alike, DMACON 0 =
+  unknown runs it as before), takes a COP1LC / COP2LC write at once in a frame that began with Copper DMA off
+  (Copper::pokeCOP1LC, activeInThisFrame), and a COPJMP1 / COPJMP2 by the CPU restarts it at the strobe
+  (`ard_copjmp`). The game's new list (BPLCON0 without LACE) ran in frame 2598 only on vAmiga; the host toggled the
+  field (313 lines, vAmiga 312) and the E clock's phase was 4 CPU clocks off from frame 2600.
+- the CIAs as vAmiga decodes them (register = A8-A11, CIA-A where A12 is low, CIA-B where A13 is low, Memory::peekCIA8
+  / pokeCIA8); a word access is one access with one wait for the E clock (`cia_read16_hook` / `cia_write16_hook`,
+  CIA_HOOK16; peekCIA16: $FF for a CIA not selected); the 24-bit TOD counters (CIA-A at line 5 clock 84 of every
+  frame, CIA-B at clock 102 of every line; latch on the high byte, stop / start by the writes, the alarm sets ICR bit
+  2). The capture prints `? ciaa tod` / `? ciab tod`, `arek host state` writes "@tod CIA COUNTER ALARM LATCH FROZEN
+  STOPPED"; a state without them reads $FF there as before. Tower Assault seeds its random numbers with
+  `move.l $BFD802,d0` (CIA-B's TOD low byte twice, $FF beside it): equal now (the state was apart from frame 2600).
+- a write to CIA-B's PRB reaches the drive at the E clock's sync point, one colour clock before the end of the access
+  (vAmiga writes the CIA there): a drive selected with its motor in the colour clock of a byte turns for that byte -
+  the game's first read came 56 colour clocks late (the line with three disk slots 19 lines off).
+- a disk change puts the head at the track's start (vAmiga DCH_INSERT: head.offset = 0): the first read of disk 2
+  began with another sector.
+Tower Assault's boot scenario (boot2, 8873 records, from the loader's state to frame 10277): state 99.1 % (0 % before,
+the first difference at frame 4507 now - a blit's timing in the game, as below), picture 5/5, sound 99.8 % (66.8 %).
+The level scenarios are unchanged (V02, V05, V10, V20, V33, lv1). Translate again and capture the loader's state again
+(the TOD).
+
 Known: a blit's writes land earlier than vAmiga's (a record taken while a blit runs - V50's VBL at line 0 during a blit
 started on line 311 - shows its rows written; the next record agrees); a level taken inside a wait loop the translation
 runs as one step (`btst #6,DMACONR` / `bne`) can stack the loop's other instruction (same time, another PC).

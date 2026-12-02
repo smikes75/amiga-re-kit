@@ -7,6 +7,18 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.7.5 (2026-12-02)
+
+- The boot from the disks as vAmiga's (the rest of ABTA KIT-GAP G7), measured on Tower Assault from the loader's entry:
+  a module's instructions take its own bus rows (`BUS_UNIT`; the loader at $C000A2 was timed by the game's rows, 16
+  colour clocks); the next frame's first lines mapped again with the DMACON / COPxLC write that changes them; the
+  display's Copper stands without COPEN (C and Python renderers), takes COP1LC at once in a frame that began with Copper
+  DMA off and a COPJMP by the CPU (the field stayed short as on vAmiga); the CIAs decoded as vAmiga (A8-A11, A12 / A13), a word access one access
+  with one E-clock wait (`CIA_HOOK16`), the TOD counters (`? ciaX tod` in the capture, "@tod" in the state: the game's
+  random seed); CIA-B's PRB reaches the drive at the E clock's sync point; a disk change puts the head at the track's
+  start. Boot scenario: state 99.1 % (0 %), picture 5/5, sound 99.8 % (66.8 %); levels unchanged. Translate again,
+  capture the loader's state again.
+
 ## 1.7.4 (2026-12-02)
 
 - clr and Scc read a custom register before they write it (ABTA KIT-GAP G17). The 68000 reads the operand first

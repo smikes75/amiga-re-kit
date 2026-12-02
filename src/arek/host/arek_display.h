@@ -54,7 +54,7 @@ static int ARD_CDANG = -1;                             /* 1.0.47: COPCON bit 1 a
 static uint16_t ARD_R[0x100];                          /* the display registers as the renderer sees them */
 static uint32_t ARD_BPL[6], ARD_LC[2];
 static ArdSprite ARD_SPR[8], ARD_SPRI[8];              /* ARD_SPRI: the sprites at full DMA (ard_spri_cb) */
-static struct { uint32_t pc; int st, skip, skipcmd, jmp; long next; uint16_t w1; int wv, wh, vm, hm; } ARD_COP;   /* st: 1 FETCH 2 MOVE 3 WAIT_OR_SKIP 4 WAIT1 5 WAIT2 6 waiting 9 wake 7 SKIP1 8 SKIP2 0 off */
+static struct { uint32_t pc; int st, skip, skipcmd, jmp; long next; uint16_t w1; int wv, wh, vm, hm, act, list; } ARD_COP;   /* st: 1 FETCH 2 MOVE 3 WAIT_OR_SKIP 4 WAIT1 5 WAIT2 6 waiting 9 wake 7 SKIP1 8 SKIP2 0 off */
 static uint16_t ARD_PIX[ARD_LINES][ARD_WIDTH];
 static uint16_t ARD_PIXH[ARD_LINES][2 * ARD_WIDTH];    /* hires lines: both pixels of every lowres pixel */
 static uint8_t ARD_HR[ARD_LINES];                      /* 1 = the line was drawn in hires (ARD_PIX holds the pair averages) */
@@ -135,10 +135,11 @@ static void ard_write(uint32_t off, uint16_t v) {
             else if (kind == 4) { s->da = v; s->armed = 1; } else s->db = v;   /* 1.0.69 (Turrican II KIT-GAP 36): a write to SPRxDATA arms Denise with that word, SPRxDATB sets the other - a Copper that zeroes them behind a DMACON SPREN off leaves no stripe */
         }
         ARD_SPRW = (int)(off - 0x140);                 /* 1.0.70: the line being drawn takes it from the write's pixel on (ard_sprite_change) */
-    } else if (off == 0x080) ARD_LC[0] = (ARD_LC[0] & 0xffff) | ((uint32_t)(v & 0x1f) << 16);
-    else if (off == 0x082) ARD_LC[0] = (ARD_LC[0] & 0x1f0000) | (v & 0xfffe);
-    else if (off == 0x084) ARD_LC[1] = (ARD_LC[1] & 0xffff) | ((uint32_t)(v & 0x1f) << 16);
-    else if (off == 0x086) ARD_LC[1] = (ARD_LC[1] & 0x1f0000) | (v & 0xfffe);
+    } else if (off >= 0x080 && off <= 0x086) {
+        int k = (off - 0x080) >> 2;
+        ARD_LC[k] = !(off & 2) ? (ARD_LC[k] & 0xffff) | ((uint32_t)(v & 0x1f) << 16) : (ARD_LC[k] & 0x1f0000) | (v & 0xfffe);
+        if (!ARD_COP.act && ARD_COP.list == k && ARD_COP.st) ARD_COP.pc = ARD_LC[k] & 0x1ffffe;   /* 1.7.5: vAmiga pokeCOP1LC - a Copper that has not run in this frame takes the new address at once (as the bus model) */
+    }
 }
 /* 1.0.43: the renderer as at the first start - its registers, pointers, the Copper and the sprites' state */
 static void ard_reset(void) {
@@ -146,8 +147,10 @@ static void ard_reset(void) {
     memset(ARD_SPR, 0, sizeof ARD_SPR); memset(ARD_SPRI, 0, sizeof ARD_SPRI); memset(&ARD_COP, 0, sizeof ARD_COP);
     memset(ARD_HR, 0, sizeof ARD_HR); ARD_NEXT = 0; ARD_LAST = 311; ARD_CDANG = -1; ARD_VFLOP = -1;
 }
+static int ard_dma(uint16_t bits);
 static void ard_frame_start(void) {
     ARD_COP.pc = ARD_LC[0] & 0x1ffffe; ARD_COP.st = 1; ARD_COP.next = 2; ARD_COP.skip = 0; ARD_COP.skipcmd = 0;   /* COP_VBLANK: the fetch at cycle 2 */
+    ARD_COP.act = ard_dma(0x0280); ARD_COP.list = 0;   /* 1.7.5: vAmiga's activeInThisFrame - Copper DMA at COP_VBLANK (a COP1LC written behind the frame's end does not move it) */
     ARD_NEXT = 0;                                      /* the sprites keep their state: Agnus forces VSTOP on line 25 */
 }
 /* the Copper as vAmiga's CopperEvents run it (and as the bus model does): every step needs a free bus cycle - even, not
@@ -167,6 +170,7 @@ static int ard_compare(int v, int c) {
 static void ard_copper(int v, int c, int busy) {
     long t = (long)v * ARD_CCKS + c; int st = ARD_COP.st;
     if (!st || t < ARD_COP.next) return;
+    if (!ard_dma(0x0280)) return;                      /* 1.7.5: without Copper DMA it stands where it is (vAmiga: no bus for it; the bus model alike) */
     if (st == 6) {                                     /* waiting: the first cycle the comparator passes wakes it */
         if (!ard_compare(v, c)) { ARD_COP.next = t + 1; return; }
         st = ARD_COP.st = 9;
@@ -175,12 +179,13 @@ static void ard_copper(int v, int c, int busy) {
      * first fetch - one two cycles later whatever the bus does (one cycle later from $E0), one in the next free cycle */
     if (st == 10) { ARD_COP.st = 11; ARD_COP.next = t + (c == 0xe0 ? 1 : 2); return; }
     if (st == 11) { if (busy || c == 0xe0) { ARD_COP.next = t + 1; return; }
-                    ARD_COP.pc = ARD_LC[ARD_COP.jmp] & 0x1ffffe; ARD_COP.st = 1; ARD_COP.next = t + 2; return; }
+                    ARD_COP.pc = ARD_LC[ARD_COP.jmp] & 0x1ffffe; ARD_COP.list = ARD_COP.jmp; ARD_COP.st = 1; ARD_COP.next = t + 2; return; }
     int free = !(c & 1) && !busy && (c != 0xe0 || st == 9);
     if (!free) { ARD_COP.next = t + 1; return; }
     switch (st) {
     case 9: ARD_COP.st = 1; break;                     /* awake in a free even cycle: the fetch two cycles later */
     case 1:                                            /* FETCH: the first word */
+        ARD_COP.act = 1;
         ARD_COP.w1 = ard_rd(ARD_COP.pc); ARD_COP.pc += 2;
         if (ARD_COP.skipcmd) { ARD_COP.skip = ard_compare(v, c); ARD_COP.skipcmd = 0; }
         ARD_COP.st = (ARD_COP.w1 & 1) ? 3 : 2; break;
@@ -207,6 +212,11 @@ static void ard_copper(int v, int c, int busy) {
     }
     ARD_COP.next = t + 2;
 }
+/* 1.7.5 (ABTA, the game's start: COP1LC, DMACON, then move.w COPJMP1 on line 310): a COPJMP1 / COPJMP2 strobe by the CPU at
+ * colour clock t of the frame (the clock behind its slot) - the Copper asks for the bus from there, as after its own MOVE
+ * (vAmiga COP_REQ_DMA, the bus model's state 6). The renderer's Copper never took it: the new list ran a frame late, and
+ * its BPLCON0 without LACE came after the frame's end - the host toggled the field (313 lines, vAmiga 312) */
+static void ard_copjmp(int jmp, long t) { ARD_COP.jmp = jmp; ARD_COP.st = 11; ARD_COP.next = t; ARD_COP.skip = 0; ARD_COP.skipcmd = 0; }
 static uint16_t ard_avg12(uint16_t a, uint16_t b) {       /* two hires pixels in one lowres pixel */
     return (uint16_t)(((((a >> 8) & 15) + ((b >> 8) & 15) + 1) >> 1 << 8) | ((((a >> 4) & 15) + ((b >> 4) & 15) + 1) >> 1 << 4) | (((a & 15) + (b & 15) + 1) >> 1));
 }
