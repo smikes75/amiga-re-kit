@@ -105,6 +105,19 @@ static uint32_t H_IRQ_PRE = 0, H_IRQ_CYC = 44, H_IRQ_ACC = 7;   /* interrupt ent
 static int    H_CIA_A = 4, H_CIA_B = 4, H_IRQ_E = -1;           /* E clock: a CIA access costs H_CIA_A + ((H_CIA_B - phase) mod 10) CPU clocks */
 static FILE  *H_CIA_LOG = 0, *H_OWN_DUMP = 0;
 static uint32_t H_PC = 0;
+/* 1.9.1 (Alien Breed: Tower Assault, ABTA KIT-GAP G21): the PC vAmiga's logs give for a bus cycle of the running
+ * instruction (VAHL_REGLOG: cpu.getPC0()). Moira's pc0 is the instruction's address until its LAST prefetch and the next
+ * instruction's from there on (Moira::prefetch: reg.pc0 = reg.pc), so a write made behind that prefetch - clr, the
+ * read-modify-write instructions, a move to -(An) - is logged with the address behind the instruction: `clr.w $dff0d8`
+ * at $C19906 writes its 0 with PC $C1990C (and the bus word of its read, a cycle before the prefetch, with $C19906).
+ * Behind the last prefetch = no program-stream cycle left in the instruction's pattern; without a pattern the
+ * instruction's own address as before. */
+static inline uint32_t h_pc0(void) {
+    const ArekBus *b = &AREK_GLUE.bus;
+    if (!AREK_GLUE.ready || !b->pat_on || !AREK_GLUE.insn_words) return H_PC;
+    for (int i = b->pat_i; i < b->pat_n; i++) if (b->pat[i] == 0x80) return H_PC;
+    return H_PC + 2 * AREK_GLUE.insn_words;
+}
 static uint32_t H_OOB_PC = 0;            /* 1.5.0: the instruction the bus model runs (H_PC moves into a handler taken at its start) */
 static void (*h_frame_cb)(void) = 0;
 static void (*h_frame_done_cb)(void) = 0;

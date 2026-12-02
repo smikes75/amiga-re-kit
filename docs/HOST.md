@@ -43,6 +43,11 @@ in steps, the frame's events run and interrupts are taken inside, as in a WAIT_L
 every so many CCK (the original's loop took slots; the blitter beside it slows down). The routine's own memory effect
 goes before or after the call. `host_trace --reglog-regs 040-076,09c` chooses the registers the host's reglog records
 (the default: DMACON, INTENA, INTREQ, ADKCON, AUDx), the syntax of `trace run --reglog-regs`.
+The PC of a record is the one vAmiga logs (1.9.1, ABTA KIT-GAP G21): Moira's pc0, the instruction's address up to its
+last prefetch and the next instruction's from there on. A write made behind that prefetch - `clr`, the
+read-modify-write instructions, a move to `-(An)` - carries the address behind the instruction (`clr.w $dff0d8` at
+$C19906: its 0 with $C1990C, the bus word its read writes with $C19906). The host takes it from the instruction's bus
+pattern (no program-stream cycle left); with `HOST_BUS_PAT=0` every record has the instruction's own address.
 
 `HOST_VECTOR_HANDLER(name, vec)` makes a handler that jumps through the game's own vector in RAM
 (`host_vec_l1/l2/l3/l4/l5/l6` for $64-$78 are ready: `-DHOST_L2=host_vec_l2` for the keyboard's CIA-A, 1.0.12) - for a game that changes its

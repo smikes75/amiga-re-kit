@@ -7,6 +7,23 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.9.1 (2026-12-02)
+
+- DDFSTOP written while a line's fetch window is open (ABTA KIT-GAP G20): the bus map kept the window it worked out
+  where it opens. vAmiga applies the write 4 colour clocks behind its slot (Sequencer::setDDFSTOP): a stop still to
+  come is dropped, the new one counts when it is still to come, with no stop left the window runs to the hardware
+  stop $D8 (`arek_bpl_restop`, the Copper's MOVE and the CPU's write). Tower Assault, the first frame its game list
+  runs in (7701): line 0 has a window from $88 with the old stop $D8 and the list's MOVE DDFSTOP $D0 in slot 152 -
+  10 units as vAmiga's bus log, not 11; the VBL handler's COP1LC write no longer waits 8 colour clocks too long
+  ($C008F2 at (1,14), AUD0PER (4,188), AUD0VOL (6,0)).
+- The PC in the host's register log as vAmiga's (ABTA KIT-GAP G21): Moira's pc0 is the next instruction's address
+  from the instruction's last prefetch on, so a write made behind it (`clr`, read-modify-write, a move to `-(An)`) is
+  logged with the address behind the instruction. `host_trace --reglog` takes it from the bus pattern (`h_pc0`).
+  Tower Assault's `clr.w $dff0d8` at $C19906: $C1990C as the original.
+- Boot scenario, the full records of the register log (time, register, value, PC), frames 845 - 10276: 8 frames
+  differed on 1.9.0, none now. State, picture and `arek parity`'s sound number unchanged (parity compares register
+  and value per frame). Build the host again; no need to translate again.
+
 ## 1.9.0 (2026-12-02)
 
 - The Reflections packer (Shadow of the Beast III, KIT-GAP G1): `arek.packers.reflections`, `arek refl`, the MCP

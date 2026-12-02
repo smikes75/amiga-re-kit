@@ -26,7 +26,7 @@
 #include <string.h>
 #include "arek_bus.h"
 
-static struct { ArekBus bus; double t; int ready; } AREK_GLUE;
+static struct { ArekBus bus; double t; int ready; uint32_t insn_words; } AREK_GLUE;   /* insn_words (1.9.1): the running instruction's length from its table row, 0 = no row */
 
 static inline ArekBus *arek_glue_bus(void) { return &AREK_GLUE.bus; }
 static inline double arek_glue_time(void) { return AREK_GLUE.t; }
@@ -74,8 +74,9 @@ static inline void arek_glue_interrupt(void) {
 static inline void arek_glue_insn(uint32_t pc, uint32_t clocks) {
     if (!AREK_GLUE.ready) return;
     uint32_t words = 1, extra = 0, flags = 0, pre = 0, ord = 0;
+    AREK_GLUE.insn_words = 0;
 #if defined(BUS_SPARSE)
-    { const uint8_t *row = bus_tab_row(pc); if (row && row[0]) { words = row[0]; extra = row[1]; flags = row[2];
+    { const uint8_t *row = bus_tab_row(pc); if (row && row[0]) { words = row[0]; extra = row[1]; flags = row[2]; AREK_GLUE.insn_words = words;
 #ifdef BUS_ROW4
         if (AREK_GLUE.bus.order2) { ord = row[3] & 3; AREK_GLUE.bus.poll_back = (row[3] >> 2) & 3; }
 #endif

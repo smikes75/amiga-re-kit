@@ -218,6 +218,7 @@ the end of the frame; `sample_cb` gets every byte * volume with its absolute tim
 | -(An) writes | no 2-cycle wait before `move ..,-(An)` and `movem regs,-(An)`; reads through -(An) and every d8(An,Xn) keep it | MC68000 UM table 8; Alien Breed II per instruction against the original (0.7.0) |
 | bitplanes lores | planes in the 8-slot group at 7/3/5/1/6/2, DDFSTRT to DDFSTOP | vAmiga SequencerBpl, bus log |
 | bitplanes hires | 4/2/3/1 twice per group | vAmiga |
+| DDFSTOP written in an open window | in effect 4 slots behind the write (the Copper's MOVE, the CPU's write): a stop still to come is dropped, the new one counts when it is still to come (the unit that begins there is the last), no stop left = the hardware stop $D8; a stop that has come keeps the window (1.9.1) | vAmiga Sequencer::setDDFSTOP; Tower Assault's bus log, frame 7701 line 0 (window from $88, MOVE DDFSTOP $D0 in slot 152: 10 units); the other cases from the source |
 | copper | reads on even free slots, next step 2 slots later, WAIT compares h + 2, slot 0xE0 blocked | vAmiga CopperEvents, bus log |
 | blitter | SlowBlitter microprograms for 16 channel sets; STRT1/STRT2 wait for a free slot; first D write locked; BBUSY clears at the last REPEAT | vAmiga, `arek selftest bus`, Alien Breed |
 | CPU | its slot 1 cycle after the bus cycle starts (Moira SYNC), an access 2 slots, internal cycles = (clocks - pre - 4 * accesses) / 2 slots | Moira, Alien Breed |

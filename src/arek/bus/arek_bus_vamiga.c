@@ -23,6 +23,20 @@ static void arek_bpl_mark(uint8_t *L, int ws, int we, int from, uint16_t c0) {
         if (p >= 0) L[hh] = (uint8_t)(8 + p); else if (L[hh] >= 8 && L[hh] < 16) L[hh] = 0;
     }
 }   /* st: 0 no control words yet (line 25 brings them), 1 known; on: the data DMA is running */
+/* 1.9.1 (ABTA KIT-GAP G20): DDFSTOP written while the line's fetch window [ws, we) is open, in effect from slot p (the
+ * write's slot + 4). vAmiga Sequencer::setDDFSTOP: a stop that has not come yet is dropped, the new one counts when it
+ * is still to come - the unit that begins there is the last; with no stop left the window runs to the hardware stop $D8.
+ * A stop that has already come keeps the window as it is. Tower Assault's game list, the first frame it runs in: the
+ * Copper's DDFSTOP $D0 in slot 152 of line 0, in a window open since $88 with the old stop $D8 - 10 units, not 11 (the
+ * CPU got its slot 8 colour clocks late). Returns the window's new end. */
+static int arek_bpl_restop(uint8_t *L, int ws, int we, int p, int olds, int news, uint16_t c0, int H) {
+    if (ws < 0 || p >= we || olds <= p) return we;
+    int st = news > p ? news : 0xd8, ne = ws + 8 * (((st - ws) >> 3) + 1);
+    if (ne > H) ne = H;
+    if (ne < we) { for (int hh = ne > p ? ne : p; hh < we; hh++) if (L[hh] >= 8 && L[hh] < 16) L[hh] = 0; }
+    else if (ne > we) arek_bpl_mark(L, ws, ne, we, c0);
+    return ne;
+}
 
 /* Pevne DMA snimku: obnova, sprity, bitplany, copper. Copper: kazdy krok ceka na volnou sbernici, FETCH/REQ jen v sudem taktu,
  * dalsi krok za 2 takty (vAmiga CopperEvents). Registry, ktere copper zapsal minuly snimek, plati na zacatku dalsiho (copr/copw). */
@@ -72,7 +86,8 @@ void arek_bus_frame_map(ArekBus *b) {
                            if (L) AREK_SPR_VBL(jo, R[0x096 >> 1], (int)(at) - (int)(v * H)); } \
         else if (jr == 0x088) { cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; cst = 6; cnext = (int)(at); } \
         else if (jr == 0x08a) { cp = ((uint32_t)R[0x084 >> 1] << 16 | R[0x086 >> 1]) & b->chipmask; cst = 6; cnext = (int)(at); } \
-        else { R[jr >> 1] = jv; \
+        else { uint16_t jo_ = R[jr >> 1]; R[jr >> 1] = jv; \
+               if (jr == 0x094 && L) bwe = arek_bpl_restop(L, bws, bwe, (int)b->jt[ji - 1] - (int)(v * H), jo_ & 0xfc, jv & 0xfc, R[0x100 >> 1], (int)H); \
                if (jr == 0x100 && L && bws >= 0) { int e_ = (int)b->jt[ji - 1] - (int)(v * H); if (e_ < bwe) arek_bpl_mark(L, bws, bwe, e_ > bws ? e_ : bws, jv); } \
                if ((jr == 0x080 || jr == 0x082) && !cact) cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; } }   /* vAmiga pokeCOP1LC: a Copper that has not run in this frame takes the new address at once */
     uint32_t cp = ((uint32_t)R[0x080 >> 1] << 16 | R[0x082 >> 1]) & b->chipmask; if (!cp) cp = b->cop_default;   /* COP1LC jeste nezapsany (start ze stavu) */
@@ -168,7 +183,8 @@ void arek_bus_frame_map(ArekBus *b) {
                       R[reg >> 1] = c2; int n = (reg - 0x140) >> 3; uint32_t pos = R[(0x140 >> 1) + 4 * n], ctl = R[(0x142 >> 1) + 4 * n];
                       S[n].vs = (pos >> 8) | ((ctl & 4) << 6); S[n].ve = (ctl >> 8) | ((ctl & 2) << 7); S[n].st = 1;
                       { int vv = h < 0xe1 ? (int)v : (int)v + 1; if (vv >= 26) { if (S[n].vs == vv) S[n].on = 1; if (S[n].ve == vv) S[n].on = 0; } } }   /* 1.0.66: and compare at once, as the DMA's own fetch */
-                  else { R[reg >> 1] = c2;
+                  else { uint16_t ro = R[reg >> 1]; R[reg >> 1] = c2;
+                         if (reg == 0x094) bwe = arek_bpl_restop(L, bws, bwe, h + 4, ro & 0xfc, c2 & 0xfc, R[0x100 >> 1], (int)H);   /* 1.9.1 */
                          if (reg == 0x100 && bws >= 0 && h + 4 < bwe) arek_bpl_mark(L, bws, bwe, h + 4 > bws ? h + 4 : bws, c2); }   /* 1.5.3: vAmiga pokeBPLCON0 + 4 */
                   if (reg < 0x200) { b->copr[reg >> 1] = R[reg >> 1]; b->copw[reg >> 1] = 1; } }
                 break;
