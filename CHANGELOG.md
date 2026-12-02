@@ -7,6 +7,16 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.7.7 (2026-12-02)
+
+- A PC-relative operand is a read of the program stream. Moira's bus pattern holds it as a prefetch; the translation
+  read it as data and took the pattern's data cycle - in `move x(pc),<memory or register>` the write's, which then came
+  behind the final prefetches (a bus cycle late, more beside DMA). The translation reads it with `rd8_pc / rd16_pc /
+  rd32_pc` (BUS_PCREL) and the host makes no data cycle for it when the instruction has a pattern. Tower Assault's
+  `move.w $c19454(pc),$96(a6)` (DMACON, a channel's start): slot 224 as vAmiga (slot 0 of the next line before). Boot
+  scenario: every one of the 8873 records at vAmiga's colour clock, state 99.7 % (99.1 %); levels unchanged.
+  Translate again.
+
 ## 1.7.6 (2026-12-02)
 
 - The first release with 1.7.5's changes: v1.7.5 was tagged but not uploaded - its new TOD test looped through the

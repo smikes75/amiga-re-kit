@@ -115,6 +115,9 @@ void tick_hook(M68 *m, uint32_t pc, uint32_t clocks) { (void)m; arek_glue_insn(p
 static void (*AREK_GLUE_ACCESS_CB)(void) = 0;
 void bus_access_hook(uint32_t a) {
     (void)a;
+#ifdef AREK_BUS_PCREL                    /* 1.7.7: a PC-relative operand - with a pattern it is one of the pattern's prefetches, no data cycle */
+    if (BUS_PCREL) { BUS_PCREL = 0; if (AREK_GLUE.ready && AREK_GLUE.bus.pat_on) return; }
+#endif
     if (AREK_GLUE.ready) { AREK_GLUE.t = arek_bus_data(&AREK_GLUE.bus, AREK_GLUE.t); if (AREK_GLUE_ACCESS_CB) AREK_GLUE_ACCESS_CB(); }
 }
 

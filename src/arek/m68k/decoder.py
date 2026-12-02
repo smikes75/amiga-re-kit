@@ -107,6 +107,8 @@ class EA:
                 return {SZ_B: '(rd16_raw(0x%xu) & 0xffu)' % a, SZ_W: 'rd16_raw(0x%xu)' % a,
                         SZ_L: '((rd16_raw(0x%xu) << 16) | rd16_raw(0x%xu))' % (a, a + 2)}[sz]
             return '0x%xu' % (self.imm & {SZ_B: 0xff, SZ_W: 0xffff, SZ_L: 0xffffffff}[sz])
+        if self.mode in (72, 73):                   # 1.7.7: a PC-relative operand - a read of the program stream (rdN_pc)
+            return {SZ_B: 'rd8_pc(%s)', SZ_W: 'rd16_pc(%s)', SZ_L: 'rd32_pc(%s)'}[sz] % self.addr
         return {SZ_B: 'rd8(%s)', SZ_W: 'rd16(%s)', SZ_L: 'rd32(%s)'}[sz] % self.addr
 
     def write(self, sz, val):

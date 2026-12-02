@@ -426,6 +426,23 @@ __attribute__((constructor)) static void arek_fr_init(void) { if (getenv("AREK_F
 #endif
 static uint32_t rd16(uint32_t a) { BUS_ACCESS(a); uint32_t v = rd16_raw(a); BUS_VALUE(v); return v; }
 static uint32_t rd32(uint32_t a) { return (rd16(a) << 16) | rd16(a + 2); }
+/* 1.7.7 (Alien Breed: Tower Assault, the boot from frame 4504): a PC-relative operand is a read of the program stream -
+ * Moira makes it with the fetch function code and the instruction's bus pattern (arek.m68k.buspat) holds it as a
+ * prefetch. The translation read it as a data access, which took the pattern's first DATA cycle: in
+ * `move.w $c19454(pc),$96(a6)` (DMACON) that is the write's, and the write itself came last, behind the final prefetch -
+ * one bus cycle late (2 colour clocks and more beside DMA: vAmiga slot 224, the host slot 0 of the next line; audio
+ * channel 3 started on another line). BUS_PCREL tells the host's bus_access_hook that the access that follows is such
+ * a read: with a pattern it takes no cycle of its own (a host of before 1.7.7 does not look: as before). */
+#ifdef BUS_HOOK
+static int BUS_PCREL = 0;
+#define AREK_BUS_PCREL 1
+#define BUS_PC() (BUS_PCREL = 1)
+#else
+#define BUS_PC() ((void)0)
+#endif
+static inline uint32_t rd8_pc(uint32_t a) { BUS_PC(); return rd8(a); }
+static inline uint32_t rd16_pc(uint32_t a) { BUS_PC(); return rd16(a); }
+static inline uint32_t rd32_pc(uint32_t a) { BUS_PC(); uint32_t h = rd16(a); BUS_PC(); return (h << 16) | rd16(a + 2); }
 static void wr8_raw(uint32_t a, uint32_t v) {
     a = ADDR24(a);
     if (CUSTOM(a)) { v &= 0xff; hw_write(a & 0x1fe, (v << 8) | v); return; }   /* 68000: the byte on both halves of the bus */

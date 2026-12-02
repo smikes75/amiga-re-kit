@@ -584,6 +584,16 @@ the first difference at frame 4507 now - a blit's timing in the game, as below),
 The level scenarios are unchanged (V02, V05, V10, V20, V33, lv1). Translate again and capture the loader's state again
 (the TOD).
 
+A PC-relative operand is a read of the program stream (1.7.7): Moira reads it with the fetch function code and the
+instruction's bus pattern holds it as a prefetch; the translation read it as a data access, which took the pattern's
+first data cycle. In `move <d16(pc) or d8(pc,xn)>,<memory or register>` (42 shapes) that cycle is the write's, and the
+write itself came last, behind the final prefetches. Tower Assault's player starts a channel with
+`move.w $c19454(pc),$96(a6)` (DMACON $8008): vAmiga's write in slot 224 of line 17, the host's in slot 0 of line 18,
+channel 3's first word three lines later and the CPU beside it 2-8 colour clocks off from frame 4505. The translation
+now reads such an operand with `rd8_pc / rd16_pc / rd32_pc` (BUS_PCREL): with a pattern the host's bus_access_hook
+makes no cycle for it. boot2: all 8873 records at vAmiga's colour clock (62 were not), state 99.7 % (99.9 % without
+the stacks), the differences left are five snapshots of chip RAM and the stack page from frame 9811. Translate again.
+
 Known: a blit's writes land earlier than vAmiga's (a record taken while a blit runs - V50's VBL at line 0 during a blit
 started on line 311 - shows its rows written; the next record agrees); a level taken inside a wait loop the translation
 runs as one step (`btst #6,DMACONR` / `bne`) can stack the loop's other instruction (same time, another PC).

@@ -260,3 +260,45 @@ def test_a_disk_change_puts_the_head_at_the_tracks_start(tmp_path):
     assert list(got)[0] == 0, list(got)                                  # the track's first sector (byte 5000 of the old disk before)
     for s, (_, data) in got.items():
         assert data == two[s * 512:(s + 1) * 512], s
+
+
+def test_a_pc_relative_operand_takes_no_data_cycle_of_the_pattern(tmp_path):
+    """1.7.7 (Tower Assault, `move.w $c19454(pc),$96(a6)` = DMACON, frame 4504): Moira reads a PC-relative operand as
+    program stream and the bus pattern holds it as a prefetch; the translation read it as data and took the pattern's
+    data cycle - the write's - so the write came behind the final prefetches (vAmiga slot 224, the host slot 0 of the
+    next line; audio channel 3 started on another line). Two writes on a free bus: move.w #$111,COLOR00 then
+    move.w $1100(pc),COLOR01 - the colour clocks between them follow from the two patterns."""
+    from arek.m68k import buspat
+    from arek.m68k.decoder import decode
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    code = bytes.fromhex('33fc011100dff180' '33fa00f600dff182' '60fe')    # $1100 - $100a = $f6
+    img = bytearray(0x2000)
+    img[0x1000:0x1000 + len(code)] = code
+    img[0x1100:0x1102] = bytes.fromhex('0222')
+    img[0x1200:0x1202] = bytes.fromhex('4e73')
+    one, two = (buspat.variants(decode(bytes(img), 0, a))[0]['items'] for a in (0x1000, 0x1008))
+    assert two == ['p', 'p', 'p', 'd', 'p', 'p'] and one.count('d') == 1 and all(x in ('p', 'd') for x in one)
+    want = 2 * ((len(one) - one.index('d') - 1) + two.index('d') + 1)       # a bus cycle = 2 colour clocks
+    src, _, _ = recomp.generate(bytes(img), 0, auto=[0x1000, 0x1200], timing=True, bus_table=True)
+    assert 'rd16_pc(0x1100u)' in src
+    (tmp_path / 'game.c').write_text(src)
+    exe = tmp_path / 'host_trace'
+    subprocess.run([cc, '-O1', '-w', '-I', BUS, '-I', HOST, '-I', str(tmp_path), '-DGAME_SRC="game.c"', '-DTICK_PC=0x1200u',
+                    '-DHOST_IPL_MODEL=1', '-DHOST_ENTRY=f_001000', '-DHOST_L3=f_001200', os.path.join(HOST, 'arek_host_trace.c'),
+                    os.path.join(BUS, 'arek_bus.c'), os.path.join(BUS, 'arek_bus_vamiga.c'), '-lm', '-o', str(exe)], check=True)
+    st = tmp_path / 'state'
+    st.mkdir()
+    ram = bytearray(0x80000)
+    ram[:len(img)] = img
+    (st / 'chip.bin').write_bytes(ram)
+    (st / 'slow.bin').write_bytes(bytes(0x80000))
+    (st / 'creg.bin').write_bytes(bytes(512))
+    (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7f000\n2700 %d 0 1000\nfe 0 0 0 0 5500\n100\n' % (100 * 227 + 50))
+    r = subprocess.run([str(exe), str(st), str(tmp_path / 'o.vtr'), '1', '--reglog', str(tmp_path / 'reg.bin'), '--reglog-regs', '180-182'],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    recs = trace.read_reglog(str(tmp_path / 'reg.bin'))
+    assert [(x['reg'], x['value'], x['v']) for x in recs] == [(0x180, 0x111, 100), (0x182, 0x222, 100)], recs
+    assert recs[1]['h'] - recs[0]['h'] == want == 10, (recs, want)        # before 1.7.7: 14 (the write behind both prefetches)
