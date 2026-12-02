@@ -295,7 +295,7 @@ def recomp(path: str, base: str, out_c: str, auto: list = None, funcs: list = No
     ranges; ``stubs``: 'An:DISP:NAME' for jsr through jump tables. ``flow``: what
     the bytes do not say, as lists of the CLI spellings under the keys jtab,
     indirect, stop, exitat, extern, ret, inline, overlay, dynamic, smc, live, plus prefix 'NAME:LO:HI', lib (bool)
-    and module 'BASE[:KEY]' (an overlay module).
+    and module 'BASE[:KEY][+ADDR:LEN]' (an overlay module; the windows of its area's overlay 'BASE:SIZE[:KEY][+ADDR:LEN]').
     ``timing`` counts 68000 clocks per instruction into CYCLES (or the host's tick_hook).
     ``memsz``: chip RAM bytes (default "0x80000"); ``slow``: slow RAM "BASE:SIZE" in hex,
     e.g. "c00000:80000" (the driver then takes SLOW.bin SLOWOUT.bin as arguments 5 and 6).

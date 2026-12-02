@@ -538,13 +538,14 @@ class Flow:
     lib       translate only the functions; the runtime comes from another translation
     inline    {routine: Inline} - the routine reads data stored right after its call and
               returns behind it (``movea.l (a7)+,An`` ... ``jmp (An)``)
-    overlays  [(base, size, key)] - areas the program loads code into at run time; a call
+    overlays  [(base, size, key[, windows])] - areas the program loads code into at run time; a call
               there goes to the translated module whose first ``key`` bytes have the same
-              FNV-1a 64 as the area now (``overlay_call``)
+              FNV-1a 64 as the area now (``overlay_call``); windows (1.12.0) = ((addr, len), ...), more
+              bytes of RAM the fingerprint goes on over - modules that begin alike
     dynamic   sites of ``jsr/jmp (An)`` resolved at run time by address (``call_addr``:
               every translated entry and the overlay areas)
-    module    (base, key) - this translation is an overlay module: it registers itself
-              under the fingerprint of its first ``key`` bytes at ``base``
+    module    (base, key[, windows]) - this translation is an overlay module: it registers itself
+              under the fingerprint of its first ``key`` bytes at ``base`` (and of its area's windows)
     live      addresses of instructions whose IMMEDIATE operand - or, without one, whose ABSOLUTE ADDRESS (1.11.0) - the program rewrites (a trainer writes the number of
               missiles into ``move.w #n,(100,a4)``): the operand is read from RAM when the instruction runs
     smc       {address: [bytes, ...]} - an instruction the program REWRITES (a trainer that turns a ``subq`` into a

@@ -7,6 +7,19 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.12.0 (2026-12-02)
+
+- Overlay modules that begin alike: further windows in the fingerprint (Shadow of the Beast III, KIT-GAP G6). A
+  module is known by the first KEY bytes at its base. The game's worlds 1 and 2 have the same code there (equal for
+  $6000 bytes) and their own code further on: one fingerprint, world 2 ran world 1's translation and stopped on an
+  `unknown routine` of world 1's file; `arek discover` had no module to add. `--overlay BASE:SIZE:KEY+ADDR:LEN`
+  (up to four windows; hex address, decimal length): the area's fingerprint goes on over these bytes, a module
+  translated with that `--overlay` registers with them (`--overlay-module BASE:KEY+ADDR:LEN` without it), the
+  record of an unknown module carries `"more": "+ADDR:LEN"` and its fingerprint is the one the module will register
+  under. Two modules registered under one fingerprint at one base are named on stderr at start-up, and discover's
+  "again after it was added" for a target in an overlay area points at the option. Translations without windows
+  are generated as before.
+
 ## 1.11.2 (2026-12-02)
 
 - Sprites driven by the Copper and the blitter's interrupt at its own clock (Shadow of the Beast III, KIT-GAP G4).

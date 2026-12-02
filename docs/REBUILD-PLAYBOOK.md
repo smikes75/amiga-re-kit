@@ -102,7 +102,11 @@ The web page must start from the visitor's disks only: no captured RAM, no state
 ## Module discovery (M6-M7): overlays that the game loads at run time
 
 Levels and the intro are overlay modules loaded into the same area; the translation registers each one by the
-fingerprint of its image at the area's base (`--overlay BASE:SIZE`, `--lib --prefix --overlay-module`). The loop that
+fingerprint of its image at the area's base (`--overlay BASE:SIZE`, `--lib --prefix --overlay-module`). Two levels
+that begin with the same code (a shared engine at the area's base, the level's own code further on) need a second
+window in the fingerprint, `--overlay BASE:SIZE:KEY+ADDR:LEN` (1.12.0) - the sign is an `unknown routine` in ANOTHER
+level's file and `arek discover` stopping with "again after it was added"; find the window by comparing the areas of
+the two levels (a place that differs between them and does not change while the level runs). The loop that
 found every module of Turrican II (its `tools/modules.py`, 160 lines):
 
 1. The host runs with `-DOVERLAY_HOOK -DUNKNOWN_HOOK`; an unknown module or routine dumps the area's image

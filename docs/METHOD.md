@@ -189,7 +189,8 @@ the end of the game, which the coverage loop had to reach by playing). Give them
 `arek recomp --auto-file roots.txt --auto-soft`: a root that leads into data is dropped with a
 note instead of refusing the translation. Then the coverage loop (Alien Breed II, 17 levels):
 run the host with random play and level skips; every `unknown routine X` becomes a root and the
-translation is rebuilt; an unknown module in an overlay area (`--overlay BASE:SIZE:KEY`) is
+translation is rebuilt; an unknown module in an overlay area (`--overlay BASE:SIZE:KEY`, with
+`+ADDR:LEN` for modules that begin alike) is
 dumped from RAM by the host's `overlay_unknown_hook` (`-DOVERLAY_HOOK`) and translated as a
 module (`arek recomp --lib --prefix --overlay-module ADDR:KEY`), registered under the fingerprint
 of its first bytes at its own address, so modules may lie anywhere in the area. Disk reads go

@@ -71,6 +71,14 @@ address and whose fingerprint matches - of several, the nearest base - so a leve
 area is reached through pointers too (Turrican II); otherwise, as before, one area holds ONE module at a time -
 `overlay_call` takes the first registered module whose base lies in the area and whose fingerprint matches, for any
 address of the area; two modules loaded at once (an intro and a music block) need two areas (`--overlay A:n B:m`).
+Modules that begin alike (1.12.0): the fingerprint is the first KEY bytes at the module's base - two modules with the
+same code there and other code further on have one fingerprint, the second runs the first's translation and ends on an
+`unknown routine` of the first's file (Shadow of the Beast III: worlds 1 and 2, equal for $6000 bytes). Give the area
+the bytes that tell them apart: `--overlay BASE:SIZE:KEY+ADDR:LEN` (hex address, decimal length, up to four windows);
+the fingerprint goes on over them, a module translated with that `--overlay` registers with them, and the record of an
+unknown module carries them (`"more": "+ADDR:LEN"`). The window must hold what the module holds for as long as it is
+called (code or constant data, not variables) - a window that changes shows as an `unknown module` at once. Two
+modules registered under one fingerprint at one base are named on stderr at start-up.
 `HOST_ACK_HANDLER(name, bits)` makes a handler that only acknowledges INTREQ bits, for a level the
 game leaves to Kickstart (`-DHOST_L4=host_ack_audio` is predefined for the audio requests the Paula
 model raises); without it the request would be taken again and again.

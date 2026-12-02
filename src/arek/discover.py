@@ -15,6 +15,8 @@ The project keeps its build: the driver only appends to its files and runs its c
       "roots": "discover/roots.txt",             # targets in the resident code, one hex address a line (appended)
       "module_roots": "discover/module_roots.txt",   # targets inside an overlay area (appended)
       "modules": "discover/modules.json",        # [{fp, base, size, entry, key, dump}] - unknown modules and their dumps
+                                                 # (1.12.0: "more": "+ADDR:LEN" when the area's --overlay has further windows -
+                                                 # the build gives the module --overlay-module BASE:KEY + more)
       "code": [["400", "40400"]],                # resident code ranges [lo, hi) (hex)
       "areas": [["54e00", "2b200"]],             # overlay areas [base, size] (hex)
       "dir": "discover/runs",                    # a fresh folder per round under it
@@ -86,7 +88,7 @@ class Project:
         dst = self.modules.parent / 'modules' / Path(rec['dump']).name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(dump_from, dst)
-        mods.append({k: rec[k] for k in ('fp', 'base', 'size', 'entry', 'key')} | {'dump': str(dst.relative_to(self.root))})
+        mods.append({k: rec[k] for k in ('fp', 'base', 'size', 'entry', 'key', 'more') if k in rec} | {'dump': str(dst.relative_to(self.root))})
         self.modules.write_text(json.dumps(mods, indent=1) + '\n')
 
     # -- where a target belongs
@@ -165,7 +167,9 @@ class Project:
                 path = module_roots if where == 'area' else roots
                 if t in added or t in self.known(path):
                     out['status'], out['wild'] = 'not taken', r
-                    log('%s: %06x again after it was added - the build did not take it; stopped' % (sc['name'], t))
+                    log('%s: %06x again after it was added - the build did not take it; stopped%s' % (sc['name'], t,
+                        ' (in an overlay area: another module that begins like a known one runs the known one\'s translation - '
+                        'give the area the bytes that tell them apart, --overlay BASE:SIZE:KEY+ADDR:LEN)' if where == 'area' else ''))
                     return out
                 added.add(t)
                 self.add_root(path, t, '%s run %d: %s line %s' % (sc['name'], n, r['fn'], r['line']))

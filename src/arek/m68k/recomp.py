@@ -912,9 +912,14 @@ static uint32_t INLINE_RET = 0;     /* where a routine with data after its call 
 /* Overlays: code the program loads at run time into an area. Each translated module registers under the FNV-1a 64 of
    its first `key` bytes at its own base (Flow.module); overlay_call hashes the RAM at every registered base inside the
    area as it is now, so modules may lie anywhere in the area and several may share it. An unknown module stops the
-   run (exit 5) unless the host defines OVERLAY_HOOK and overlay_unknown_hook(m, base, entry, fp). */
+   run (exit 5) unless the host defines OVERLAY_HOOK and overlay_unknown_hook(m, base, entry, fp).
+   1.12.0 (Shadow of the Beast III, KIT-GAP G6): two modules that begin alike - the game's worlds 1 and 2 share the code
+   at the area's base and differ further on - had one fingerprint, and the second ran the first's translation. A
+   fingerprint may go on over more windows of RAM (`--overlay BASE:SIZE:KEY+ADDR:LEN`, the same behind
+   `--overlay-module`): OVL[i].xa / xl, hashed behind the first `key` bytes. */
 typedef void (*OvlFn)(M68 *m, uint32_t a);
-static struct { uint64_t fp; OvlFn fn; const char *name; uint32_t base, key, end; unsigned long stamp; } OVL[64];
+#define OVL_MORE 4
+static struct { uint64_t fp; OvlFn fn; const char *name; uint32_t base, key, end; unsigned long stamp; uint32_t xn, xa[OVL_MORE], xl[OVL_MORE]; } OVL[64];
 static int OVL_N = 0;
 static unsigned long OVL_GEN = 0;   /* 1.0.72: counts overlay_call's dispatches; OVL[i].stamp = the last one into module i */
 /* 1.0.72 (Turrican II, the frames a pass takes): the bus rows of a module or library translated with --bus-table - it
@@ -931,30 +936,49 @@ void bus_rows_register(uint32_t lo, uint32_t hi, BusRowFn fn, uint64_t fp) {   /
     BUSX[BUSX_N].lo = lo; BUSX[BUSX_N].hi = hi; BUSX[BUSX_N].fn = fn; BUSX[BUSX_N].ovl = ovl; BUSX_N++;
 }
 void overlay_register(uint64_t fp, OvlFn fn, const char *name, uint32_t base, uint32_t key, uint32_t end) {   /* 1.0.15: end = the module's extent */
-    if (OVL_N < 64) { OVL[OVL_N].fp = fp; OVL[OVL_N].fn = fn; OVL[OVL_N].name = name; OVL[OVL_N].base = base; OVL[OVL_N].key = key; OVL[OVL_N].end = end; OVL_N++; }
+    if (OVL_N < 64) {
+        for (int i = 0; i < OVL_N; i++) if (OVL[i].fp == fp && OVL[i].base == base)   /* the second would never be taken */
+            fprintf(stderr, "overlay_register: modules %s and %s have one fingerprint at %06x - the areas' bytes that tell them apart: --overlay BASE:SIZE:KEY+ADDR:LEN\n", OVL[i].name, name, (unsigned)base);
+        OVL[OVL_N].fp = fp; OVL[OVL_N].fn = fn; OVL[OVL_N].name = name; OVL[OVL_N].base = base; OVL[OVL_N].key = key; OVL[OVL_N].end = end; OVL[OVL_N].xn = 0; OVL_N++; }
+}
+void overlay_register_w(uint64_t fp, OvlFn fn, const char *name, uint32_t base, uint32_t key, uint32_t end, uint32_t n, const uint32_t *w) {   /* 1.12.0: w = n pairs (address, length) */
+    if (OVL_N >= 64) return;
+    overlay_register(fp, fn, name, base, key, end);
+    OVL[OVL_N - 1].xn = n > OVL_MORE ? OVL_MORE : n;
+    for (uint32_t i = 0; i < OVL[OVL_N - 1].xn; i++) { OVL[OVL_N - 1].xa[i] = w[2 * i]; OVL[OVL_N - 1].xl[i] = w[2 * i + 1]; }
 }
 #ifdef OVERLAY_HOOK
 void overlay_unknown_hook(M68 *m, uint32_t base, uint32_t entry, uint64_t fp);
 #endif
 static uint32_t rd8(uint32_t a);
-static uint64_t overlay_fp(uint32_t base, uint32_t n) {
-    uint64_t h = 0xcbf29ce484222325ull;
+static uint64_t overlay_fp_on(uint64_t h, uint32_t base, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) { h ^= rd8_raw(base + i); h *= 0x100000001b3ull; }   /* 1.0.7: the fingerprint is the host's look, not a CPU access (it cost emulated time at every overlay_call - Turrican II KIT-GAPS 9) */
     return h;
+}
+static uint64_t overlay_fp(uint32_t base, uint32_t n) { return overlay_fp_on(0xcbf29ce484222325ull, base, n); }
+static uint64_t overlay_fp_w(uint32_t base, uint32_t key, uint32_t n, const uint32_t *w) {   /* 1.12.0: the first `key` bytes, then the windows */
+    uint64_t h = overlay_fp(base, key);
+    for (uint32_t i = 0; i < n; i++) h = overlay_fp_on(h, w[2 * i], w[2 * i + 1]);
+    return h;
+}
+static int overlay_is(int i) {                      /* module i is what the RAM holds now */
+    uint64_t h = overlay_fp(OVL[i].base, OVL[i].key);
+    for (uint32_t k = 0; k < OVL[i].xn; k++) h = overlay_fp_on(h, OVL[i].xa[k], OVL[i].xl[k]);
+    return h == OVL[i].fp;
 }
 #ifdef AREK_DISCOVER
 /* 1.0.81 (arek discover): an overlay module nobody registered - its area [base, base + size) as the RAM holds it now into
    ovl_<entry>_<fp>.bin beside $AREK_UNKNOWN (the current directory without it), one JSON line, exit 41. */
-static void arek_unknown_module(uint32_t base, uint32_t size, uint32_t entry, uint32_t key, uint64_t fp) {
+static void arek_unknown_module(uint32_t base, uint32_t size, uint32_t entry, uint32_t key, uint64_t fp, const char *more) {   /* more: the area's further windows as the option spells them ("+52400:256"), "" without */
     const char *p = getenv("AREK_UNKNOWN"); char dump[1024]; const char *sl = p ? strrchr(p, '/') : NULL;
     snprintf(dump, sizeof dump, "%.*sovl_%06x_%016llx.bin", sl ? (int)(sl - p + 1) : 0, sl ? p : "", (unsigned)entry, (unsigned long long)fp);
     FILE *d = fopen(dump, "wb");
     if (d) { for (uint32_t i = 0; i < size; i++) fputc((int)rd8_raw(base + i), d); fclose(d); }
     FILE *f = p ? fopen(p, "a") : NULL;
-    fprintf(f ? f : stderr, "{\"kind\": \"module\", \"base\": \"%06x\", \"size\": \"%x\", \"entry\": \"%06x\", \"key\": %u, \"fp\": \"%016llx\", \"dump\": \"%s\"}\n",
-            (unsigned)base, (unsigned)size, (unsigned)entry, (unsigned)key, (unsigned long long)fp, d ? dump : "");
+    fprintf(f ? f : stderr, "{\"kind\": \"module\", \"base\": \"%06x\", \"size\": \"%x\", \"entry\": \"%06x\", \"key\": %u, %s%s%s\"fp\": \"%016llx\", \"dump\": \"%s\"}\n",
+            (unsigned)base, (unsigned)size, (unsigned)entry, (unsigned)key, *more ? "\"more\": \"" : "", more, *more ? "\", " : "", (unsigned long long)fp, d ? dump : "");
     if (f) fclose(f);
-    fprintf(stderr, "overlay_call: unknown module at %06x (entry %06x, %u bytes there %016llx) - arek discover\n", (unsigned)base, (unsigned)entry, (unsigned)key, (unsigned long long)fp);
+    fprintf(stderr, "overlay_call: unknown module at %06x (entry %06x, %u bytes there%s %016llx) - arek discover\n", (unsigned)base, (unsigned)entry, (unsigned)key, more, (unsigned long long)fp);
 #ifdef COV_LO
     { const char *c = getenv("AREK_COVER"); FILE *cf = c ? fopen(c, "w") : NULL; if (cf) { cov_dump(cf); fclose(cf); } }
 #endif
@@ -1033,6 +1057,8 @@ class Gen:
         self.emit('void call_addr(M68 *m, uint32_t a);')
         if self.flow.module:
             self.emit('void overlay_register(uint64_t fp, void (*fn)(M68 *, uint32_t), const char *name, uint32_t base, uint32_t key, uint32_t end);')
+            if self.module_windows():
+                self.emit('void overlay_register_w(uint64_t fp, void (*fn)(M68 *, uint32_t), const char *name, uint32_t base, uint32_t key, uint32_t end, uint32_t n, const uint32_t *w);')
         if self.flow.lib and self.bus_table:
             self.emit('void bus_rows_register(uint32_t lo, uint32_t hi, const uint8_t *(*fn)(uint32_t, const uint16_t **, const uint8_t **), uint64_t fp);')
             sfx = self.bus_sfx()                          # 1.7.5: this module's instructions take its own rows first
@@ -1158,9 +1184,8 @@ class Gen:
             self.emit('    return 0;')
             self.emit('}')
             if self.flow.module:
-                from ..headless.trace import fnv1a64
-                mbase, key = self.flow.module
-                fp = '0x%016xull' % fnv1a64(self.data[mbase - self.base:mbase - self.base + key])
+                mbase = self.flow.module[0]
+                fp = '0x%016xull' % self.module_fp()
             else:
                 mbase, fp = self.base, '0'
             end = self.base + len(self.data)
@@ -1184,7 +1209,7 @@ class Gen:
         self.emit('            if (tried == OVL_GEN) return 0;')
         self.emit('            tried = OVL_GEN;')
         self.emit('            for (int k = 0; k < BUSX_N && hit < 0; k++) if (BUSX[k].ovl >= 0 && pc - BUSX[k].lo < BUSX[k].hi - BUSX[k].lo')
-        self.emit('                && OVL[BUSX[k].ovl].fp == overlay_fp(OVL[BUSX[k].ovl].base, OVL[BUSX[k].ovl].key)) { OVL[BUSX[k].ovl].stamp = 1; hit = k; }')
+        self.emit('                && overlay_is(BUSX[k].ovl)) { OVL[BUSX[k].ovl].stamp = 1; hit = k; }')
         self.emit('            if (hit < 0) return 0; } }')
         self.emit('    return BUSX[hit].fn(pc, &BUS_ROW_VAR, &BUS_ROW_PAT);')
         self.emit('}')
@@ -1202,27 +1227,32 @@ class Gen:
         translation, the overlay areas, else unknown_call) for run-time targets."""
         self.emit('void overlay_call(M68 *m, uint32_t a) {')
         self.emit('    a = ADDR24(a);                   /* 1.0.27: the 68000 has 24 address lines (Xenon 2 KIT-GAP 6) */')
-        self.emit('    uint32_t base = 0, size = 0, key = 0;')
-        for b, n, k in self.flow.overlays:
-            self.emit('    if (a - 0x%xu < 0x%xu) { base = 0x%xu; size = 0x%xu; key = %du; }' % (b, n, b, n, k))
+        self.emit('    uint32_t base = 0, size = 0, key = 0, wn = 0; const uint32_t *w = 0; const char *more = "";')
+        for o in self.flow.overlays:
+            b, n, k = o[:3]
+            win = tuple(o[3]) if len(o) > 3 else ()
+            if win:                                     # 1.12.0: the area's fingerprint goes on over these windows
+                self.emit('    static const uint32_t OVLW_%x[] = { %s };' % (b, ', '.join('0x%xu, %du' % x for x in win)))
+            self.emit('    if (a - 0x%xu < 0x%xu) { base = 0x%xu; size = 0x%xu; key = %du;%s }'
+                      % (b, n, b, n, k, ' wn = %du; w = OVLW_%x; more = "%s";' % (len(win), b, ''.join('+%x:%d' % x for x in win)) if win else ''))
         self.emit('    if (!size) unknown_call(a);')
         self.emit('    {   /* 1.0.15 (Turrican II KIT-GAPS 23): a loaded module whose EXTENT covers a, whichever area a falls in; of several, the')
         self.emit('        * nearest base (an intro and a music block loaded at once; a level module whose code runs past its area) */')
         self.emit('        int best = -1;')
         self.emit('        for (int i = 0; i < OVL_N; i++)')
-        self.emit('            if (OVL[i].base <= a && a < OVL[i].end && (best < 0 || OVL[i].base > OVL[best].base) && OVL[i].fp == overlay_fp(OVL[i].base, OVL[i].key)) best = i;')
+        self.emit('            if (OVL[i].base <= a && a < OVL[i].end && (best < 0 || OVL[i].base > OVL[best].base) && overlay_is(i)) best = i;')
         self.emit('        if (best >= 0) { OVL[best].stamp = ++OVL_GEN; OVL[best].fn(m, a); return; } }')
         self.emit('    for (int i = 0; i < OVL_N; i++)')
-        self.emit('        if (OVL[i].base - base < size && OVL[i].fp == overlay_fp(OVL[i].base, OVL[i].key)) { OVL[i].stamp = ++OVL_GEN; OVL[i].fn(m, a); return; }')
-        self.emit('    uint64_t fp = overlay_fp(a, key);')
+        self.emit('        if (OVL[i].base - base < size && overlay_is(i)) { OVL[i].stamp = ++OVL_GEN; OVL[i].fn(m, a); return; }')
+        self.emit('    uint64_t fp = overlay_fp_w(a, key, wn, w);')
         self.emit('#ifdef AREK_DISCOVER')
-        self.emit('    arek_unknown_module(base, size, a, key, fp);')
+        self.emit('    arek_unknown_module(base, size, a, key, fp, more);')
         self.emit('#endif')
         self.emit('#ifdef OVERLAY_HOOK')
         self.emit('    overlay_unknown_hook(m, base, a, fp); return;')
         self.emit('#else')
-        self.emit('    fprintf(stderr, "overlay_call: unknown module at %06x (entry %06x, %u bytes there %016llx)\\n", '
-                  'base, a, key, (unsigned long long)fp);')
+        self.emit('    fprintf(stderr, "overlay_call: unknown module at %06x (entry %06x, %u bytes there%s %016llx)\\n", '
+                  'base, a, key, more, (unsigned long long)fp);')
         self.emit('    exit(5);')
         self.emit('#endif')
         self.emit('}')
@@ -1230,21 +1260,19 @@ class Gen:
         self.emit('    a = ADDR24(a);                   /* 1.0.27: a target with a flag in its top byte is the same address */')
         ents = sorted(set(self.all_entries()))
         self.emit_switch('a', [(e, '%s(m); return;' % self.flow.fname(e)) for e in ents] + self.resume_cases(ents), '    ')
-        for b, n, k in self.flow.overlays:
-            self.emit('    if (a - 0x%xu < 0x%xu) { overlay_call(m, a); return; }' % (b, n))
+        for o in self.flow.overlays:
+            self.emit('    if (a - 0x%xu < 0x%xu) { overlay_call(m, a); return; }' % (o[0], o[1]))
         self.emit('    unknown_call(a);')
         self.emit('}')
         self.emit()
 
     def gen_module(self):
         """An overlay module: a dispatcher over its entries, registered at start-up under the
-        FNV-1a 64 of its first ``key`` bytes at ``base`` (as overlay_call will hash the area)."""
-        from ..headless.trace import fnv1a64
-        base, key = self.flow.module
-        off = base - self.base
-        if off < 0 or off + key > len(self.data):
-            raise Unsupported('overlay module: $%x+%d is outside the image' % (base, key))
-        fp = fnv1a64(self.data[off:off + key])
+        FNV-1a 64 of its first ``key`` bytes at ``base`` (as overlay_call will hash the area) and, 1.12.0, of its further
+        windows."""
+        base, key = self.flow.module[:2]
+        win = self.module_windows()
+        fp = self.module_fp()
         end = self.base + len(self.data)                 # 1.0.15: the module's extent - its image, cut by the --prefix range
         if self.flow.prefix and self.flow.prefix[2]:
             end = min(end, self.flow.prefix[2])
@@ -1255,9 +1283,39 @@ class Gen:
         self.emit_switch('a', [(e, '%s(m); return;' % self.flow.fname(e)) for e in own] + self.resume_cases(own), '    ')
         self.emit('    unknown_call(a);')
         self.emit('}')
-        self.emit('__attribute__((constructor)) static void ovl_%s_register(void) '
-                  '{ overlay_register(0x%016xull, ovl_%s, "%s", 0x%xu, %du, 0x%xu); }' % (name, fp, name, name, base, key, end))
+        if win:
+            self.emit('__attribute__((constructor)) static void ovl_%s_register(void) '
+                      '{ static const uint32_t w[] = { %s }; overlay_register_w(0x%016xull, ovl_%s, "%s", 0x%xu, %du, 0x%xu, %du, w); }'
+                      % (name, ', '.join('0x%xu, %du' % x for x in win), fp, name, name, base, key, end, len(win)))
+        else:
+            self.emit('__attribute__((constructor)) static void ovl_%s_register(void) '
+                      '{ overlay_register(0x%016xull, ovl_%s, "%s", 0x%xu, %du, 0x%xu); }' % (name, fp, name, name, base, key, end))
         self.emit()
+
+    def module_windows(self):
+        """The module's further fingerprint windows: its own (``--overlay-module BASE:KEY+ADDR:LEN``), else those of the
+        overlay area its base lies in (``--overlay`` of the same translation) - a module of an area with windows that
+        registered without them would be taken for every module that begins like it."""
+        if len(self.flow.module) > 2 and self.flow.module[2]:
+            return tuple(self.flow.module[2])
+        o = self.flow.overlay_of(self.flow.module[0])
+        return tuple(o[3]) if o and len(o) > 3 else ()
+
+    def module_fp(self):
+        """The fingerprint this module registers under: FNV-1a 64 of its image's first ``key`` bytes at its base, then
+        of each further window (1.12.0) - what overlay_call hashes out of the RAM."""
+        from ..headless.trace import fnv1a64
+        base, key = self.flow.module[:2]
+        win = self.module_windows()
+        if len(win) > 4:
+            raise Unsupported('overlay module: %d further windows, at most 4' % len(win))
+        blob = b''
+        for a, n in ((base, key),) + win:
+            off = a - self.base
+            if off < 0 or off + n > len(self.data):
+                raise Unsupported('overlay module: $%x+%d is outside the image' % (a, n))
+            blob += self.data[off:off + n]
+        return fnv1a64(blob)
 
     def all_entries(self):
         return [e for _, _, e in self.funcs] + sorted(self.cfg)
@@ -2096,9 +2154,11 @@ def flow_from_specs(data, base, jtab=(), indirect=(), stop=(), exitat=(), extern
     stop, exitat, ret   addresses;   extern 'ADDR=c_name';   prefix 'NAME:LO:HI'
     inline   'ROUTINE[,ROUTINE..]:until=HHHH|words=N|longs=N|string' - the routine reads data
              stored after its call and returns behind it (decoder.Inline)
-    overlay  'BASE:SIZE[:KEY]' - an area code is loaded into at run time (KEY bytes hashed, 256)
+    overlay  'BASE:SIZE[:KEY][+ADDR:LEN..]' - an area code is loaded into at run time (KEY bytes hashed, 256; 1.12.0:
+             and LEN bytes at each ADDR - modules that begin alike)
     dynamic  'SITE' - jsr/jmp (An) resolved at run time by address (call_addr)
-    module   'BASE[:KEY]' - this translation is an overlay module (with lib and prefix)
+    module   'BASE[:KEY][+ADDR:LEN..]' - this translation is an overlay module (with lib and prefix); the windows of
+             its area's --overlay
     live     'ADDR' - the instruction at ADDR has an immediate operand the program rewrites: read from RAM at run time
              (1.11.0: an instruction without an immediate - its absolute address, `lea $1234.w,a0`)
     smc      'ADDR=WORDS[,WORDS..]' - the instruction at ADDR is rewritten by the program: the other contents, each as
@@ -2136,13 +2196,26 @@ def flow_from_specs(data, base, jtab=(), indirect=(), stop=(), exitat=(), extern
         for site in sites.split(','):
             inl[_hex(site)] = it
     ovl = []
+    def windows(spec, what):                  # 1.12.0: 'HEAD+ADDR:LEN+ADDR:LEN' -> (HEAD, ((addr, len), ...))
+        head, *more = spec.split('+')
+        win = []
+        for x in more:
+            a, sep, n = x.partition(':')
+            if not sep or not a or not n:
+                raise Unsupported('%s %s: a further window is +ADDR:LEN (hex address, decimal length)' % (what, spec))
+            win.append((_hex(a), int(n)))
+        if len(win) > 4:
+            raise Unsupported('%s %s: at most 4 further windows' % (what, spec))
+        return head, tuple(win)
     for spec in overlay:
-        p = spec.split(':')
-        ovl.append((_hex(p[0]), _hex(p[1]), int(p[2]) if len(p) > 2 else 256))
+        head, win = windows(spec, '--overlay')
+        p = head.split(':')
+        ovl.append((_hex(p[0]), _hex(p[1]), int(p[2]) if len(p) > 2 else 256) + ((win,) if win else ()))
     mod = None
     if module:
-        p = module.split(':')
-        mod = (_hex(p[0]), int(p[1]) if len(p) > 1 else 256)
+        head, win = windows(module, '--overlay-module')
+        p = head.split(':')
+        mod = (_hex(p[0]), int(p[1]) if len(p) > 1 else 256) + ((win,) if win else ())
     rew = {}
     for spec in smc:
         a, _, alts = spec.partition('=')

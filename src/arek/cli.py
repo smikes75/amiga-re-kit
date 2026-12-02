@@ -1262,11 +1262,13 @@ def build_parser():
     s.add_argument('--ret', nargs='*', metavar='ADDR', help='translation returns here (a loop body as a function)')
     s.add_argument('--prefix', metavar='NAME:LO:HI', help='functions in [LO, HI) are f_NAME<addr> (overlay module)')
     s.add_argument('--lib', action='store_true', help='functions only, sharing the runtime of another translation')
-    s.add_argument('--overlay', nargs='*', metavar='BASE:SIZE[:KEY]',
+    s.add_argument('--overlay', nargs='*', metavar='BASE:SIZE[:KEY][+ADDR:LEN]',
                    help='an area code is loaded into at run time: calls there go to the module whose first '
-                        'KEY bytes (default 256) hash the same (overlay_call)')
-    s.add_argument('--overlay-module', metavar='BASE[:KEY]',
-                   help='this translation (--lib --prefix) is an overlay module; registers under its fingerprint')
+                        'KEY bytes (default 256) hash the same (overlay_call); +ADDR:LEN (1.12.0, up to 4): the '
+                        'fingerprint goes on over LEN bytes (decimal) at ADDR - modules that begin alike')
+    s.add_argument('--overlay-module', metavar='BASE[:KEY][+ADDR:LEN]',
+                   help='this translation (--lib --prefix) is an overlay module; registers under its fingerprint '
+                        '(its area\'s windows are taken from --overlay; +ADDR:LEN here only without it)')
     s.add_argument('--dynamic', nargs='*', metavar='SITE',
                    help='jsr/jmp (An) resolved at run time by address over all entries (call_addr)')
     s.add_argument('--stub-impl', metavar='FILE|notes', help='C bodies of the stubs, or "notes" for empty ones')
