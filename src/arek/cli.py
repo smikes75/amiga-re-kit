@@ -5,6 +5,7 @@
     arek scan        FILE [--deep]
     arek pp20        FILE -o OUT
     arek bytekiller  FILE -o OUT [--format b|bk|a|tail] [--offset N] [--end N] [--code auto|b|c]
+    arek refl        FILE -o OUT [--offset N]
     arek t2          FILE -o OUT
     arek atn         FILE -o OUT [--offset N]
     arek hunk        info|load|split  FILE ... [--chip FILE2]
@@ -212,6 +213,18 @@ def cmd_atn(a):
 def cmd_imp(a):
     """1.3.0 (ABTA KIT-GAP G1): the Imploder (IMP!) - the same format and decoder as ATN!."""
     return cmd_atn(a)
+
+
+def cmd_refl(a):
+    """1.9.0 (Shadow of the Beast III, KIT-GAP G1): the Reflections packer - backwards LZ and a run-length pass."""
+    from .packers import reflections
+    r = reflections.info(rd(a.file), a.offset)
+    print('Reflections: block %d bytes -> %d bytes (LZ %d%s), %s' % (
+        r['packed'], r['unpacked'], r['lz'], ', then the run-length pass' if r['rle'] else '',
+        'both streams used up exactly' if r['exact'] else
+        'WARNING: %d bits and %d run-length bytes left unread (wrong --offset, or another variant)'
+        % (r['bits_left'], r['bytes_left'])), file=sys.stderr)
+    wr(a.out, r['data'])
 
 
 def cmd_rnc(a):
@@ -1116,6 +1129,12 @@ def build_parser():
     s.add_argument('-o', '--out', required=True)
     s.add_argument('--offset', type=A, default=0, help='block offset inside an image')
     s.set_defaults(fn=cmd_rnc)
+
+    s = sp.add_parser('refl', help='unpack a block of the Reflections packer (backwards LZ + run-length pass, no magic; 1.9.0)')
+    s.add_argument('file')
+    s.add_argument('-o', '--out', required=True)
+    s.add_argument('--offset', type=A, default=0, help='block offset inside an image')
+    s.set_defaults(fn=cmd_refl)
 
     s = sp.add_parser('hunk', help='HUNK executables: info, relocate+dump, or two streams (split)')
     s.add_argument('what', choices=['info', 'load', 'split'])

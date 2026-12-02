@@ -42,9 +42,11 @@ reassembled file is a packer's input.
 `arek scan` finds packers. A *signature* (PP20, RNC, ATN!, IMP!, …) is a hint; an `ATN!` or `IMP!` block (the
 Imploder: the same format, `arek imp`, 1.3.0) is verified by a full unpack that must use the stream up exactly;
 a *verified* Bytekiller block (header plausible - the 8-byte B or the classic 12-byte BK layout - XOR checksum zero, full
-unpack succeeds) is evidence. When neither fires, the game has its own
+unpack succeeds) is evidence; so is a block of the Reflections packer (1.9.0, `arek refl`: no magic and no checksum -
+the first long is the block's length, the full unpack must use the LZ bits and the run-length bytes up exactly).
+When neither fires, the game has its own
 packer — read the decrunch routine (it is always short, always near the
-loader) and re-implement it. `arek.packers` holds four such
+loader) and re-implement it. `arek.packers` holds five such
 re-implementations; the Bytekiller one is worth reading as a template:
 backwards bit stream, sentinel bit, checksum — thirty lines.
 

@@ -150,7 +150,7 @@ def adf_extract(path: str, offset: str, length: str, out: str) -> str:
 @mcp.tool()
 def scan_packed(path: str, deep: bool = False) -> dict:
     """Find packer signatures (PP20, RNC, ATN!, IMP!, ...) and verified
-    Atomik and Bytekiller blocks in a file or image. ``deep`` also tries the SWIV
+    Atomik, Bytekiller and Reflections (no magic; 1.9.0) blocks in a file or image. ``deep`` also tries the SWIV
     word-stream variant (slow)."""
     from .packers import scan
     return scan.scan(_bytes(path), deep=deep)
@@ -159,17 +159,30 @@ def scan_packed(path: str, deep: bool = False) -> dict:
 @mcp.tool()
 def unpack(path: str, out: str, kind: str = 'auto', offset: str = '0', end: str = None) -> dict:
     """Unpack a block to ``out``. kind: auto | pp20 | atn | imp (the Imploder, IMP!: the ATN! format, 1.3.0) | rnc (Rob Northen method 1) | bytekiller (B or BK by checksum) | bytekiller_b | bytekiller_bk | bytekiller_a | t2 |
+    reflections (backwards LZ + run-length pass, no magic, 1.9.0; checksum_ok then means both streams were used up exactly; auto
+    takes it when there is no magic, no Bytekiller checksum fits and the block unpacks exactly) |
     bytekiller_tail (the unpacked length and the first bit word are the LAST two longs of the block, as in a crunched
     executable: ``offset`` = its start, ``end`` = the offset behind it; checksum_ok then means the bit stream was used up exactly;
     two code tables share the layout - bytekiller_tail takes the one that fits exactly and returns its name in ``kind``,
     bytekiller_tail_b / bytekiller_tail_c name it)."""
-    from .packers import atomik, bytekiller, pp20, rnc, turrican2
+    from .packers import atomik, bytekiller, pp20, reflections, rnc, turrican2
     data = _bytes(path)
     off = _addr(offset)
     if kind == 'auto':
         magic = data[off:off + 4]
         kind = ('pp20' if magic == b'PP20' else 'atn' if magic == b'ATN!' else 'imp' if magic == b'IMP!'
                 else 'rnc' if magic[:3] == b'RNC' else 'bytekiller')
+        if kind == 'bytekiller' and bytekiller.detect(data, off) is None:      # 1.9.0: no magic and no checksum that fits
+            try:
+                if reflections.info(data, off)['exact']:
+                    kind = 'reflections'
+            except ValueError:
+                pass
+    if kind in ('reflections', 'refl'):
+        r = reflections.info(data, off)
+        Path(out).write_bytes(r['data'])
+        return {'out': out, 'bytes': r['unpacked'], 'checksum_ok': r['exact'], 'kind': 'reflections',
+                'packed': r['packed'], 'lz': r['lz'], 'rle': r['rle'], 'end': r['end']}
     if kind == 'pp20':
         res, ok = pp20.unpack(data[off:]), True
     elif kind in ('atn', 'imp'):

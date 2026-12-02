@@ -13,13 +13,16 @@ Three kinds of evidence, reported separately so nothing is over-claimed:
   passes the checksum and then unpacks without error is a very strong hit.
 * **bytekiller_bk** - the classic 12-byte header (packed, unpacked, checksum); the
   stream's XOR must equal the header's checksum (kit 1.0.4, Turrican II's cracktro).
+* **reflections** (1.9.0) - the Reflections packer (Shadow of the Beast III) has no magic either: its first long is
+  the block's length, the long before the block's last one the length of the output. A block is a hit only if a full
+  unpack succeeds and uses both of its streams (the LZ bits, the run-length bytes) up exactly.
 * **bytekiller_a** (``deep=True``) - the SWIV word-stream variant has no
   checksum; a block is a hit only if a full unpack succeeds and consumes the
   stream exactly. It is tried only at offsets whose header is plausible.
 """
 import struct
 
-from . import atomik, bytekiller, pp20
+from . import atomik, bytekiller, pp20, reflections
 from .. import amigados
 
 SIGNATURES = {
@@ -205,6 +208,38 @@ def atomik_blocks(data, align=2, max_output=4 << 20, magic='ATN!'):
     return out
 
 
+def reflections_blocks(data, align=2, min_unpacked=16):
+    """1.9.0 (Shadow of the Beast III, KIT-GAP G1): blocks of the Reflections packer. No magic and no checksum: an
+    offset is tried when its first long can be a block's length and the long before the block's last one a length of
+    the output; it is a hit when the full unpack succeeds with both streams used up exactly (the last bit of the LZ
+    stream, the last byte of the run-length stream). ``end`` is the first offset behind the block; the scan goes on
+    behind a block it found."""
+    hits = []
+    n = len(data)
+    off = 0
+    while off + 12 <= n:
+        first = struct.unpack_from('>I', data, off)[0]
+        if first < 12 or first & 2 or first > n - off + 1:
+            off += align
+            continue
+        h = reflections.header(data, off)
+        if h is None or not min_unpacked <= h['lz'] <= MAX_UNPACKED:
+            off += align
+            continue
+        try:
+            rec = reflections.info(data, off, max_output=4 * MAX_UNPACKED)
+        except ValueError:
+            off += align
+            continue
+        if not rec['exact'] or rec['unpacked'] < min_unpacked:
+            off += align
+            continue
+        hits.append({'offset': off, 'packed': rec['packed'], 'lz': rec['lz'], 'rle': rec['rle'],
+                     'unpacked': rec['unpacked'], 'end': rec['end'], 'verified': True})
+        off = rec['end'] + (-rec['end']) % align
+    return hits
+
+
 def scan(data, deep=False, align=2):
     rep = {'size': len(data),
            'signatures': signatures(data, align),
@@ -212,7 +247,8 @@ def scan(data, deep=False, align=2):
            'atomik': atomik_blocks(data, align),
            'imploder': atomik_blocks(data, align, magic='IMP!'),
            'bytekiller_b': bytekiller_b(data, align),
-           'bytekiller_bk': bytekiller_bk(data, align)}
+           'bytekiller_bk': bytekiller_bk(data, align),
+           'reflections': reflections_blocks(data, align)}
     if deep:
         rep['bytekiller_a'] = bytekiller_a(data, align)
     return rep
@@ -246,6 +282,13 @@ def format_report(rep):
                 'ok' if h['verified'] else 'FAILED: ' + h.get('error', '')))
             if 'hint' in h:
                 L.append('            ' + h['hint'])
+    rf = rep.get('reflections', [])
+    if rf:
+        L.append('reflections blocks (full unpack ok, both streams used up exactly): %d' % len(rf))
+        for h in rf:
+            L.append('  %08x  packed %6d -> unpacked %6d  end %08x  %s' % (
+                h['offset'], h['packed'], h['unpacked'], h['end'],
+                'LZ %d + run-length pass' % h['lz'] if h['rle'] else 'LZ'))
     for h in rep['pp20']:
         if 'unpacked' in h:
             L.append('pp20 file: unpacked %d, verified=%s' % (h['unpacked'], h.get('verified')))

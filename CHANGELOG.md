@@ -7,6 +7,19 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.9.0 (2026-12-02)
+
+- The Reflections packer (Shadow of the Beast III, KIT-GAP G1): `arek.packers.reflections`, `arek refl`, the MCP
+  `unpack` kind `reflections` (taken by `auto` too), `arek scan` / `scan_packed` report its blocks. A backwards LZ
+  (bit longs read from the block's end, literal counts of 3 / 4 / 10 / 18 bits, copies of 2 .. 255 bytes with distances
+  of 8 / 12 / 14 / 16 bits) and an optional run-length pass done in place on the LZ output, read from the game's own
+  decruncher. No magic and no checksum: a block is a hit when the full unpack uses both streams up exactly (13 game
+  disks scanned: the two blocks that lie whole in one sector found, no false hit, 0.4 s a disk at most). The
+  run-length stream's first three bytes sit at its end and go back before anything is read; a port that fixes the
+  result's first three bytes afterwards is wrong whenever those bytes hold a run code (19 of the game's 23
+  run-length files). 25 files of the game unpack with both streams used up exactly; ten of them compared with the
+  emulator's RAM after the game unpacked them: 0 bytes differ.
+
 ## 1.8.0 (2026-12-02)
 
 - `arek trace run --at-frames` (ABTA KIT-GAP G19): the frame every `--at` second's commands ran in, printed and

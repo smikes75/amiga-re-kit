@@ -27,7 +27,7 @@ demo, [About](https://smikes75.github.io/amiga-re-kit/about.html),
 - **Superfrog** (Team17, 1993): the whole game playable at
   https://arek.fun/superfrog/ with your own four disks; Magic Woods 1–2
   verified against the original with a recorded run.
-- **The kit:** version 1.8.0 on PyPI, 2942 tests. Extracted from five game
+- **The kit:** version 1.9.0 on PyPI, 2999 tests. Extracted from five game
   rebuilds (S.W.I.V., Turrican II, Superfrog, Alien Breed, Alien Breed II)
   and made game-agnostic: one Python package (`arek`), one command line
   (`arek`), and an **MCP server** (`arek-mcp`) so an AI assistant can drive
@@ -47,7 +47,7 @@ stay on your machine, referenced from a git-ignored `local.conf`.
 
 ```sh
 pip install "amiga-re-kit[mcp,web]"  # from PyPI; or from a checkout: pip install -e ".[mcp,dev]"
-python -m pytest                    # 2942 tests: synthetic data + CPU timings measured on Moira
+python -m pytest                    # 2999 tests: synthetic data + CPU timings measured on Moira
 arek --help
 ```
 
@@ -78,6 +78,7 @@ arek t2         INTR -o intr.bin       # Turrican II three-stage
 arek atn        BLOCK -o out.bin --offset 0x1234   # Atomik (ATN!), block inside an image
 arek imp        BLOCK -o out.bin --offset 0x1234   # Imploder (IMP!) - the same format as ATN!
 arek rnc        disk.adf -o out.bin --offset 0xd5a32   # Rob Northen Compression method 1 (ProPack), both CRCs verified
+arek refl       FILE -o out.bin        # the Reflections packer (backwards LZ + run-length pass, no magic)
 arek hunk info  prog && arek hunk load prog --base 0x20000 -o h   # AmigaDOS executables
 arek hunk split prog --chip prog2 --base 0xc00000 0x20000 -o h    # records split over two files
 
@@ -201,7 +202,8 @@ asks for (see `examples/profile.example.json`).
 | `arek.packers.bytekiller` | Bytekiller format B (8-byte header, XOR checksum), BK (the classic 12-byte header; kit 1.0.4) and the SWIV word-stream format A | S.W.I.V., Turrican II |
 | `arek.packers.turrican2` | Huffman → backwards LZ → RLE three-stage decruncher | Turrican II |
 | `arek.packers.atomik` | Atomik (`ATN!`) and Imploder (`IMP!`, the same format) decruncher with exact block extent (+ greedy LZ test encoder) | Superfrog, Tower Assault |
-| `arek.packers.scan` | brute-force scan: signatures (PP20, RNC, ATN!, IMP!, …) + verified blocks | S.W.I.V. |
+| `arek.packers.reflections` | the Reflections packer: backwards LZ with 32-bit bit longs and an optional run-length pass done in place; no magic, a block is verified by both streams being used up exactly (+ greedy test encoder) | Shadow of the Beast III |
+| `arek.packers.scan` | brute-force scan: signatures (PP20, RNC, ATN!, IMP!, …) + verified blocks (Atomik, Imploder, Bytekiller, Reflections) | S.W.I.V. |
 | `arek.hunk` | bounded HUNK reader: CODE/DATA/BSS, RELOC32, split streams; `build()` for probes | Superfrog |
 | `arek.copper` | copper list disassembler with custom register names | S.W.I.V. |
 | `arek.webtest`, `web/wb-obraz.js` | display contract 1.5: reference module (whole device pixels, CRT canvas, layout quantum of Chromium's 1/64 px, the pixel aspect, a presenter that owns the visible canvas on WebGL2 or 2D with one API - one canvas, no copy between contexts, §3 in the shader), demo page, Chromium tests incl. the row test on both paths and their pixel equality | Turrican II, Alien Breed, Superfrog (Sonnet), Alien Breed II |
