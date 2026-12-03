@@ -133,7 +133,10 @@ void bus_blit_hook(uint16_t con0, uint16_t con1, uint16_t size) {
  * loop went round once more. Here the roll and the carry are played on a copy of the model (the next frame's map without
  * the host's own DMA - audio, disk) and BBUSY is taken at the slot the cycle gets there. */
 static int arek_glue_bbusy_carried(void) {
-    ArekBus *b = &AREK_GLUE.bus; static uint8_t *own2 = 0; static size_t own2n = 0; static uint16_t R2[0x100];
+#ifndef AREK_KEEP
+#define AREK_KEEP
+#endif
+    ArekBus *b = &AREK_GLUE.bus; AREK_KEEP static uint8_t *own2 = 0; AREK_KEEP static size_t own2n = 0; static uint16_t R2[0x100];   /* 1.17.0: the scratch copy is malloc'ed - not state */
     size_t n = (size_t)b->maxlines * (size_t)b->hpos;
     if (own2n < n) { uint8_t *q = (uint8_t *)realloc(own2, n); if (!q) return arek_bus_bbusy(b, AREK_GLUE.t); own2 = q; own2n = n; }
     ArekBus t = *b; memcpy(own2, b->own, n); memcpy(R2, b->regs, sizeof R2); t.own = own2; t.regs = R2; t.ahead = 0;

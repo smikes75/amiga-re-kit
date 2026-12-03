@@ -32,7 +32,9 @@ ENGINE_API = ('engine_alloc', 'engine_init', 'engine_set_disk', 'engine_run', 'e
               'engine_disk_reads', 'engine_disk_fails', 'engine_hash_hex', 'engine_stop', 'engine_parked', 'engine_threaded',
               'engine_aud_written', 'engine_aud_read', 'engine_aud_low', 'engine_hash_on', 'engine_cpu_speed',
               'engine_dac', 'engine_keyboard', 'engine_picture', 'engine_aud_gain', 'engine_aud_limit_min',
-              'engine_aud_mix', 'engine_aud_counts', 'engine_cop_seen', 'engine_cop_words')
+              'engine_aud_mix', 'engine_aud_counts', 'engine_cop_seen', 'engine_cop_words',
+              'engine_save', 'engine_saved', 'engine_save_data', 'engine_save_free', 'engine_load', 'engine_save_id',
+              'engine_load_disk')
 
 
 def copy(dest):
@@ -333,8 +335,23 @@ def pack(state_dir, out):
     return len(blob)
 
 
-def _engine_flags(game, l3, entry, dynamic=False, ovl=None, src=None, includes=(), defines=()):
-    """The compiler flags every engine build shares: include paths, the translation, the handlers, the project's files."""
+def save_pc_list(save_pcs):
+    """``save_pcs`` (addresses as numbers or hex strings, or one string with commas) as a list of numbers."""
+    out = []
+    for x in ([save_pcs] if isinstance(save_pcs, (str, int)) else list(save_pcs or ())):
+        for part in (str(x).split(',') if isinstance(x, str) else [x]):
+            if isinstance(part, str):
+                part = part.strip().lstrip('$')
+                if not part:
+                    continue
+                part = int(part, 16)
+            out.append(part & 0xffffff)
+    return out
+
+
+def _engine_flags(game, l3, entry, dynamic=False, ovl=None, src=None, includes=(), defines=(), save_pcs=()):
+    """The compiler flags every engine build shares: include paths, the translation, the handlers, the project's files.
+    ``save_pcs`` (1.17.0): the save points of engine_save - the state region on (AREK_STATE) and ENGINE_SAVE_PCS."""
     from .. import bus
     game = os.path.abspath(game)
     bus_dir = os.path.dirname(os.path.abspath(bus.__file__))
@@ -350,6 +367,9 @@ def _engine_flags(game, l3, entry, dynamic=False, ovl=None, src=None, includes=(
         f += ['-I', os.path.dirname(os.path.abspath(src)), '-DENGINE_SRC="%s"' % os.path.basename(src)]
     for d in defines:
         f.append('-D' + d)
+    pcs = save_pc_list(save_pcs)
+    if pcs:
+        f += ['-DAREK_STATE=1', '-DENGINE_SAVE_PCS=' + ','.join('0x%xu' % pc for pc in pcs)]
     return f
 
 
@@ -376,14 +396,14 @@ def lib_compiler(target=None):
 
 
 def engine_lib_commands(out_dir, game, l3, entry, target=None, cc=None, dynamic=False, ovl=None, src=None, includes=(),
-                        defines=(), extra=()):
+                        defines=(), extra=(), save_pcs=()):
     """The commands that build the engine as a static library for an app (ENGINE_LIB: the game in its own thread as
     ``--thread``, no main()): one compile per source into ``OUT/obj/`` and ``ar rcs OUT/libarek_engine.a``. ``target``:
     a clang target triple (``arm64-apple-ios17.0``, ``arm64-apple-ios17.0-simulator``, ``arm64-apple-macos13``), none = this
     machine; ``cc``: the compiler (a string, split on spaces) instead of the one the target picks. The header for the app
     (``arek_engine.h``) is written by ``engine_build``."""
     comp = cc.split() if cc else lib_compiler(target)
-    flags = _engine_flags(game, l3, entry, dynamic, ovl, src, includes, defines)
+    flags = _engine_flags(game, l3, entry, dynamic, ovl, src, includes, defines, save_pcs)
     flags += ['-w', NATIVE_FP, '-pthread', '-DENGINE_LIB=1', '-DENGINE_THREAD=1'] + list(extra)
     obj = os.path.join(out_dir, 'obj')
     cmds, objs = [], []
@@ -423,19 +443,44 @@ def engine_header(out=None):
     return text
 
 
+STATE_OBJ = os.path.join('obj', 'arek_host_engine.o')      # 1.17.0: the engine's object of a WebAssembly build with save points
+STATE_TAB = 'arek_state_tab.c'                              # ... and where its state region lies, written from that object
+
+
+def engine_state_staged(native=False, thread=False, save_pcs=(), **_):
+    """True for the build that is made in steps: WebAssembly, the game in its own thread, with save points."""
+    return bool(save_pc_list(save_pcs)) and thread and not native
+
+
+def engine_state_compile(out_dir, game, l3, entry, cc=None, dynamic=False, ovl=None, src=None, includes=(), defines=(),
+                         extra=(), save_pcs=(), **_):
+    """The first step of a WebAssembly build with save points: ``arek_host_engine.c`` alone into ``OUT/obj/arek_host_
+    engine.o``. ``engine_build`` then writes ``OUT/arek_state_tab.c`` from the object (``wasm_state_region``) and runs
+    ``engine_command``, which links the two."""
+    cmd = [cc] if cc else ['emcc']
+    cmd += _engine_flags(game, l3, entry, dynamic, ovl, src, includes, defines, save_pcs)
+    cmd += ['-pthread', '-DENGINE_THREAD=1', '-w', '-c', _engine_sources()[0], '-o', os.path.join(out_dir, STATE_OBJ)]
+    return cmd + list(extra)
+
+
 def engine_command(out_dir, game, l3, entry, cc=None, native=False, dynamic=False, ovl=None, src=None, includes=(),
-                   defines=(), export='ArekEngine', extra=(), thread=False):
+                   defines=(), export='ArekEngine', extra=(), thread=False, save_pcs=()):
     """The command that builds ``arek_host_engine.c`` with the translation ``game`` (a path; its folder is an include
     path), the level-3 handler ``l3`` and the entry routine ``entry``: with Emscripten (ASYNCIFY, ``OUT/engine.js`` +
     ``engine.wasm``, the API exported) or ``native=True`` with the C compiler (``OUT/arek_host_engine``). ``ovl``: the
     overlay modules file (OVL_SRC), ``src``: the project's externs file (ENGINE_SRC), ``dynamic``: ENGINE_DYNAMIC;
     ``thread``: the engine in its own thread (ENGINE_THREAD: pthreads and shared memory, no ASYNCIFY; the page needs
-    COOP / COEP, `arek web serve --isolated`) - the wasm build is ``engine_mt.js`` + ``engine_mt.wasm``."""
+    COOP / COEP, `arek web serve --isolated`) - the wasm build is ``engine_mt.js`` + ``engine_mt.wasm``. ``save_pcs``
+    (1.17.0): the addresses engine_save may take the state at (routine entries the game's main context passes); a
+    WebAssembly build in a thread is then made in steps and this is its last one (``engine_state_compile``)."""
     cmd = [cc] if cc else [compiler() or 'cc'] if native else ['emcc']
-    cmd += _engine_flags(game, l3, entry, dynamic, ovl, src, includes, defines)
+    cmd += _engine_flags(game, l3, entry, dynamic, ovl, src, includes, defines, save_pcs)
     if thread:
         cmd += ['-pthread', '-DENGINE_THREAD=1']
-    cmd += _engine_sources()
+    if engine_state_staged(native, thread, save_pcs):
+        cmd += [os.path.join(out_dir, STATE_OBJ)] + _engine_sources()[1:] + [os.path.join(out_dir, STATE_TAB)]
+    else:
+        cmd += _engine_sources()
     if native:
         cmd += [NATIVE_FP, '-lm', '-o', os.path.join(out_dir, 'arek_host_engine' + ('_mt' if thread else ''))]
     elif thread:
@@ -458,6 +503,129 @@ def engine_command(out_dir, game, l3, entry, cc=None, native=False, dynamic=Fals
 
 
 WASM_FUNCTION_LIMIT = 7654321           # V8 refuses a larger function body
+
+
+class StateRegionError(RuntimeError):
+    pass
+
+
+def wasm_object_data(path):
+    """What a WebAssembly OBJECT file says about its data: ``(segments, symbols)`` - the data segments as ``(size,
+    name)`` and the data symbols defined in it as ``{name: (segment, offset, size)}`` (the linking section's segment
+    info and symbol table)."""
+    with open(path, 'rb') as f:
+        b = f.read()
+    if b[:4] != b'\0asm':
+        raise StateRegionError('%s is not a WebAssembly file' % path)
+
+    def leb(p):
+        v = sh = 0
+        while True:
+            c = b[p]
+            p += 1
+            v |= (c & 0x7f) << sh
+            sh += 7
+            if not c & 0x80:
+                return v, p
+
+    def name(p):
+        n, p = leb(p)
+        return b[p:p + n].decode('utf-8', 'replace'), p + n
+    sizes, names, syms = [], [], {}
+    pos = 8
+    while pos < len(b):
+        sid = b[pos]
+        size, pos = leb(pos + 1)
+        end = pos + size
+        if sid == 11:                                         # data: flags, [memory], [offset expression], the bytes
+            n, p = leb(pos)
+            for _ in range(n):
+                flags, p = leb(p)
+                if flags & 2:
+                    _, p = leb(p)
+                if not flags & 1:
+                    while b[p] != 0x0b:                       # i32.const / i64.const / global.get + a number
+                        _, p = leb(p + 1)
+                    p += 1
+                sz, p = leb(p)
+                sizes.append(sz)
+                p += sz
+        elif sid == 0:
+            nm, p = name(pos)
+            if nm == 'linking':
+                _, p = leb(p)                                 # version
+                while p < end:
+                    kind = b[p]
+                    ln, p = leb(p + 1)
+                    q, sub_end = p, p + ln
+                    if kind == 5:                             # segment info: name, alignment, flags
+                        n, q = leb(q)
+                        for _ in range(n):
+                            s, q = name(q)
+                            _, q = leb(q)
+                            _, q = leb(q)
+                            names.append(s)
+                    elif kind == 8:                           # symbol table
+                        n, q = leb(q)
+                        for _ in range(n):
+                            sk = b[q]
+                            fl, q = leb(q + 1)
+                            if sk == 1:                       # data: name, then segment / offset / size when defined
+                                s, q = name(q)
+                                if not fl & 0x10:
+                                    seg, q = leb(q)
+                                    off, q = leb(q)
+                                    sz, q = leb(q)
+                                    syms[s] = (seg, off, sz)
+                            elif sk == 3:                     # section
+                                _, q = leb(q)
+                            else:                             # function, global, tag, table: index, a name unless imported
+                                _, q = leb(q)
+                                if not fl & 0x10 or fl & 0x40:
+                                    _, q = name(q)
+                    p = sub_end
+        pos = end
+    return [(sizes[i], names[i] if i < len(names) else '') for i in range(len(sizes))], syms
+
+
+STATE_INSIDE = ('MEM', 'H_FRAME', 'ARD_PIX')                 # variables that must be in the state region ...
+STATE_OUTSIDE = ('AHD_IMG', 'G_DONE', 'E_SAVE_BUF')          # ... and that must not (arek_state.h: AREK_KEEP; the page's side)
+
+
+def wasm_state_region(obj, anchor='AREK_ST_ANCHOR'):
+    """Where the engine's state region (arek_state.h) lies in the object ``arek_host_engine.o`` of a WebAssembly build:
+    ``{'offset': the anchor's place in its data segment, 'size': the segment's size, 'build': a hash of the object,
+    'segment': its index}``. clang puts every variable defined under `#pragma clang section` of a WebAssembly object
+    into ONE data segment, which the linker moves as a whole: the region in memory is [&anchor - offset, + size).
+    StateRegionError when the object does not look like that (the anchor missing; a variable known to be state outside
+    the segment, or one known not to be state inside it)."""
+    import hashlib
+    segs, syms = wasm_object_data(obj)
+    if anchor not in syms:
+        raise StateRegionError('%s: no %s - built without save points (-DAREK_STATE=1, ENGINE_SAVE_PCS)?' % (obj, anchor))
+    seg, off, _ = syms[anchor]
+    for nm in STATE_INSIDE:
+        if nm in syms and syms[nm][0] != seg:
+            raise StateRegionError("%s: %s is not in the state region's segment (%d, not %d): this compiler lays the region "
+                                   'out differently - no engine_save in this build' % (obj, nm, syms[nm][0], seg))
+    for nm in STATE_OUTSIDE:
+        if nm in syms and syms[nm][0] == seg:
+            raise StateRegionError("%s: %s lies in the state region's segment: this compiler does not keep the region "
+                                   'apart - no engine_save in this build' % (obj, nm))
+    with open(obj, 'rb') as f:
+        build = hashlib.sha256(f.read()).hexdigest()[:16]
+    return {'offset': off, 'size': segs[seg][0], 'build': build, 'segment': seg}
+
+
+def write_state_tab(obj, out):
+    """``arek_state_tab.c`` for the link of a WebAssembly engine with save points; returns ``wasm_state_region(obj)``."""
+    r = wasm_state_region(obj)
+    with open(out, 'w') as f:
+        f.write("/* written by `arek host engine` from %s: where the engine's state region (arek_state.h) lies in that\n"
+                " * object's data - the anchor's offset in its segment, the segment's size - and the object's hash */\n"
+                'const unsigned AREK_ST_OFF = %uu, AREK_ST_SIZE = %uu;\n'
+                'const unsigned long long AREK_ST_BUILD = 0x%sull;\n' % (os.path.basename(obj), r['offset'], r['size'], r['build']))
+    return r
 
 
 def wasm_largest_function(path):
@@ -509,14 +677,20 @@ def engine_build(out_dir, *args, lib=False, target=None, **kw):
             subprocess.run(c, check=True)
         engine_header(os.path.join(out_dir, 'arek_engine.h'))
         return cmds
-    cmd = engine_command(out_dir, *args, **kw)
-    subprocess.run(cmd, check=True)
+    def run(kw):
+        if engine_state_staged(**kw):                       # 1.17.0: the engine's object, where its state region lies, the link
+            os.makedirs(os.path.join(out_dir, 'obj'), exist_ok=True)
+            subprocess.run(engine_state_compile(out_dir, *args, **kw), check=True)
+            write_state_tab(os.path.join(out_dir, STATE_OBJ), os.path.join(out_dir, STATE_TAB))
+        cmd = engine_command(out_dir, *args, **kw)
+        subprocess.run(cmd, check=True)
+        return cmd
+    cmd = run(kw)
     if cmd[0] == 'emcc' and '-fno-inline-functions' not in cmd:
         wasm = os.path.splitext(cmd[cmd.index('-o') + 1])[0] + '.wasm'
         big = wasm_largest_function(wasm) if os.path.exists(wasm) else 0
         if big > WASM_FUNCTION_LIMIT:
             print('a wasm function of %d bytes is above the browsers\' limit of %d: building again with -fno-inline-functions'
                   % (big, WASM_FUNCTION_LIMIT))
-            cmd = cmd + ['-fno-inline-functions']
-            subprocess.run(cmd, check=True)
+            cmd = run(dict(kw, extra=list(kw.get('extra', ())) + ['-fno-inline-functions']))
     return cmd

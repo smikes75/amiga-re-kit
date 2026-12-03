@@ -148,6 +148,14 @@ static void (*h_frame_cb)(void) = 0;
 static void (*h_frame_done_cb)(void) = 0;
 static void (*h_wr_cb)(uint32_t off, uint32_t v) = 0;
 static void (*h_pc_cb)(M68 *m, uint32_t pc) = 0;
+/* 1.17.0 (engine_save / engine_load, arek_host_engine.c): the page asked for the state (H_SAVE_REQ) - tick_hook offers
+ * every instruction it is about to run to h_save_cb, behind the boundary and the interrupts taken there; H_RESUME: the
+ * state was put back - the next tick is that instruction's own and goes on where the state was taken. Not state. */
+#ifndef AREK_KEEP
+#define AREK_KEEP
+#endif
+AREK_KEEP static volatile int H_SAVE_REQ = 0; AREK_KEEP static int H_RESUME = 0;
+AREK_KEEP static void (*h_save_cb)(M68 *m, uint32_t pc) = 0;
 static void (*h_sample_cb)(int ch, double t, int value) = 0;
 static ArekPaula H_PAULA;
 /* 1.0.93 (SWIV, the user 2026-11-18): the host's voices - a second Paula of four channels that only sounds. A game's hook
@@ -1242,6 +1250,7 @@ void tick_hook(M68 *m, uint32_t pc, uint32_t clocks) {
 #ifdef AREK_TICK_UNIT
     const uint8_t *(*unit)(uint32_t, const uint16_t **, const uint8_t **) = BUS_UNIT;   /* 1.7.5: a handler taken below ticks its own */
 #endif
+    if (H_RESUME) { H_RESUME = 0; goto resumed; }   /* 1.17.0: a loaded state stands behind this instruction's boundary */
     h_boundary();
     H_PC = pc; H_TICKS++;
     while (H_JDEPTH && (int)((m->srhi >> 8) & 7) < H_JLEV[H_JDEPTH - 1]) H_JDEPTH--;   /* a handler entered by a jump is over */
@@ -1258,10 +1267,12 @@ void tick_hook(M68 *m, uint32_t pc, uint32_t clocks) {
         while (H_JDEPTH && (int)((m->srhi >> 8) & 7) < H_JLEV[H_JDEPTH - 1]) H_JDEPTH--;
         if (h_pc_cb) h_pc_cb(m, pc);      /* after the rte the pc is reached again: the breakpoint fires twice */
     }
-    H_OOB_PC = pc;
 #ifdef AREK_TICK_UNIT
     BUS_UNIT = unit;
 #endif
+    if (H_SAVE_REQ && h_save_cb) h_save_cb(m, pc);   /* 1.17.0: the state as it stands here, if pc is a save point */
+resumed:
+    H_OOB_PC = pc;
     arek_glue_insn(pc, clocks);
 }
 

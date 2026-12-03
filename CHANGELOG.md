@@ -7,6 +7,24 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.17.0 (2026-12-03)
+
+- The game's state as a block of bytes: `engine_save` / `engine_load` and `arek host engine --save-pc ADDR` (Alien
+  Breed Tower Assault: a page's save state / load state). The state is every static variable of the engine's
+  translation unit as it stands - the translation, the kit's models in the middle of a frame, the project's own
+  file - collected by sections (`arek_state.h`, `#pragma clang section`), plus the registers; no list of variables,
+  no format per model. It is taken when the game's main context is about to run the instruction at a save point (the
+  entry of a translated routine, e.g. the head of the main loop) and put back with the engine stopped; `engine_run`
+  then enters that routine and its first tick goes on where the state was taken. `AREK_KEEP` keeps a variable out
+  (the disk images; a project's pointers to malloc'ed memory). A state belongs to one build (`engine_save_id`, a hash
+  of the engine's object) and in WebAssembly is valid in every session of that file; the threaded builds only
+  (`--thread`, `--native`, `--lib`), clang only - elsewhere `engine_save` answers -1 and nothing changes. The
+  WebAssembly build finds the region in the engine's object file (`host.wasm_state_region`) and does not grow by it.
+  Measured: the synthetic test natively and in WebAssembly (the same instance and a new one) - frame number, memory,
+  picture and samples of the uninterrupted run; Tower Assault's level engine from the project's states - four levels
+  natively (300 frames behind the state: memory, picture, 1.15 MB of samples equal), two in WebAssembly, and 3 000
+  frames without a request with 1.16.3's hash. docs/HOST.md "The game's state as a block of bytes".
+
 ## 1.16.3 (2026-12-03)
 
 - The Copper's words as it read them in a frame (Shadow of the Beast III, KIT-GAP G18). A page that draws frame n

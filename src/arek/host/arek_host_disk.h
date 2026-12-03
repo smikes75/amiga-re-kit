@@ -21,9 +21,14 @@
 #define AHD_DISKS 4
 #endif
 #define AHD_SECTOR 512
-static uint8_t *AHD_IMG[AHD_DISKS]; static long AHD_LEN[AHD_DISKS];
+#ifndef AREK_KEEP
+#define AREK_KEEP
+#endif
+/* 1.17.0: the images are the page's (malloc'ed copies) and not part of a saved state (arek_state.h): a loaded state
+ * finds the disks the page has set */
+AREK_KEEP static uint8_t *AHD_IMG[AHD_DISKS]; AREK_KEEP static long AHD_LEN[AHD_DISKS];
 static long AHD_READS = 0, AHD_FAIL = 0; static int AHD_LAST_DISK = -1; static long AHD_LAST_SEC = 0; static int AHD_LAST_N = 0;
-static unsigned AHD_GEN[AHD_DISKS];   /* 1.4.0 (ABTA G5): counts the images set in each slot - the floppy model sees a disk change */
+AREK_KEEP static unsigned AHD_GEN[AHD_DISKS];   /* 1.4.0 (ABTA G5): counts the images set in each slot - the floppy model sees a disk change */
 static int ahd_set(int n, const uint8_t *p, long len) {
     if (n < 0 || n >= AHD_DISKS || len < 0) return -1;
     AHD_GEN[n]++;

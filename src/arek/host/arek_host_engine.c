@@ -42,6 +42,23 @@
 #if defined(ENGINE_ASYNC) && !defined(__EMSCRIPTEN__) && !defined(ENGINE_THREAD)
 #error "ENGINE_ASYNC is the Emscripten ASYNCIFY build; natively build a library with -DENGINE_LIB (arek host engine --lib)"
 #endif
+#ifdef ENGINE_THREAD
+#include <pthread.h>
+#include <time.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/threading.h>
+#endif
+#endif
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+/* 1.17.0: the engine's STATE (engine_save / engine_load) - every variable the translation, the kit's models and the
+ * project's file define from here to AREK_STATE_OFF (arek_state.h; with -DAREK_STATE=1 and clang, else nothing changes) */
+#include "arek_state.h"
+AREK_STATE_ON
+#ifdef AREK_STATE_ACTIVE
+char AREK_ST_ANCHOR = 1;                                   /* WebAssembly: the region is one data segment of this object - the build finds it by this symbol */
+#endif
 #include "arek_host_pre.h"
 #define UNKNOWN_HOOK 1
 #define OVERLAY_HOOK 1
@@ -61,13 +78,6 @@ struct M68; void host_wait_loop(uint32_t pc, uint32_t addr);
 #endif
 #include "arek_host.h"
 #include "arek_host_disk.h"
-#ifdef ENGINE_THREAD
-#include <pthread.h>
-#include <time.h>
-#ifdef __EMSCRIPTEN__
-#include <emscripten/threading.h>
-#endif
-#endif
 #ifndef HOST_ENTRY
 #error "define HOST_ENTRY (the translated routine the run starts in, e.g. f_c01c72)"
 #endif
@@ -75,8 +85,8 @@ void HOST_ENTRY(M68 *m);
 #ifdef ENGINE_SRC
 #include ENGINE_SRC
 #endif
+AREK_STATE_OFF                                             /* the engine's own variables below are the page's side: not state */
 #ifdef __EMSCRIPTEN__
-#include <emscripten.h>
 #define API EMSCRIPTEN_KEEPALIVE
 #else
 #define API
@@ -91,8 +101,8 @@ static int16_t G_AUD[G_AUDN * 2]; static int G_AW = 0;
 static volatile int G_DONE = 0, G_ALLOW = 0, G_END = 0, G_WAIT = 0; static volatile uint32_t G_ERR = 0;
 static volatile int32_t G_AWT = 0, G_ARD = -1, G_ALOW = 0; static int G_HASHON = 0;
 static void g_hash_now(void);   /* samples written (stereo frames), read by the worklet (-1 = none), the low mark */
-static M68 E_M; static uint32_t E_ENTRY = 0;
-static int E_KEYS = 0, E_KEYS2 = -1, E_KEYMODE = 0, E_KBD = 0;   /* E_KBD (1.0.66): raw keys through the host's keyboard */
+static M68 E_M; static uint32_t E_ENTRY = 0, E_RESUME_PC = 0;   /* E_RESUME_PC (1.17.0): engine_load - the run goes on at this routine, not at HOST_ENTRY */
+static int E_KEYS = 0, E_KEYS2 = -1, E_KEYMODE = 0, E_KBD = 0, E_KEYBASE = 0;   /* E_KBD (1.0.66): raw keys through the host's keyboard */
 /* 1.0.43: raw keys wait in a ring, one is given to the game per frame (the keyboard handshake needs that pace). The
  * single slot before lost the first of two events inside one game frame - a press and its release within 20 ms left
  * only the release, a lost release was a key held for good. The page writes (E_KQ_W), the game's side reads (E_KQ_R). */
@@ -156,7 +166,7 @@ void host_wait_loop(uint32_t pc, uint32_t addr) {
 /* inputs at the start of a frame: keys bits 1 R 2 L 4 U 8 D 16 F on port 1 (JOY1DAT, fire = CIA-A PRA bit 7), keys2 on
  * port 0 (-1 = none); a raw key as the keyboard sends it (~((code << 1) | released) into SDR, SP in ICR) */
 static void e_apply_keys(void) {
-    if (E_KEYMODE == 1) E_KEYS = ((G_DONE - 1) / 40) % 2 ? 4 : 1;   /* the check's pattern (arek_host_engine_check.js) */
+    if (E_KEYMODE == 1) E_KEYS = ((G_DONE + E_KEYBASE - 1) / 40) % 2 ? 4 : 1;   /* the check's pattern (arek_host_engine_check.js); E_KEYBASE (1.17.0): the frames before a loaded state, the pattern goes on */
     int k = E_KEYS, r = k & 1, l = (k >> 1) & 1, u = (k >> 2) & 1, d = (k >> 3) & 1, f = (k >> 4) & 1;
     H_JOY1 = (uint16_t)((r << 1) | (r ^ d) | (l << 9) | ((l ^ u) << 8));
     H_CIAA_PRA = (uint8_t)((H_CIAA_PRA & 0x7f) | (f ? 0 : 0x80));
@@ -183,6 +193,7 @@ static volatile double E_MIX[HOST_AUD_GROUPS];               /* 1.0.93: engine_a
 static volatile uint64_t E_MIX_PEND = 0;
 static volatile double E_BASE = 1; static volatile int E_BASE_PEND = 0;   /* 1.0.94: engine_aud_mix(-1, level) */
 static uint64_t G_AUDH = 1469598103934665603ULL; static long G_AUDS = 0; static int G_AUDHASH = 0;   /* 1.0.93: --audhash */
+static int E_SAVE_AT = -1; int engine_save(void);          /* 1.17.0: the native check's --save F - asked when F frames are done */
 static FILE *G_AUDOUT = 0;                                /* 1.0.93: --audout FILE - every sample, stereo int16 little-endian */
 static volatile int E_CPU_PEND = 0, E_DAC_PEND = 0, E_PIC_PEND = 0;   /* E_DAC_PEND: 1 = the Amiga's converter, 2 = the monitor; E_PIC_PEND: 1 = picture on, 2 = off */
 static void e_frame_start(void) { e_apply_keys(); if (E_CPU_PEND) { H_CPU_NUM = E_CPU_PEND; E_CPU_PEND = 0; }
@@ -208,6 +219,7 @@ static void e_frame_done(void) {
     ENGINE_FRAME_RECORD(n);                               /* 1.0.16: the project's record of frame n (a scene record for wb-scene) into
                                                              its own ring slot n % engine_nfr(), BEFORE the frame is published */
 #endif
+    if (E_SAVE_AT >= 0 && n + 1 >= E_SAVE_AT) { E_SAVE_AT = -1; engine_save(); }
     __atomic_store_n(&G_DONE, n + 1, __ATOMIC_SEQ_CST);  /* the game sleeps at its next wait loop (a thread: here) */
 #ifdef ENGINE_THREAD
     g_pace();
@@ -243,7 +255,7 @@ API int engine_init(const uint8_t *p, int n) {
     unsigned cia[16]; int ncia = 0;
     while (ncia < 16 && sscanf(st + k, "%x%n", &cia[ncia], &used) == 1) { ncia++; k += used; }
     sr_set(&E_M, sr, 1); H_INTREQ = (uint16_t)intreq; H_LED_OFF = (pra >> 1) & 1;
-    E_ENTRY = entry;
+    E_ENTRY = entry; E_RESUME_PC = 0; H_RESUME = 0; H_SAVE_REQ = 0;
     H_LOF0 = -1; H_CLOCK0 = -1; host_lof_state(st); host_clock_state(st);   /* 1.5.3: the captured field and master clock (before host_init) */
     host_init(t0);
     if (ncia == 16) host_cia_state(cia);
@@ -260,12 +272,121 @@ API int engine_init(const uint8_t *p, int n) {
     __atomic_store_n(&G_AWT, 0, __ATOMIC_SEQ_CST); __atomic_store_n(&G_ARD, -1, __ATOMIC_SEQ_CST);   /* with G_AW: the worklet's place is count % n */
     return 0;
 }
+/* 1.17.0: what the page counts starts anew behind engine_load, as behind engine_init */
+__attribute__((unused)) static void e_page_reset(void) {
+    G_DONE = 0; G_END = 0; G_WAIT = 0; G_ERR = 0; G_AW = 0; E_KQ_R = 0; E_KQ_W = 0;
+    __atomic_store_n(&G_AWT, 0, __ATOMIC_SEQ_CST); __atomic_store_n(&G_ARD, -1, __ATOMIC_SEQ_CST);
+}
 API int engine_set_disk(int n, const uint8_t *p, int len) { return ahd_set(n, p, len); }
+
+/* ---- 1.17.0 (Alien Breed Tower Assault): the game's state as a block of bytes ----
+ * engine_save() asks; the engine takes the state the next time the game's main context reaches a save point - an address
+ * of ENGINE_SAVE_PCS (arek host engine --save-pc), a routine's entry the translation can be entered at - and
+ * engine_saved() gives the block's size (engine_save_data, engine_save_free). The block is every variable of the state
+ * region as it stood (arek_state.h: the 68000, the memory, every model of the kit in the middle of whatever it was doing,
+ * the project's own) and the registers; the disk images are not in it. engine_load(block) while the engine is stopped
+ * (engine_stop, engine_parked) puts it all back; engine_run goes on in the save point's routine, the tick of its first
+ * instruction behind the boundary where the state was taken, with an empty native stack - the 68000's stack says where
+ * the routine returns to (ENGINE_DYNAMIC). What the page counts starts anew as after engine_init (engine_done from 0,
+ * the sound ring from its start). A state belongs to one build of the engine: another build refuses it (-2). Natively
+ * a state is valid in the process that made it (the variables hold addresses); in WebAssembly in every session of the
+ * same engine_mt.wasm. Not in the coroutine build, not with tasks (AREK_RESUME), not without clang: engine_save -1. */
+#if defined(AREK_STATE_ACTIVE) && defined(ENGINE_SAVE_PCS) && !defined(AREK_RESUME)
+#define ENGINE_SAVE_ON 1
+static const uint32_t E_SAVE_PCS[] = { ENGINE_SAVE_PCS };
+#if defined(__EMSCRIPTEN__) || defined(__wasm__)
+extern const unsigned AREK_ST_OFF, AREK_ST_SIZE;           /* arek_state_tab.c: the build writes it from this file's object (the anchor's place in its segment, the segment's size) */
+extern const unsigned long long AREK_ST_BUILD;             /* ... and the object's hash: the same sources built again take the same states */
+#define E_BUILD_SEED (&AREK_ST_BUILD), sizeof AREK_ST_BUILD
+static int e_ranges(char **lo, size_t *len) { lo[0] = &AREK_ST_ANCHOR - AREK_ST_OFF; len[0] = AREK_ST_SIZE; return 1; }
+#elif defined(__APPLE__)
+extern char E_SB0[] __asm("section$start$__DATA$arek_sb"), E_SB1[] __asm("section$end$__DATA$arek_sb");
+extern char E_SD0[] __asm("section$start$__DATA$arek_sd"), E_SD1[] __asm("section$end$__DATA$arek_sd");
+static int e_ranges(char **lo, size_t *len) { lo[0] = E_SB0; len[0] = (size_t)(E_SB1 - E_SB0); lo[1] = E_SD0; len[1] = (size_t)(E_SD1 - E_SD0); return 2; }
+#else
+extern char __start_arek_sb[], __stop_arek_sb[], __start_arek_sd[], __stop_arek_sd[];
+static int e_ranges(char **lo, size_t *len) { lo[0] = __start_arek_sb; len[0] = (size_t)(__stop_arek_sb - __start_arek_sb);
+    lo[1] = __start_arek_sd; len[1] = (size_t)(__stop_arek_sd - __start_arek_sd); return 2; }
+#endif
+#ifndef E_BUILD_SEED
+static const char E_BUILD_AT[] = __DATE__ " " __TIME__;    /* natively a state lives in the process that made it anyway */
+#define E_BUILD_SEED E_BUILD_AT, sizeof E_BUILD_AT
+#endif
+typedef struct { char magic[12]; uint32_t pc, nr, m68, done; uint64_t build, len[2], disk; int64_t frame; } ESaveHead;
+static volatile int E_SAVE_N = 0; static uint8_t *volatile E_SAVE_BUF = 0;
+static uint64_t e_fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = (const uint8_t *)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; } return h; }
+static uint64_t e_build_id(const size_t *len, int nr) {
+    uint64_t h = e_fnv(0xcbf29ce484222325ull, E_BUILD_SEED);
+    for (int i = 0; i < nr; i++) { uint64_t v = len[i]; h = e_fnv(h, &v, sizeof v); }
+    uint32_t m = (uint32_t)sizeof(M68); return e_fnv(h, &m, sizeof m);
+}
+static uint64_t e_disk_id(void) { return AHD_IMG[0] ? e_fnv(0xcbf29ce484222325ull, AHD_IMG[0], (size_t)AHD_LEN[0]) : 0; }
+/* the engine's own thread, at an instruction's boundary (tick_hook): the state as it stands, if this is a save point */
+static void e_save_cb(M68 *m, uint32_t pc) {
+    int hit = 0; for (unsigned i = 0; i < sizeof E_SAVE_PCS / sizeof E_SAVE_PCS[0]; i++) hit |= E_SAVE_PCS[i] == pc;
+    if (!hit || m != &E_M || H_IRQ_DEPTH || H_JDEPTH) return;      /* the main context only: a handler's native frames cannot be made again */
+    H_SAVE_REQ = 0;                                                 /* before the copy: a loaded state does not ask again */
+    char *lo[2]; size_t len[2] = { 0, 0 }; int nr = e_ranges(lo, len);
+    ESaveHead h; memset(&h, 0, sizeof h); memcpy(h.magic, "AREKSAVE1", 10);
+    h.pc = pc; h.nr = (uint32_t)nr; h.m68 = (uint32_t)sizeof(M68); h.build = e_build_id(len, nr); h.len[0] = len[0]; h.len[1] = len[1];
+    h.disk = e_disk_id(); h.frame = (int64_t)(H_FRAME0 + H_FRAME); h.done = (uint32_t)G_DONE;
+    size_t total = sizeof h + sizeof(M68) + len[0] + len[1];
+    uint8_t *b = (uint8_t *)malloc(total); if (!b) return;
+    uint8_t *q = b; memcpy(q, &h, sizeof h); q += sizeof h; memcpy(q, &E_M, sizeof(M68)); q += sizeof(M68);
+    for (int i = 0; i < nr; i++) { char *volatile src = lo[i]; memcpy(q, src, len[i]); q += len[i]; }
+    uint8_t *old = E_SAVE_BUF; E_SAVE_BUF = b; free(old);
+    __atomic_store_n(&E_SAVE_N, (int)total, __ATOMIC_SEQ_CST);
+}
+API int engine_save(void) { __atomic_store_n(&E_SAVE_N, 0, __ATOMIC_SEQ_CST); h_save_cb = e_save_cb; H_SAVE_REQ = 1; return 0; }
+API int engine_saved(void) { return __atomic_load_n(&E_SAVE_N, __ATOMIC_SEQ_CST); }
+API uint8_t *engine_save_data(void) { return E_SAVE_BUF; }
+API void engine_save_free(void) { H_SAVE_REQ = 0; uint8_t *old = E_SAVE_BUF; __atomic_store_n(&E_SAVE_N, 0, __ATOMIC_SEQ_CST); E_SAVE_BUF = 0; free(old); }   /* also takes a request back that no save point has answered */
+/* 16 hex digits that name this build's states (a key for the page's store): a state of another id is refused */
+API const char *engine_save_id(void) { static char id[17]; char *lo[2]; size_t len[2] = { 0, 0 }; int nr = e_ranges(lo, len);
+    snprintf(id, sizeof id, "%016llx", (unsigned long long)e_build_id(len, nr)); return id; }
+/* 0 = loaded; -1 = not a state (or cut off), -2 = a state of another build, -3 = the engine runs (engine_stop first).
+ * The disks are the page's: set them (engine_set_disk, a project's own insert) before engine_run - the drive takes the
+ * image it finds then as the disk that was in it, no disk change. engine_load_disk() = 1 when the image in DF0 is, byte
+ * for byte, the one that was there when the loaded state was taken. */
+static uint64_t E_LOAD_DISK = 0;
+API int engine_load_disk(void) { return E_LOAD_DISK == e_disk_id(); }
+API int engine_load(const uint8_t *p, int n) {
+    ESaveHead h; char *lo[2]; size_t len[2] = { 0, 0 }; int nr = e_ranges(lo, len);
+    if (!p || n < (int)sizeof h) return -1;
+    memcpy(&h, p, sizeof h);
+    if (memcmp(h.magic, "AREKSAVE1", 10)) return -1;
+    if (h.build != e_build_id(len, nr) || h.nr != (uint32_t)nr || h.m68 != sizeof(M68) || h.len[0] != len[0] || h.len[1] != len[1]) return -2;
+    if ((size_t)n != sizeof h + sizeof(M68) + len[0] + len[1]) return -1;
+#ifdef ENGINE_THREAD
+    if (G_RUN && !__atomic_load_n(&G_PARK, __ATOMIC_SEQ_CST)) return -3;
+#endif
+    const uint8_t *q = p + sizeof h; memcpy(&E_M, q, sizeof(M68)); q += sizeof(M68);
+    for (int i = 0; i < nr; i++) { char *volatile dst = lo[i]; memcpy(dst, q, len[i]); q += len[i]; }
+    H_RESUME = 1; H_SAVE_REQ = 0; h_save_cb = e_save_cb; E_RESUME_PC = h.pc;
+#ifdef JMP_TO
+    JMP_LOOP = 0; JMP_PEND = 0;                        /* the runtime's jump loop mirrors the native stack, which is empty now */
+#endif
+#ifdef HOST_FLOPPY
+    HFL.gen_on = 0; HFL.tvalid = 0;                    /* the image the drive finds in DF0 when it next looks is the disk that was in it: no disk change, the track encoded again */
+#endif
+    e_page_reset(); E_LOAD_DISK = h.disk;
+    return 0;
+}
+#else
+API int engine_save(void) { return -1; }
+API int engine_saved(void) { return 0; }
+API uint8_t *engine_save_data(void) { return 0; }
+API void engine_save_free(void) {}
+API const char *engine_save_id(void) { return ""; }
+API int engine_load_disk(void) { return 0; }
+API int engine_load(const uint8_t *p, int n) { (void)p; (void)n; return -4; }
+#endif
 static void g_game(void) {
 #ifdef AREK_RESUME
     TASK_RUN(&E_M, HOST_ENTRY(&E_M), H_IRQ_DEPTH = 0);
 #else
-    HOST_ENTRY(&E_M);
+    { uint32_t rp = E_RESUME_PC; E_RESUME_PC = 0;
+      if (rp) call_addr(&E_M, rp); else HOST_ENTRY(&E_M); }  /* 1.17.0: a loaded state - the routine of its save point, its first tick goes on behind the boundary (H_RESUME) */
 #endif
 #ifdef ENGINE_DYNAMIC
     for (;;) { uint32_t next = ((uint32_t)rd16_raw(E_M.a[7] - 4) << 16) | rd16_raw(E_M.a[7] - 2); call_addr(&E_M, next); }
@@ -436,6 +557,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--keyboard")) E_KBD = 1;   /* 1.0.66: --key events through the host's keyboard */
         else if (!strcmp(argv[i], "--key") && i + 1 < argc) { int code = 0, down = 1; sscanf(argv[++i], "%x:%d", &code, &down); engine_key(code, down); }   /* 1.0.43: a raw key event before the run (repeat) */
         else if (!strcmp(argv[i], "--twice")) twice = 1;       /* 1.0.43: the run, then a restart from the same state and the run again: two lines, the same hash */
+        else if (!strcmp(argv[i], "--save") && i + 1 < argc) E_SAVE_AT = atoi(argv[++i]);   /* 1.17.0: engine_save when so many frames are done; behind the run the state is put back and the rest runs again: `first` and `again` must be the same line */
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
         else if (!strcmp(argv[i], "--no-picture")) ARD_PICTURE = 0;   /* 1.0.86: engine_picture(0) from the first frame (the hash: chip RAM only) */
@@ -461,6 +583,30 @@ int main(int argc, char **argv) {
     }
 #endif
     if (G_ERR) fprintf(stderr, "unknown routine %06x\n", G_ERR);
+#ifdef ENGINE_SAVE_ON
+    if (engine_saved()) {                                   /* --save: the state back, the frames behind it again */
+        ESaveHead sh; memcpy(&sh, engine_save_data(), sizeof sh);
+        printf("saved %d bytes at pc %06x frame %lld after %u frames id %s\n", engine_saved(), (unsigned)sh.pc, (long long)sh.frame, (unsigned)sh.done, engine_save_id());
+        printf("first frame %ld hash %s rgb %016llx audio %ld\n", G_FR[(G_DONE - 1) % G_NFR].frame, engine_hash_hex(), (unsigned long long)e_fnv(1, ARD_RGB, sizeof ARD_RGB), G_AUDS);
+        int left = nframes - (int)sh.done, n = engine_saved(); uint8_t *copy = (uint8_t *)malloc((size_t)n); memcpy(copy, engine_save_data(), (size_t)n); engine_save_free();
+#ifdef ENGINE_THREAD
+        engine_stop(); for (int i = 0; i < 100000 && !engine_parked(); i++) { struct timespec ts = { 0, 1000000 }; nanosleep(&ts, 0); }
+#endif
+        memset(MEM, 0x55, MEMSZ); memset(ARD_RGB, 0, sizeof ARD_RGB); H_FRAME = -7;   /* whatever stood there is gone */
+        int lr = engine_load(copy, n); if (lr < 0) { fprintf(stderr, "engine_load %d\n", lr); return 4; }
+        lr = !engine_load_disk(); E_KEYBASE = (int)sh.done;
+        G_HASHON = 1;
+#ifdef ENGINE_THREAD
+        if (engine_run()) { fprintf(stderr, "engine_run failed\n"); return 2; }
+        for (int f = 0; f < left; f++) { engine_allow(f + 1);
+            for (int i = 0; i < 100000 && engine_done() < f + 1 && !G_ERR; i++) { struct timespec ts = { 0, 1000000 }; nanosleep(&ts, 0); }
+            if (engine_done() < f + 1) { fprintf(stderr, "frame %d never came (loaded)\n", f + 1); return 3; } }
+#else
+        G_ALLOW = left; if (!setjmp(G_STOPJ)) engine_run();
+#endif
+        printf("again frame %ld hash %s rgb %016llx audio %ld load %d\n", G_DONE ? G_FR[(G_DONE - 1) % G_NFR].frame : -1L, engine_hash_hex(), (unsigned long long)e_fnv(1, ARD_RGB, sizeof ARD_RGB), G_AUDS, lr);
+    }
+#endif
     printf("frames %d frame %ld hash %s\n", G_DONE, G_DONE ? G_FR[(G_DONE - 1) % G_NFR].frame : -1L, engine_hash_hex());
     if (G_AUDHASH) printf("audio %ld samples hash %016llx limit %.4f\n", G_AUDS, (unsigned long long)G_AUDH, ARA_LIMIT_MIN);
     if (G_AUDOUT) fclose(G_AUDOUT);

@@ -304,6 +304,94 @@ Emscripten ASYNCIFY build only; natively it stops with an error naming `ENGINE_L
 wasm page's in every frame. The macOS linker's note "reducing alignment of section __DATA,__common"
 does not change the result.
 
+### The game's state as a block of bytes: `--save-pc`, `engine_save`, `engine_load` (1.17.0)
+
+A page's "save state / load state" (Alien Breed Tower Assault). A translated game keeps everything in static
+variables - the 68000's registers, the memory, every model of the kit in the middle of whatever it is doing, the
+project's own hooks. A state is those variables as they stand, byte for byte: no list of them and no format per
+model. `arek_state.h` marks the region (`AREK_STATE_ON` ... `AREK_STATE_OFF` around the translation, the kit's
+headers and the project's `--src` file in `arek_host_engine.c`): every variable defined in it - file scope or
+`static` inside a function, initialised or not - goes into sections of its own (`#pragma clang section`), and the
+engine copies the sections out and back. Constants stay where they are. Outside the region: the engine's own
+variables (what the page counts, the sound ring, the pending requests) and whatever is marked `AREK_KEEP` - the
+disk images (`AHD_IMG`: malloc'ed copies of the visitor's files, never part of a state) and the bus glue's scratch
+buffer.
+
+```
+arek host engine web/eng --game game.c --l3 ... --entry ... --thread --save-pc c00abc --run
+#   -> state region: 23863056 bytes (a saved state is that and the registers); build 9e94a16bc5602396
+```
+
+`--save-pc ADDR` (repeatable, or with commas): a **save point** - the entry of a translated routine that the game's
+main context passes while it can be saved, typically the head of its main loop. Clang only (Emscripten is clang),
+with the game in its own thread: `--thread`, `--native`, `--lib`. The coroutine build (ASYNCIFY), a translation with
+tasks (`--resume`) and other compilers build as before and `engine_save()` answers -1. Without `--save-pc` nothing
+changes: the same sections, the same code.
+
+The state is taken in `tick_hook`: when the page has asked and the game's main context - no interrupt handler
+running - is about to execute the instruction at a save point, behind that boundary's events and the interrupts
+taken there. Anywhere in a frame: the beam, the Copper, a blit, the drive and Paula are in the block as they stand.
+`engine_load` puts the variables back and `engine_run` calls the save point's routine; its first `tick_hook` goes on
+exactly where the state was taken. The native stack is empty then, so only the 68000's stack says where that routine
+returns to: when it does, the engine does what it does when its entry returns - the run ends, or with `--dynamic` it
+goes on at the return address, which has to be a translated entry. A main loop that never returns needs neither.
+
+The page's side (all calls are in `ENGINE_API`; `-1` from `engine_save` = this build has none):
+
+```
+M._engine_save();                                   // ask. The frames go on.
+// ... once M._engine_saved() > 0 (the block's size; a save point was reached):
+block = M.HEAPU8.slice(M._engine_save_data(), M._engine_save_data() + M._engine_saved());
+M._engine_save_free();                              // also takes back a request no save point has answered
+id = M._engine_save_id();                           // 16 hex digits (a C string): the key of this build's states
+
+// later - in this session, or in a new one of the same engine_mt.wasm behind engine_init(state):
+M._engine_stop();  /* wait for */ M._engine_parked();          // not in a new session: nothing runs yet
+p = M._engine_alloc(block.length); M.HEAPU8.set(block, p);
+r = M._engine_load(p, block.length);                // 0; -1 not a state / cut off, -2 another build's, -3 the engine runs
+// the disks (engine_set_disk, a project's own insert) - the drive takes what it finds as the disk that was in it
+M._engine_load_disk();                              // 1: DF0's image is, byte for byte, the one of the save
+M._engine_allow(0); M._engine_run();                // engine_done() counts from 0 again, the sound ring from its start
+```
+
+What a page does behind a load: set its own settings again (`engine_picture`, `engine_dac`, the mixer, the CPU
+speed - they are state as they stood at the save), release the keys the visitor does not hold (a key held at the
+save is held in the game), and start its own frame bookkeeping anew (the frame numbers of `engine_done` restart;
+`engine_fr_frame` goes on). A request stays open until a save point comes: in a menu or a loader that never passes
+one, `engine_saved()` stays 0 - give up with `engine_save_free()`.
+
+A project's own variables (its `--src` file, files its translation includes) are in the state without a line of
+code. The exception is a pointer to malloc'ed memory - it would come back pointing at a block of another session:
+mark it `AREK_KEEP` (the macro is defined before the translation is included) and set it again behind
+`engine_load`. Function pointers and pointers to other static variables are fine: in WebAssembly they are the same
+numbers in every session of one file.
+
+A state belongs to one build. `engine_save_id` is a hash of the engine's object file and of the region's size: the
+same sources built again by the same compiler take the same states, anything else is refused (-2). Natively a state
+is valid in the process that made it (the variables hold addresses). The block is the region and 168 bytes (a head and the registers) - 5.0 MB
+for the synthetic test, 23.9 MB for Tower Assault with its scene recorder and atlas - mostly zeros: a page may
+compress it (`CompressionStream`) before it stores it.
+
+The WebAssembly build with save points is made in steps (`engine_build`): `arek_host_engine.c` alone into
+`OUT/obj/arek_host_engine.o`; `OUT/arek_state_tab.c` from that object (`host.wasm_state_region`: clang puts all
+variables under the pragma of a WebAssembly object into one data segment, which the linker moves as a whole - the
+region is found by one symbol's place in it; the build stops when the object does not look like that); the link. The
+linked file does not grow by the region (3.6 MB for Tower Assault). Natively the linker gives the sections' bounds.
+
+Measured. The synthetic test (`tests/test_host_engine_save.py`: a loop that never waits, a subroutine, Paula
+playing, a colour written all through the frame): the state taken in the middle of a frame, natively with and
+without a thread - the run behind the load has the frame number, the memory, the picture and the samples of the run
+that was never interrupted; in WebAssembly the same in the instance that saved and in a new instance of the same
+file; a cut block, another build and a running engine are refused; a subroutine as the save point returns through
+`--dynamic`, and without it the run ends there. Tower Assault (the project's level states and sources, read-only;
+the kit session's scratch builds; save point $C00ABC, the head of the level's main loop): natively four levels
+(states V05, V20, V33, V48; the state taken after 300 frames, 300 more behind it, the check's joystick pattern) -
+memory, picture and 1.15 MB of samples equal to the uninterrupted run's; level 1 (V01) the same from frames 2 and
+100, and no state at all between frames 300 and 600 of that input, where the game is not in its main loop. In
+WebAssembly (node, V05 and V33, the state after 60 frames, 140 behind it): the same frame, memory and sound in the
+saving instance and in a new one. 3 000 frames of V05 without a request: the hash of 1.16.3, with and without
+`--save-pc`.
+
 ## Measured
 
 - Alien Breed II (2026-10-26, the project the host comes from): the loop step with this host 745/745

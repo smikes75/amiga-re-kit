@@ -633,11 +633,12 @@ def cmd_host(a):
         return
     if a.what == 'engine':
         if not (a.game and a.l3 and a.entry):
-            raise ValueError('arek host engine OUT_DIR --game game.c --l3 f_xxxxxx --entry f_xxxxxx [--native | --lib [--target T]] [--dynamic] [--ovl F] [--src F] [--run]')
+            raise ValueError('arek host engine OUT_DIR --game game.c --l3 f_xxxxxx --entry f_xxxxxx [--native | --lib [--target T]] [--dynamic] [--ovl F] [--src F] [--save-pc ADDR] [--run]')
         if a.target_triple and not a.lib:
             raise ValueError('--target is for --lib (a static library for an app)')
         if a.lib:
-            kw = dict(cc=a.cc, dynamic=a.dynamic, ovl=a.ovl, src=a.src, includes=a.include or (), defines=a.define or (), extra=a.extra or ())
+            kw = dict(cc=a.cc, dynamic=a.dynamic, ovl=a.ovl, src=a.src, includes=a.include or (), defines=a.define or (), extra=a.extra or (),
+                      save_pcs=a.save_pc or ())
             if a.run:
                 cmds = host.engine_build(a.target, a.game, a.l3, a.entry, lib=True, target=a.target_triple, **kw)
                 print('built: %s + %s' % (os.path.join(a.target, 'libarek_engine.a'), os.path.join(a.target, 'arek_engine.h')))
@@ -647,12 +648,20 @@ def cmd_host(a):
                 print(' '.join(shlex.quote(x) for x in cmd))
             return
         kw = dict(cc=a.cc, native=a.native, dynamic=a.dynamic, ovl=a.ovl, src=a.src, includes=a.include or (), defines=a.define or (),
-                  export=a.export, extra=a.extra or (), thread=a.thread)
+                  export=a.export, extra=a.extra or (), thread=a.thread, save_pcs=a.save_pc or ())
+        if a.save_pc and not a.native and not a.thread:
+            print('note: --save-pc needs the game in its own thread (--thread, --native or --lib): the coroutine build has no engine_save')
         if a.run:
             cmd = host.engine_build(a.target, a.game, a.l3, a.entry, **kw)
             print('built: ' + os.path.join(a.target, ('arek_host_engine_mt' if a.thread else 'arek_host_engine') if a.native else ('engine_mt.js' if a.thread else 'engine.js')))
+            if host.engine_state_staged(**kw):
+                r = host.wasm_state_region(os.path.join(a.target, host.STATE_OBJ))
+                print('state region: %d bytes (a saved state is that and the registers); build %s' % (r['size'], r['build']))
         else:
             cmd = host.engine_command(a.target, a.game, a.l3, a.entry, **kw)
+            if host.engine_state_staged(**kw):          # 1.17.0: made in steps - the object, where its state lies (--run writes it), the link
+                print(' '.join(shlex.quote(x) for x in host.engine_state_compile(a.target, a.game, a.l3, a.entry, **kw)))
+                print('# %s: written by --run from the object (where the state region lies in it)' % os.path.join(a.target, host.STATE_TAB))
         print(' '.join(shlex.quote(x) for x in cmd))
         return
     raise ValueError('arek host copy DIR | state CAPTURE OUT | pack STATE OUT.bin | boot STATE OUT --reads LOG --disk ADF | engine OUT_DIR --game ... --l3 ... --entry ...')
@@ -1482,6 +1491,9 @@ def build_parser():
     s.add_argument('--src', help='engine: the project file with its extern routines and hooks (ENGINE_SRC)')
     s.add_argument('--include', action='append', help='engine: an include folder (repeatable)')
     s.add_argument('--define', action='append', help='engine: a NAME=VALUE for the compiler (repeatable)')
+    s.add_argument('--save-pc', action='append', metavar='ADDR',
+                   help='engine: a save point of engine_save / engine_load (hex; repeatable or with commas) - the entry of a translated '
+                        'routine the game\'s main context passes, e.g. the head of its main loop (clang; --thread, --native or --lib)')
     s.add_argument('--cc', help='engine: the compiler (emcc / cc)')
     s.add_argument('--export', default='ArekEngine', help='engine: the module factory name (EXPORT_NAME)')
     s.add_argument('--extra', action='append', help='engine: an extra compiler argument (repeatable)')
