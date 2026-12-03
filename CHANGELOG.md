@@ -7,6 +7,26 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.13.6 (2026-12-03)
+
+- A sprite starts and stops where its registers are written (Shadow of the Beast III, KIT-GAP G13). Agnus compares
+  VSTART / VSTOP with the line when SPRxPOS / SPRxCTL are written, and sets the sprites' DMA for the line to come
+  near the end of the line before (vAmiga: setSPRxPOS / setSPRxCTL, and the event in cycle $E1 - $DF among the
+  writes, a word arrives two cycles behind its write). Both renderers did it at the line's start, the bus model has
+  had the rule since 1.11.2. The game's Copper sets its parallax sprites up on the line they start and rewrites them
+  four or five times a line: a sprite set up that way was never fetched (the mountains and clouds of every world),
+  and a CTL written behind the update fetched one more row on the old VSTOP line. Measured on the game's five
+  worlds, four pictures each, against the original's: 2 200 - 10 800 pixels a picture differed, now none. No need
+  to translate again - copy the host library and build the host.
+- A capture holds BPL1MOD / BPL2MOD (KIT-GAP G14). vAmiga's register dump does not print them, creg.bin held 0, and
+  a game that sets a modulo once from the CPU drew from a state with the wrong one (the game's agent patched $0052
+  in by hand). `arek trace run --capture-at` and `arek bpstate` log the two registers' writes over the run
+  (VAHL_REGLOG / VAHL_REGLOG_REGS, no new emulator build) and take the last one before the stop; cpu.json names
+  them in `regs_logged`. With `--reglog` the user's log is used and the two registers are taken out of it again.
+  Capture again - an older cpu.json cannot be completed.
+- `--capture-at` with `--at-frames` wrote the beam of the first `--at` into cpu.json (KIT-GAP G12): the stop's state
+  is read from the stop's own dump only (`bpstate.stop_output`).
+
 ## 1.13.5 (2026-12-03)
 
 - clr and Scc on a CIA register read before they write (Shadow of the Beast III, KIT-GAP G11). The 68000 reads the

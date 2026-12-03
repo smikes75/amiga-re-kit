@@ -152,7 +152,11 @@ The rules the Alien Breed II project and `arek selftest display` measured, in bo
   (measured for BPLCON1 $88 $FF $99 $77 $33 $11 against `VAHL_SHOTS`);
 - the sprites' DMA as vAmiga's Agnus and Denise do it: on line 25 (with sprite DMA on) VSTOP of
   every sprite is forced to 25, so its control words are fetched; VSTART turns the data DMA on,
-  VSTOP off; the words are taken in the sprite's slots of the line ($15 + 4n: POS or the first
+  VSTOP off - decided for the line to come near the end of the line before (vAmiga's event in cycle
+  $E1; $DF among the writes, a word arrives two cycles behind its write), and again at every write
+  to SPRxPOS / SPRxCTL (1.13.6: a sprite the Copper sets up on its first line, before its slots, is
+  fetched on that line; a CTL written behind the update does not take a stop back); the words are
+  taken in the sprite's slots of the line ($15 + 4n: POS or the first
   data word, $17 + 4n: CTL or the second; lines 25-310) after the Copper's writes before them
   (a DMACON write at the start of the line counts for its slots); a data word arms Denise, a CTL
   word (by DMA or a register write) disarms it;

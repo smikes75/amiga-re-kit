@@ -176,6 +176,13 @@ def render(ram, cop1lc=None, chips=None, colors=None, regs=None, lines=LINES, cd
             elif kind == 2:                             # a CTL write sets VSTOP and disarms Denise
                 s.ctl, s.armed = v, False
                 s.vstop = (v >> 8) | ((v >> 1) & 1) << 8
+            if kind < 4:                                # 1.13.6: Agnus compares at the write (vAmiga setSPRxPOS / setSPRxCTL)
+                vv = line if cck + 2 < 0xe1 else line + 1
+                if vv > VBLANK_END:
+                    if s.vstart() == vv:
+                        s.dma = True
+                    if s.vstop == vv:
+                        s.dma = False
             elif kind == 4:                             # 1.0.69: a write to SPRxDATA arms Denise with that word
                 s.da, s.armed = v, True
             else:                                       # SPRxDATB
@@ -292,7 +299,7 @@ def render(ram, cop1lc=None, chips=None, colors=None, regs=None, lines=LINES, cd
     for v in range(lines):
         # sprites as vAmiga's Agnus and Denise do them: at the end of vertical blank (line 25, with sprite
         # DMA on) VSTOP of every sprite is forced to 25, so its control words are fetched; VSTART turns the
-        # data DMA on, VSTOP off (the line's state is set before its slots); in the first slot of a sprite
+        # data DMA on, VSTOP off (1.13.6: near the end of the line before, and at a POS / CTL write); in the first slot of a sprite
         # ($15 + 4n) one at VSTOP fetches POS, otherwise with DMA on a data word (which arms Denise), in the
         # second ($17 + 4n) CTL (which disarms Denise) or the second data word. The slots are taken in the
         # line's order, after the Copper's writes before them (a DMACON write at the line start counts for
@@ -303,17 +310,18 @@ def render(ram, cop1lc=None, chips=None, colors=None, regs=None, lines=LINES, cd
         def sdma():
             dmacon = r[0x096 >> 1]
             return (dmacon & 0x220) == 0x220 if dmacon else True
-        for s in spr:
-            if v == VBLANK_END:
-                if sdma():
-                    s.vstop = VBLANK_END
-            elif v == lines - 1:
-                s.dma = False
-            elif v > VBLANK_END:
-                if v == s.vstart():
-                    s.dma = True
-                if v == s.vstop:
+        def sprite_dma(vn):                             # Agnus's update for line vn: line 25, the last line, VSTART / VSTOP
+            for s in spr:
+                if vn == VBLANK_END:
+                    if sdma():
+                        s.vstop = VBLANK_END
+                elif vn == lines - 1:
                     s.dma = False
+                elif vn > VBLANK_END:
+                    if vn == s.vstart():
+                        s.dma = True
+                    if vn == s.vstop:
+                        s.dma = False
         con0 = r[0x100 >> 1]
         diwstrt, diwstop = r[0x08e >> 1] or 0x2c81, r[0x090 >> 1] or 0x2cc1
         v0, sv = diwstrt >> 8, diwstop >> 8
@@ -327,6 +335,8 @@ def render(ram, cop1lc=None, chips=None, colors=None, regs=None, lines=LINES, cd
         ham = [r[0x180 >> 1] & 0xfff]                   # the HAM chain starts the line at COLOR00
         for c in range(CCKS):
             ddfstrt, ddfstop = r[0x092 >> 1] or 0x38, r[0x094 >> 1] or 0xd0
+            if c == 0xdf:                               # 1.13.6: for the line to come (vAmiga updateSpriteDMA in cycle $E1; a word
+                sprite_dma(v + 1)                       # arrives two cycles behind its write: $DF among the writes) - a later write does not undo it
             if 0x15 <= c <= 0x33 and (c - 0x15) % 2 == 0 and VBLANK_END <= v < lines - 1:  # a sprite's DMA slot
                 k, second = (c - 0x15) // 4, ((c - 0x15) // 2) % 2
                 s = spr[k]

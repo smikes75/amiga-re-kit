@@ -68,6 +68,7 @@ static uint8_t ARD_RGB[ARD_SHOT_W * ARD_SHOT_H * 3];
 static uint8_t ARD_PAL[0x2000][3];
 static int ARD_READY = 0;
 static int ARD_SPRW = -1;                             /* 1.0.70: the last write to a sprite's POS / CTL / DATA / DATB (offset - $140), -1 = none */
+static int ARD_WR_V = -1, ARD_WR_C = 0;                /* 1.13.6: the line and the cycle of the Copper's write being made (-1: a write from outside - the next line to draw) */
 #define ARD_SL_MAX 24                                  /* the sprites of one line: 8 and the ones a mid-line write starts again */
 static int ARD_SPR_FULL = 0;                           /* 1 = sprites as if the bitplanes took no slot; 0 = the slot rule like the emulator */
 static void (*ard_line_cb)(int v) = 0;
@@ -154,6 +155,14 @@ static void ard_write(uint32_t off, uint16_t v) {
         for (int q = 0; q < 2; q++) {
             ArdSprite *s = q ? &ARD_SPRI[(off - 0x140) >> 3] : &ARD_SPR[(off - 0x140) >> 3]; int kind = off & 6;
             if (kind == 0) s->pos = v; else if (kind == 2) { s->ctl = v; s->armed = 0; s->vstop = ARD_VSTOP(s); }   /* a CTL write sets VSTOP, disarms */
+            /* 1.13.6 (Shadow of the Beast III, KIT-GAP G13): Agnus compares at the write (vAmiga setSPRxPOS / setSPRxCTL: the
+             * word arrives two colour clocks behind the write; from cycle $E1 on the line counted is the next one):
+             * VSTART = that line switches the sprite's DMA on at once, VSTOP = that line off. The game's Copper sets its
+             * parallax sprites up with POS / CTL / PT on the very line they start, before their slots: the line's own
+             * update had passed, no data was fetched and nothing drawn - the mountains and clouds of all five worlds
+             * (the bus model has had the rule since 1.11.2) */
+            if (kind < 4) { int wv = ARD_WR_V >= 0 ? ARD_WR_V : ARD_NEXT, wc = ARD_WR_V >= 0 ? ARD_WR_C : 0, vv = wc + 2 < 0xe1 ? wv : wv + 1;
+                if (vv > ARD_VBLANK_END) { if (ARD_VSTART(s) == vv) s->dma = 1; if (s->vstop == vv) s->dma = 0; } }
             else if (kind == 4) { s->da = v; s->armed = 1; } else s->db = v;   /* 1.0.69 (Turrican II KIT-GAP 36): a write to SPRxDATA arms Denise with that word, SPRxDATB sets the other - a Copper that zeroes them behind a DMACON SPREN off leaves no stripe */
         }
         ARD_SPRW = (int)(off - 0x140);                 /* 1.0.70: the line being drawn takes it from the write's pixel on (ard_sprite_change) */
@@ -319,8 +328,8 @@ static int ard_dma(uint16_t bits) { return (ARD_DMACON || ARD_DMACON_KNOWN) ? (A
 static int ard_sdma(void) { return ard_dma(0x220); }   /* sprite DMA: SPREN and DMAEN */
 static int ard_bdma(void) { return ard_dma(0x300); }   /* 1.0.40: bitplane DMA: BPLEN and DMAEN - off: no fetch, the pointers stay, the line shows the background (measured: selftest display, lines $74-$79) */
 static inline uint16_t ard_sprite_word(ArdSprite *s) { uint16_t w = ard_rd(s->pt); s->pt = (s->pt + 2) & 0x1ffffe; return w; }
-/* Agnus sets the sprite's DMA state for line v before the line: line 25 forces VSTOP (with sprite DMA on), the last line
- * stops the DMA, otherwise VSTART starts it and VSTOP stops it */
+/* Agnus sets the sprite's DMA state for line v (1.13.6: near the end of the line before, see ard_line): line 25 forces VSTOP
+ * (with sprite DMA on), the last line stops the DMA, otherwise VSTART starts it and VSTOP stops it */
 static void ard_sprite_line(ArdSprite *s, int v) {
     if (v == ARD_VBLANK_END) { if (ard_sdma()) s->vstop = ARD_VBLANK_END; }
     else if (v == ARD_LAST) s->dma = 0;
@@ -365,7 +374,6 @@ static void ard_line(int v) {
     ArdSpriteLine sl[ARD_SL_MAX]; int ns = 0;
     uint16_t ham = ARD_R[0x180 >> 1] & 0xfff;           /* the HAM chain starts the line at COLOR00 */
     ARD_HR[v] = 0;
-    for (int k = 0; k < 8; k++) { ard_sprite_line(&ARD_SPR[k], v); ard_sprite_line(&ARD_SPRI[k], v); }
     uint16_t con0 = ARD_R[0x100 >> 1];
     int diwstrt = ARD_R[0x08e >> 1] ? ARD_R[0x08e >> 1] : 0x2c81, diwstop = ARD_R[0x090 >> 1] ? ARD_R[0x090 >> 1] : 0x2cc1;
     int v0 = diwstrt >> 8, sv = diwstop >> 8, v1w = sv | ((sv & 0x80) ? 0 : 0x100);
@@ -376,6 +384,12 @@ static void ard_line(int v) {
     static uint16_t words[6][64]; int nw = 0, fetch = 0, fetch_end = 0, nplanes = 0, base[2] = { 0, 0 }, hr = 0;
     for (int c = 0; c < ARD_CCKS; c++) {
         int ddfstrt = ARD_R[0x092 >> 1] ? ARD_R[0x092 >> 1] : 0x38, ddfstop = ARD_R[0x094 >> 1] ? ARD_R[0x094 >> 1] : 0xd0;
+        /* 1.13.6 (Shadow of the Beast III, KIT-GAP G13): Agnus sets the sprites' DMA for the line to come before this line
+         * ends (vAmiga updateSpriteDMA: the event DAS_SDMA in cycle $E1; a register's word arrives two cycles behind
+         * its write, so among the writes it stands at $DF), not at that line's start: a CTL written behind it (the
+         * game: SPR3CTL in cycle $E2 of the line before the sprite's VSTOP, with a later VSTOP) does not take the stop
+         * back - no data is fetched on the old VSTOP line */
+        if (c == 0xdf) for (int k = 0; k < 8; k++) { ard_sprite_line(&ARD_SPR[k], v + 1); ard_sprite_line(&ARD_SPRI[k], v + 1); }
         if (c >= 0x15 && c <= 0x33 && !((c - 0x15) & 1) && v >= ARD_VBLANK_END && v < ARD_LAST) {   /* a sprite's DMA slot */
             int k = (c - 0x15) >> 2, second = ((c - 0x15) >> 1) & 1, sd = ard_sdma();
             ard_sprite_slot(&ARD_SPR[k], v, second, sd && (ARD_SPR_FULL || !(bpl_line && c >= ddfstrt - 1)));
@@ -415,7 +429,7 @@ static void ard_line(int v) {
                 if (hr) busy = ARD_PLANE_AT_HR[(c - ddfstrt) & 3] <= nplanes;
                 else busy = ARD_PLANE_AT[(c - ddfstrt) & 7] <= nplanes;   /* 1.0.70: the even slots no plane takes are the Copper's (0 and 4 always; slot 4 counted as taken below 6 planes before - a MOVE inside the fetch came 2-6 CCK late) */
             }
-            ARD_SPRW = -1; ard_copper(v, c, busy);
+            ARD_SPRW = -1; ARD_WR_V = v; ARD_WR_C = c; ard_copper(v, c, busy); ARD_WR_V = -1;
             if (ARD_SPRW >= 0 && c >= 0x34) ns = ard_sprite_change(sl, ns, ARD_SPRW >> 3, 2 * c + ((ARD_SPRW & 4) ? 2 : 3));
         }
         if (ARD_PICTURE) for (int h = 2 * c; h <= 2 * c + 1; h++) {

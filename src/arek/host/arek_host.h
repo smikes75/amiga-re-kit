@@ -524,6 +524,7 @@ static void host_display_init(void) {
     for (int i = 0x40; i < 0xe0; i++) { uint32_t off = 2u * i;
         if ((off >= 0x080 && off <= 0x086) || (off >= 0x08e && off <= 0x094) || (off >= 0x0e0 && off <= 0x10a) || (off >= 0x120 && off <= 0x1be)) ard_write(off, CREG[i]); }
     ard_frame_start(); ARD_NEXT = (int)(h_now() / HOST_HPOS); ARD_LAST = H_LINES - 1;
+    for (int k = 0; k < 8; k++) { ard_sprite_line(&ARD_SPR[k], ARD_NEXT); ard_sprite_line(&ARD_SPRI[k], ARD_NEXT); }   /* 1.13.6: the first line's own update (made on the line before since) */
     if (H_COPST_ON) ard_copper_state(H_COPST_PC, H_COPST_N, H_COPST_W1, H_COPST_W2, (long)ARD_NEXT * ARD_CCKS);   /* 1.11.1 */
 }
 
@@ -762,7 +763,7 @@ void hw_write_hook(uint32_t off, uint32_t v) {
         /* 1.0.63: a write behind the frame's end (the instruction began before it) is the next frame's - the display's
          * Copper latches COP1LC when the frame starts, and took a list flipped in clock 15 a frame early (SWIV, landscape 4) */
         if (H_CIA_SYNC && h_now() >= (double)H_LINES * HOST_HPOS && H_LATE_N < (int)(sizeof H_LATE / sizeof H_LATE[0])) { H_LATE[H_LATE_N].off = (uint16_t)off; H_LATE[H_LATE_N].v = (uint16_t)v; H_LATE_N++; }
-        else ard_write(off, (uint16_t)v);
+        else { ARD_WR_V = (int)(h_now() / HOST_HPOS); ARD_WR_C = (int)((long)h_now() % HOST_HPOS); ard_write(off, (uint16_t)v); ARD_WR_V = -1; }   /* 1.13.6: the line and the cycle of the write (a sprite's VSTART / VSTOP are compared at it) */
     }
     if ((off == 0x088 || off == 0x08a) && !(H_CIA_SYNC && h_now() >= (double)H_LINES * HOST_HPOS)) {   /* 1.7.5: COPJMP1 / COPJMP2 by the CPU (arek_display.h ard_copjmp) */
         ard_until((int)(h_now() / HOST_HPOS));

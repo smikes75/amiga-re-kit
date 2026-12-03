@@ -47,6 +47,9 @@ COLORS = [0x180 + 2 * i for i in range(32)]
 PALETTE = [((i * 37) & 0xf) << 8 | ((i * 11) & 0xf) << 4 | (i & 0xf) for i in range(32)]
 
 
+SPAT = [0xff00, 0x0ff0, 0x00ff, 0xf00f, 0xffff, 0xc003, 0x3ffc, 0x8001, 0xfff0, 0x0fff, 0xf0f0, 0x0f0f]   # a sprite's rows, each its own picture
+
+
 def with_colours(c):
     return c + [x for pair in zip(COLORS, PALETTE) for x in pair]
 
@@ -110,6 +113,26 @@ CASES = {
                                                         0x5807, 0xfffe, 0x14c, 0xffff, 0x5941, 0xfffe, 0x14c, 0x0000,
                                                         0x5a07, 0xfffe, 0x14c, 0xffff, 0x5b61, 0xfffe, 0x148, 0x0070,
                                                         0x5c07, 0xfffe, 0x148, 0x0060, 0x5d61, 0xfffe, 0x148, 0x0050, 0x5e07, 0xfffe, 0x14a, 0] + END, PLANES[:2]),
+    # 1.13.6 (Shadow of the Beast III, KIT-GAP G13): sprite 4 has no list - the Copper sets its pointer, SPR4POS (VSTART $50)
+    # and SPR4CTL (VSTOP $54) on line $50 itself, before the sprite's slots ($25 / $27): Agnus compares at the write
+    'sprite set up on its first line': ram_with(with_colours(setup(2, ptrs=[p for p, _ in PLANES[:2]]))
+                                                + [0x5001, 0xfffe, 0x130, 0x0002, 0x132, 0x0400, 0x160, 0x5060, 0x162, 0x5400] + END,
+                                                PLANES[:2] + [(0x20400, [w for k in range(4) for w in (SPAT[k], 0)] + [0, 0])]),
+    # ... the same sprite set up behind the update for the next line (SPR4POS written in cycle $E2 of line $5F with VSTART
+    # $60: the line it is compared with is the next one already), SPR4CTL (VSTOP $62) in line $60
+    'sprite set up at the end of the line before': ram_with(with_colours(setup(2, ptrs=[p for p, _ in PLANES[:2]])) + [0x130, 0x0002, 0x132, 0x03fc]
+                                                            + [0x5fdf, 0xfffe, 0x160, 0x6060, 0x162, 0x6200] + END,
+                                                            PLANES[:2] + [(0x203fc, [0, 0] + [w for k in range(2) for w in (SPAT[k], 0)] + [0, 0])]),
+    # ... and a sprite by DMA (VSTART $40, VSTOP $48, twelve rows of data in its list) whose SPR4CTL the Copper rewrites
+    # (VSTOP $4A; then SPR4POS, VSTART $49) at the end of line $47: before the update for line $48 (the write in cycle
+    # $DA) the stop is taken back and lines $48 / $49 show the list's rows 8 and 9; behind it (cycle $E2) the DMA is
+    # off, line $48 fetches nothing and line $49 (the new VSTART) shows row 8
+    'sprite stop rewritten before the update': ram_with(with_colours(setup(2, ptrs=[p for p, _ in PLANES[:2]])) + [0x130, 0x0002, 0x132, 0x0000]
+                                                        + [0x47d9, 0xfffe, 0x162, 0x4a00, 0x160, 0x4960] + END,
+                                                        PLANES[:2] + [sprite(0x20000, 0x40, 0x48, 0xc0, [(SPAT[k], 0) for k in range(12)])]),
+    'sprite stop rewritten behind the update': ram_with(with_colours(setup(2, ptrs=[p for p, _ in PLANES[:2]])) + [0x130, 0x0002, 0x132, 0x0000]
+                                                        + [0x47df, 0xfffe, 0x162, 0x4a00, 0x160, 0x4960] + END,
+                                                        PLANES[:2] + [sprite(0x20000, 0x40, 0x48, 0xc0, [(SPAT[k], 0) for k in range(12)])]),
     # 1.0.73: a Copper jump in mid-line (COPJMP2 behind a WAIT), a colour MOVE in the second list - both renderers
     'copper jump in mid-line': ram_with(with_colours(setup(4, ptrs=[p for p, _ in PLANES[:4]]))
                                         + [0x4841, 0xfffe, 0x084, 0, 0x086, 0x2000, 0x08a, 0] + END,
@@ -321,6 +344,33 @@ def test_sprite_registers_written_in_mid_line_in_python():
     assert xs(0x5b) == run(194, 16) + run(226, 16)               # the start moved right behind the picture: drawn twice
     assert xs(0x5c) == run(194, 16)
     assert xs(0x5d) == run(194, 16) and xs(0x5e) == []           # moved back before the write's pixel: once
+
+
+def test_a_sprite_starts_and_stops_where_its_registers_are_written_in_python():
+    """1.13.6 (Shadow of the Beast III, KIT-GAP G13): Agnus compares a sprite's VSTART / VSTOP with the line when SPRxPOS
+    / SPRxCTL are written, and sets the DMA of the line to come near the end of the line before (vAmiga: setSPRxPOS /
+    setSPRxCTL and the event in cycle $E1; a word arrives two cycles behind its write). The renderers did both at the
+    line's start: a sprite the Copper set up on its first line was never fetched (the game's mountains and clouds),
+    and a VSTOP rewritten behind the update fetched one more row on the old VSTOP line (22 pixels a frame)."""
+    regs = {0x096: 0x83e0}
+    plain = display.render(ram_with(with_colours(setup(2, ptrs=[p for p, _ in PLANES[:2]])) + END, PLANES[:2]), COP, regs=regs).pixels
+    run = lambda a, n: list(range(a, a + n))
+
+    def rows(name, lines):
+        fr = display.render(CASES[name], COP, regs=regs)
+        return fr, [[h for h in range(456) if fr.pixels[v][h] != plain[v][h]] for v in lines]
+    fr, xs = rows('sprite set up on its first line', range(0x4f, 0x56))
+    assert [(v, c) for v, c, off, _ in fr.writes if off in (0x160, 0x162)] == [(0x50, 12), (0x50, 16)]      # before the slots $25 / $27
+    assert xs == [[], run(193, 8), run(197, 8), run(201, 8), run(193, 4) + run(205, 4), [], []]             # the four rows from line $50
+    fr, xs = rows('sprite set up at the end of the line before', range(0x5f, 0x64))
+    assert [(v, c) for v, c, off, _ in fr.writes if off in (0x160, 0x162)] == [(0x5f, 0xe2), (0x60, 2)]     # POS behind the update
+    assert xs == [[], run(193, 8), run(197, 8), [], []]
+    fr, xs = rows('sprite stop rewritten before the update', range(0x47, 0x4c))
+    assert [(v, c) for v, c, off, _ in fr.writes if off == 0x162] == [(0x47, 0xda)]
+    assert xs == [run(193, 1) + run(208, 1), run(193, 12), run(197, 12), [], []]                            # rows 7, 8, 9: the stop was taken back
+    fr, xs = rows('sprite stop rewritten behind the update', range(0x47, 0x4c))
+    assert [(v, c) for v, c, off, _ in fr.writes if off == 0x162] == [(0x47, 0xe2)]
+    assert xs == [run(193, 1) + run(208, 1), [], run(193, 12), [], []]                                      # nothing on the old VSTOP line, row 8 on the new VSTART
 
 
 def test_the_copper_gets_every_even_slot_no_plane_takes():

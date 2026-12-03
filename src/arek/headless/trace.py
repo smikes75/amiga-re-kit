@@ -646,6 +646,10 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
         e['VAHL_ONSTOP'] = stop[0]
         if capture_addr is not None:
             e['VAHL_STOP_ADDR'] = '%x' % capture_addr
+        # 1.13.6 (SOTB3 KIT-GAP G14): BPL1MOD / BPL2MOD are not in the emulator's dump - off a register log of this run
+        own_log = os.path.join(os.path.abspath(capture_dir), 'regs_f%d.vrl' % capture_at)
+        logged = bpstate.logged_regs_env(conf, own_log, reglog, reglog_regs)
+        e.update(logged)
     needed = [k for k in e if k not in ('VAHL_TRACE_LEN', 'VAHL_ONSTOP', 'VAHL_STOP_ADDR')]
     if any(len(r) > 2 and r[2] for r in ranges or ()):
         needed.append('VAHL_TRACE_SKIP')            # hashed ranges came with the inputs/reglog patch
@@ -691,6 +695,8 @@ def capture(conf, out, events, t_arm, t_end, breaks=(), watches=(), ranges=None,
                              '(see %s.log)' % (capture_at, out))
         st = bpstate.parse_stop(log, stop[1], stop[2])
         extra = {}
+        if logged:                                    # 1.13.6: BPL1MOD / BPL2MOD off the run's register log
+            st['regs_logged'] = bpstate.logged_regs_fill(st, os.path.abspath(reglog) if reglog else own_log, not reglog, reglog_regs)
         if inputs and skip is None and from_frame is None and os.path.exists(out):     # 1.6.1 (ABTA G12): VAHL_INPUTS at the stop
             win = tuple(inputs_v) if inputs_v else (0, 99)
             got = inputs_state(out, win)

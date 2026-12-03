@@ -76,6 +76,67 @@ def chip_regs(chips):
     return b''.join(int(v).to_bytes(2, 'big') for v in reg)
 
 
+# 1.13.6 (Shadow of the Beast III, KIT-GAP G14): write-only registers the emulator's `r <chip>` does not print. A capture
+# takes them off a register log of its run (VAHL_REGLOG with VAHL_REGLOG_REGS): the last write before the stop is the
+# register's word; no write since power-on: 0. (offset, chip, name) - CREG_MAP puts them into creg.bin.
+LOGGED_REGS = ((0x108, 'agnus', 'BPL1MOD'), (0x10a, 'agnus', 'BPL2MOD'))
+REGLOG_DEFAULT = '096,09a,09c,09e,0a0-0de'              # what VAHL_REGLOG records without VAHL_REGLOG_REGS
+
+
+def reglog_set(spec):
+    """The register offsets of a ``VAHL_REGLOG_REGS`` text (hex offsets, ranges inclusive); None: the default set."""
+    out = set()
+    for part in (spec or REGLOG_DEFAULT).split(','):
+        a, _, b = part.strip().partition('-')
+        if not a:
+            continue
+        lo = int(a, 16) & 0x1fe
+        out.update(range(lo, (int(b, 16) & 0x1fe if b else lo) + 2, 2))
+    return out
+
+
+def logged_regs_env(conf, own_path, reglog=None, reglog_regs=None):
+    """The environment that makes the run log LOGGED_REGS: into the user's register log (its set of registers
+    widened - ``logged_regs_fill`` takes them out again) or into ``own_path``. {} when the build does not know
+    VAHL_REGLOG_REGS (the registers then stay as the dump gives them)."""
+    vahl = conf.get('VAHL')
+    if not vahl or not os.path.isfile(vahl) or b'VAHL_REGLOG_REGS' not in Path(vahl).read_bytes():
+        return {}
+    want = ','.join('%03x' % off for off, _, _ in LOGGED_REGS)
+    if reglog:
+        return {'VAHL_REGLOG_REGS': (reglog_regs or REGLOG_DEFAULT) + ',' + want}
+    return {'VAHL_REGLOG': own_path, 'VAHL_REGLOG_REGS': want}
+
+
+def logged_regs_fill(st, path, own, reglog_regs=None):
+    """Put LOGGED_REGS into the stop's ``chips`` from the register log at ``path`` (16-byte records: frame, beam,
+    register << 16 | value, pc) - a name the dump printed keeps the dump's value. ``own``: the log was made for this
+    only and is removed; else the records of registers the user did not ask for are taken out of it. Returns the
+    names filled."""
+    data = Path(path).read_bytes() if os.path.exists(path) else b''     # no file: no write to any of them (opened at the first)
+    data = data[:len(data) - len(data) % 16]
+    mine = {off for off, _, _ in LOGGED_REGS}
+    last, keep, asked = {}, [], reglog_set(reglog_regs)
+    for k in range(0, len(data), 16):
+        rv = int.from_bytes(data[k + 8:k + 12], 'little')
+        if rv >> 16 in mine:
+            last[rv >> 16] = rv & 0xffff
+        if own or rv >> 16 in asked:
+            keep.append(data[k:k + 16])
+    filled = []
+    for off, chip, name in LOGGED_REGS:
+        d = st.setdefault('chips', {}).setdefault(chip, {})
+        if name not in d:
+            d[name] = last.get(off, 0)
+            filled.append(name)
+    if own:
+        if os.path.exists(path):
+            os.unlink(path)
+    elif os.path.exists(path) and len(keep) * 16 != len(data):
+        Path(path).write_bytes(b''.join(keep))
+    return filled
+
+
 def state(conf, events, addr, npass, t_end, t_set=0, ram_len=524288, keep=None,
           setup=(), after_break=(), ram_regions=(), screenshot=False, adf=None, timeout=900):
     """Run to breakpoint ``addr`` (skipping ``npass`` hits) and capture.
@@ -94,10 +155,17 @@ def state(conf, events, addr, npass, t_end, t_set=0, ram_len=524288, keep=None,
     ev += [(t_set, command) for command in after_break]
     script = shot.build_script(conf, adf, ev, t_end, os.path.join(tmp, 'unused.png'), setup)
     Path(tmp, 'capture_%x_%d.retrosh' % (addr, npass)).write_text(script)
-    out = shot.run_script(conf, script, capture=True, env={'VAHL_ONSTOP': onstop}, timeout=timeout)
+    own = os.path.join(tmp, 'regs_%x_%d.vrl' % (addr, npass))
+    if os.path.exists(own):
+        os.unlink(own)
+    logged = logged_regs_env(conf, own)
+    out = shot.run_script(conf, script, capture=True, env=dict(logged, VAHL_ONSTOP=onstop), timeout=timeout)
     if not os.path.exists(dump):
         return None, out
-    return parse_stop(out, dump, regions), out
+    st = parse_stop(out, dump, regions)
+    if logged:
+        st['regs_logged'] = logged_regs_fill(st, own, True)   # 1.13.6: BPL1MOD / BPL2MOD off the run's register log
+    return st, out
 
 
 def stop_script(tmp, tag, ram_len=524288, ram_regions=(), screenshot=False):
@@ -124,8 +192,17 @@ def stop_script(tmp, tag, ram_len=524288, ram_regions=(), screenshot=False):
     return onstop, dump, regions
 
 
+def stop_output(out):
+    """The part of a run's output the stop script printed: from its `r cpu` on (the script's first dump, and no other
+    command of a run asks for it). 1.13.6 (Shadow of the Beast III, KIT-GAP G12): the output before it holds the beam
+    of every `--at-frames` stamp, and the first of them went into cpu.json as the stop's."""
+    at = [m.start() for m in re.finditer(r'^[ \t]*r cpu[ \t]*$', out, re.M)]
+    return out[at[-1]:] if at else out
+
+
 def parse_stop(out, dump, regions):
     """The state a stop script printed and dumped (``stop_script``)."""
+    out = stop_output(out)
     st = parse_regs(out)
     st['beam'] = parse_beam(out)
     st['chips'] = parse_chips(out)

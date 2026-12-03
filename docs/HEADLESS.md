@@ -221,6 +221,20 @@ their `$DFF` offsets (`bpstate.chip_regs`): a host of the translation starts fro
 and the recomp driver loads it from `$AREK_CREG`, so INTENAR, DMACONR, the Copper
 list address and the pointers are what the original had at the stop.
 
+**1.13.6: BPL1MOD and BPL2MOD.** The emulator's dump does not print the two modulos. A
+capture (`arek bpstate`, `arek trace run --capture-at`) therefore logs their writes over
+its run (`VAHL_REGLOG` with `VAHL_REGLOG_REGS=108,10a`, a build with
+`vamiga-shots-regset-899da5d.patch`) and puts the last write before the stop into
+`chips.agnus` and `creg.bin`; no write since power-on is 0. `regs_logged` in `cpu.json`
+names the registers that came this way. With `--reglog` the run's one log is the user's:
+the two registers are added to its set for the run and their records are taken out of
+the file afterwards (unless `--reglog-regs` asked for them). The colours are still not
+in a capture - a Copper list that sets them every frame brings them in the first frame.
+
+**1.13.6: the stop's own dump.** `cpu.json` is read from the part of the run's output
+the stop script printed (from its `r cpu` on). With `--at-frames` the output before it
+holds the beam of every stamp, and the first of them was taken as the stop's frame.
+
 The asset hashes tie the capture to the exact ROM, disk and emulator
 binary — a capture made with a different build is a different measurement
 and `arek diff` will tell you so by the differences it finds.
