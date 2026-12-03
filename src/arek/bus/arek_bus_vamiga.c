@@ -55,7 +55,7 @@ static uint32_t arek_bus_cop_rd(ArekBus *b, uint32_t a, uint32_t k, int rel) {
     uint32_t w = (uint32_t)-1, best = 0xffffffffu;
     int h = arek_ah_find(b->cf_addr, a);
     if (h >= 0 && !b->cf_addr[h]) {                                /* the word's first fetch of this map */
-        if (b->cfn < AREK_BUS_CF / 4 * 3) { b->cf_addr[h] = a + 1; b->cf_slot[h] = k; b->cfn++;
+        if (b->cfn < AREK_BUS_CF / 4 * 3) { b->cf_addr[h] = a + 1; b->cf_slot[h] = b->cf_first[h] = k; b->cfn++;
             if (a < b->cop_lo) b->cop_lo = a; if (a + 2 > b->cop_hi) b->cop_hi = a + 2; }
     } else if (h >= 0 && k > b->cf_slot[h]) b->cf_slot[h] = k;
     if (b->cwn) { int c = arek_ah_find(b->cwh_addr, a);
@@ -312,6 +312,7 @@ static const uint8_t BPROG[16][6] = {
  * bls: procesor ceka 2 takty -> blitter bez BLTPRI ustoupi */
 void arek_bus_blt_advance(ArekBus *b, uint32_t t) {     /* udalosti blitru v taktech bl.bt..t (vcetne) */
     const uint32_t cap = (uint32_t)(b->maxlines * b->hpos); uint16_t *CREG = b->regs;
+    if (b->bl.on) arek_bus_fresh(b, t);                 /* 1.13.3: the blitter looks at the map up to t */
     while (b->bl.on && b->bl.bt <= t) {
         uint32_t c = b->bl.bt++; uint8_t o = c < cap ? b->own[c] : 0; int fr = (o == 0) && !(b->bls && !(CREG[0x096 >> 1] & 0x400));
         if (!(CREG[0x096 >> 1] & 0x200) || !(CREG[0x096 >> 1] & 0x40)) fr = 0;
@@ -348,12 +349,27 @@ int arek_bus_ram_write(ArekBus *b, uint32_t a, uint32_t now, uint16_t old) {
             b->cw_addr[i] = a; b->cw_slot[i] = now; b->cw_old[i] = old;
             if (!b->cwh_addr[c]) { b->cwh_addr[c] = a + 1; b->cwh_head[c] = -1; }
             b->cw_next[i] = b->cwh_head[c]; b->cwh_head[c] = i; } }
-    return b->cf_slot[h] > now;                                     /* fetched again behind the write: the map from there on is another */
+    if (b->cf_slot[h] <= now) return 0;                             /* not fetched again: the map stays */
+    if (!b->lazy) return 1;                                         /* fetched again behind the write: the map from there on is another - the caller works it out (arek_bus_remap) */
+    /* 1.13.3: the map is another from the word's NEXT fetch on - its first of the frame when that is still to come (a list
+     * rewritten in the lines before the Copper reaches it: the title of Shadow of the Beast III, 349 words a frame
+     * written in lines 4 - 39 and fetched from line 66 on - one map instead of 349); a word fetched before and again
+     * (a list run in a loop): from the next slot, as until now */
+    { uint32_t d = b->cf_first[h] > now ? b->cf_first[h] : now + 1;
+      if (d < b->dirty) b->dirty = d;
+      b->deferred++; }
+    return 0;
+}
+void arek_bus_settle(ArekBus *b) {               /* the map kept back: slots before `dirty` are as they were worked out, the rest again */
+    if (b->dirty == AREK_BUS_CLEAN) return;
+    uint32_t d = b->dirty; b->dirty = AREK_BUS_CLEAN;
+    arek_bus_remap(b, d ? d - 1 : 0);
 }
 int arek_bus_remap(ArekBus *b, uint32_t now) {   /* the frame worked out again; what has been (slots up to now) stays */
     static uint8_t old[512 * 256];
     size_t n = (size_t)b->maxlines * (size_t)b->hpos; if (n > sizeof old || !b->journal_on) return 0;
     memcpy(old, b->own, n);
+    b->dirty = AREK_BUS_CLEAN;
     b->remap = 1; arek_bus_frame_map(b); b->remap = 0; b->remaps++;
     for (size_t k = 0; k < n; k++) {
         uint8_t o = old[k];
@@ -383,6 +399,7 @@ int arek_bus_cpu_reg_at(ArekBus *b, uint32_t off, uint16_t v, uint32_t now, uint
     size_t n = (size_t)b->maxlines * (size_t)b->hpos; if (n > sizeof old) return 0;
     memcpy(old, b->own, n);
     double ci = b->cop_int; int cn = b->cop_irq_n;
+    b->dirty = AREK_BUS_CLEAN;                                     /* 1.13.3: this map takes the words kept back with it */
     b->remap = 1; arek_bus_frame_map(b); b->remap = 0; b->remaps++;
     (void)ci; (void)cn;
     for (size_t k = 0; k < n; k++) {

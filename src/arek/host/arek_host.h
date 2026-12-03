@@ -740,6 +740,7 @@ void hw_write_hook(uint32_t off, uint32_t v) {
 #endif
     arek_bus_cpu_write(arek_glue_bus(), off);                     /* the CPU's write is the later one (G50) */
     { ArekBus *bb = arek_glue_bus(); bb->journal_on = H_CIA_SYNC;
+      { static int now_ = -1; if (now_ < 0) now_ = getenv("HOST_REMAP_NOW") ? atoi(getenv("HOST_REMAP_NOW")) : 0; bb->lazy = !now_; }   /* 1.13.3: the map kept back until it is looked at (HOST_REMAP_NOW=1: at every write, as until 1.13.2) */
       /* 1.5.2 (ABTA KIT-GAP G7): the register takes effect where vAmiga's recordRegisterChange puts it - the write's slot
        * + 2 colour clocks for DMACON, + 4 for DIWSTRT / DIWSTOP / DDFSTRT / DDFSTOP / BPLCON0 (OCS Agnus); it took effect
        * one clock behind the slot: Tower Assault's `move.w #$8380,DMACON` at h 52 let the waiting Copper fetch at 60 (then
@@ -965,6 +966,7 @@ static void host_events(void) {
          * request of line 236 was forgotten with the roll (4 interrupts served of the original's 6, the music 2 frames
          * late after every death). They are requested at their own times, so the instruction that ends the wait takes them */
         { ArekBus *cb = arek_glue_bus();
+          arek_bus_settle(cb);                               /* 1.13.3: the frame that ends, as its map is in the end (the --own dump, the Copper's requests) */
           if (!H_COP_DONE && cb->cop_int >= 0) { h_irq_mark(); H_INTREQ |= 0x0010; H_COP_DONE = 1; H_EVT_T = H_PAULA.frame_base + cb->cop_int + H_COP_LAT; h_irq_mark(); }
           while (H_COP_IDX < cb->cop_irq_n) { h_irq_mark(); H_INTREQ |= cb->cop_irq[H_COP_IDX].bits; H_EVT_T = H_PAULA.frame_base + cb->cop_irq[H_COP_IDX].t + H_COP_LAT; h_irq_mark(); H_COP_IDX++; } }
         if (H_OWN_DUMP) { fwrite(&H_FRAME, sizeof H_FRAME, 1, H_OWN_DUMP); fwrite(OWN, 1, (size_t)H_LINES * HOST_HPOS, H_OWN_DUMP); }
@@ -1003,6 +1005,7 @@ static void host_events(void) {
     if (H_TOD[0].known || H_TOD[1].known) h_tod_run(h_abs());   /* 1.7.5: an alarm when its count comes */
     { double kd = hkb_due(); if (kd > -1e299 && kd <= h_abs()) hkb_run(h_abs()); }   /* 1.0.65: the keyboard's bytes reach the CIA when they are due */
     ArekBus *b = arek_glue_bus();
+    arek_bus_fresh(b, h_now());                              /* 1.13.3: the Copper's interrupt times are the map's - a map kept back, when the clock has reached it */
     /* 1.0.70: with the model the request has the Copper's own time - its write lands a colour clock after its slot, as a CPU
      * write does (vAmiga: the same pokeINTREQ) - not the time of the instruction boundary that noticed it */
     if (!H_COP_DONE && b->cop_int >= 0 && h_now() >= b->cop_int) { h_irq_mark(); H_INTREQ |= 0x0010; H_COP_DONE = 1; H_EVT_T = H_PAULA.frame_base + b->cop_int + H_COP_LAT; h_irq_mark(); }

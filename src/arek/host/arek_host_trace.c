@@ -323,6 +323,6 @@ int main(int argc, char **argv) {
     if (getenv("AREK_COVER")) { FILE *cf = fopen(getenv("AREK_COVER"), "w"); if (cf) { cov_dump(cf); fclose(cf); } }
 #endif
     fprintf(stderr, "records %ld frames %ld irqs %ld io_unknown %ld (last %06x) oob %ld\n", HITS, H_FRAME, H_IRQS, H_IO_UNKNOWN, H_IO_LAST, OOB_COUNT);
-    if (getenv("HOST_STATS")) fprintf(stderr, "maps worked out again %ld (a frame's most: %d fetched words kept of %d, %d writes to them of %d), blits in time %ld (%ld words, %ld at once)\n", arek_glue_bus()->remaps, arek_glue_bus()->cf_max, AREK_BUS_CF / 4 * 3, arek_glue_bus()->cw_max, AREK_BUS_CW, H_BLQ_BLITS, H_BLQ_WORDS, H_BLQ_FLUSHED);   /* 1.10.1 */
+    if (getenv("HOST_STATS")) fprintf(stderr, "maps worked out again %ld for %ld writes kept back (a frame's most: %d fetched words kept of %d, %d writes to them of %d), blits in time %ld (%ld words, %ld at once)\n", arek_glue_bus()->remaps, arek_glue_bus()->deferred, arek_glue_bus()->cf_max, AREK_BUS_CF / 4 * 3, arek_glue_bus()->cw_max, AREK_BUS_CW, H_BLQ_BLITS, H_BLQ_WORDS, H_BLQ_FLUSHED);   /* 1.10.1, 1.13.3 */
     return 0;
 }

@@ -85,6 +85,13 @@ typedef struct ArekBus {
      * before, slot) - a fetch reads the word as it stood at its slot when the map is worked out again */
     uint32_t cop_lo, cop_hi; int cfn, cwn;
     uint32_t cf_slot[AREK_BUS_CF], cf_addr[AREK_BUS_CF];      /* by address: the word's address + 1 (0 = free), its LAST fetch's slot */
+    uint32_t cf_first[AREK_BUS_CF];                           /* 1.13.3: and its first fetch's */
+    /* 1.13.3 (Shadow of the Beast III, KIT-GAP G8): the map worked out again when it is needed, not at every write.
+     * lazy = 1: arek_bus_ram_write keeps the slot from which the map is another (the changed word's next fetch) in
+     * `dirty` and answers 0; arek_bus_access, arek_bus_blt_advance and arek_bus_frame work the map out again before
+     * they look at that slot (arek_bus_settle) - once for all the words written till then. A host that reads what
+     * the map gives at a time of its own (the Copper's interrupt) calls arek_bus_fresh(b, slot) first. */
+    int lazy; uint32_t dirty; long deferred;
     uint32_t cw_addr[AREK_BUS_CW], cw_slot[AREK_BUS_CW]; uint16_t cw_old[AREK_BUS_CW]; int32_t cw_next[AREK_BUS_CW];
     uint32_t cwh_addr[AREK_BUS_CF]; int32_t cwh_head[AREK_BUS_CF];   /* 1.10.1: the written words by address: address + 1, the word's newest write (cw_next: the one before) */
     /* 1.11.1 (ABTA KIT-GAP G22): a start from a capture in the middle of a frame - the Copper as the capture found it. The
@@ -167,6 +174,9 @@ int arek_bus_cpu_reg_at(ArekBus *b, uint32_t off, uint16_t v, uint32_t now, uint
  * its split's WAIT (line 83 -> 81) while the Copper runs the list; the map had the old line, two lines of Copper work late */
 int arek_bus_ram_write(ArekBus *b, uint32_t a, uint32_t now, uint16_t old);
 int arek_bus_remap(ArekBus *b, uint32_t now);
+#define AREK_BUS_CLEAN 0xffffffffu
+void arek_bus_settle(ArekBus *b);                       /* 1.13.3: the map kept back by arek_bus_ram_write (lazy), now */
+#define arek_bus_fresh(b, slot) do { if ((uint32_t)(slot) >= (b)->dirty) arek_bus_settle(b); } while (0)
 static inline void arek_bus_mark(ArekBus *b, uint32_t k, uint8_t who) { if (k < (uint32_t)(b->maxlines * b->hpos) && !b->own[k]) b->own[k] = who; }
 /* 1.5.0: a slot's DMA word (an address or AREK_BUS_AT_VAL | word) for the floating bus - kept when dma_at is set */
 static inline void arek_bus_at(ArekBus *b, uint32_t k, uint32_t at) { if (b->dma_at && k < (uint32_t)(b->maxlines * b->hpos)) b->dma_at[k] = at; }

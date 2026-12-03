@@ -7,6 +7,19 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.13.3 (2026-12-03)
+
+- The bus map is worked out again when it is looked at, not at every write to the Copper's list (Shadow of the
+  Beast III, KIT-GAP G8). The game's title and menu rebuild their list in place every frame: 349 words the map
+  reads, written in lines 4 - 39 and fetched from line 66 on - and every one worked the frame's map out again
+  (0.27 ms): 14 frames a second, natively and in the browser. The bus model keeps the slot from which the map is
+  another (the changed word's next fetch; `ArekBus.lazy`, `dirty`) and works the map out once, before a CPU access,
+  the blitter, the frame's end or the host's look at the Copper's interrupts reaches that slot (`arek_bus_settle`,
+  `arek_bus_fresh`). The game's boot to the title, 5400 frames: 220 064 maps -> 1 212, the title's 1000 frames
+  60.6 s -> 3.2 s; the trace and the bus map of every frame byte-equal to the maps at every write
+  (`HOST_REMAP_NOW=1`); the game's page in a headless Chromium keeps its 50 frames a second in the title (12.6
+  before). Hosts only: no need to translate again.
+
 ## 1.13.2 (2026-12-03)
 
 - A read in the CIA area that selects no CIA gives the instruction register's byte (Shadow of the Beast III,

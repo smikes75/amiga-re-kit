@@ -586,6 +586,22 @@ one frame (4 310, the first with the game's list: sprites 0 and 1 on lines 156 -
 full there) - not measured against vAmiga yet. Tower Assault's scenarios unchanged (boot 8873 / 8873, level 29 8832 /
 8832, six levels). `HOST_STATS=1` prints the counts at the end of a `host_trace` run.
 
+### The map when it is looked at (1.13.3)
+
+The title and the menu of the same game rewrite 349 words the map reads every frame - in lines 4 - 39, while the Copper
+fetches them from line 66 on. Each write worked the frame's map out again: 214 maps a frame, 0.27 ms each, 14 frames a
+second (natively and in the browser; the game itself ran 184). The map can only be another from the changed word's
+next fetch on, so the bus model keeps that slot (`ArekBus.dirty`: the word's first fetch of the frame when it is still
+to come, the next slot for a word that was fetched and will be again - a list run in a loop) and works the map out
+once, before anything looks at that slot: a CPU access (`arek_bus_access`), the blitter (`arek_bus_blt_advance`), the
+frame's end (`arek_bus_frame`, and the host before its `--own` dump), the host's look at the Copper's interrupts
+(`arek_bus_fresh(b, slot)`). The words written meanwhile are in the write record as before; a map asked for by a
+register write (`arek_bus_cpu_reg_at`) takes them along. Measured on that game from the loader to the title, 5400
+frames: 220 064 maps -> 1 212 (220 451 writes kept back), the title's 1000 frames 60.6 s -> 3.2 s; the trace and the
+bus map of every frame byte-equal to those with a map at every write; the page in a headless Chromium keeps its 50
+frames a second in the title (12.6 before). `HOST_REMAP_NOW=1`: a map at every write, as
+until 1.13.2 (for a comparison); the model's own switch is `ArekBus.lazy` (the host sets it).
+
 ### A level rises when its request and its enable are there (1.10.0)
 
 The host hears of a request (VERTB, a CIA, Paula) at the instruction boundary behind it, of the CPU's INTENA write at

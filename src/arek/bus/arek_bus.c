@@ -8,7 +8,7 @@
 void arek_bus_init(ArekBus *b, int hpos, int lines, int maxlines, uint8_t *own, uint16_t *regs, arek_bus_rd16_fn rd16, void *ctx) {
     memset(b, 0, sizeof *b);
     b->hpos = hpos; b->lines = lines; b->maxlines = maxlines; b->own = own; b->regs = regs; b->rd16 = rd16; b->ctx = ctx;
-    b->chipmask = 0x7fffe; b->slotoff = 1; b->cop_int = -1; b->cop_irq_n = 0; b->cdang = -1;
+    b->chipmask = 0x7fffe; b->slotoff = 1; b->cop_int = -1; b->cop_irq_n = 0; b->cdang = -1; b->dirty = AREK_BUS_CLEAN;
     for (int n = 0; n < 8; n++) b->spr_ve0[n] = b->spr_ve_end[n] = -1;
     b->vflop0 = b->vflop_end = -1;
     memset(own, 0, (size_t)maxlines * hpos);
@@ -16,6 +16,7 @@ void arek_bus_init(ArekBus *b, int hpos, int lines, int maxlines, uint8_t *own, 
 
 void arek_bus_frame(ArekBus *b, int lines) {
     uint32_t fend = (uint32_t)(b->lines * b->hpos);   /* konec predchoziho snimku */
+    arek_bus_settle(b);                               /* 1.13.3: what the frame that ends leaves behind (the sprites' VSTOP, the vertical flip-flop) is the map's as it is in the end */
     if (b->bl.on) { arek_bus_blt_advance(b, fend - 1); if (b->bl.on) b->bl.bt = b->bl.bt >= fend ? b->bl.bt - fend : 0; }
     b->carry_fend = fend;
     b->lines = lines; b->cpu_n = b->wait_n = 0;
@@ -45,12 +46,13 @@ double arek_bus_access(ArekBus *b, double tt) {
      * run on behind the map's premapped rows and guessed where the first carried access may stand: right for a lea (two
      * accesses), 10 colour clocks late for a movem that waited with 15 registers to go (SWIV, frame 5179) */
     AREK_BUS_AHEAD(t);
+    arek_bus_fresh(b, t);                             /* 1.13.3: the map kept back (arek_bus_ram_write, lazy) before this slot is looked at */
     if (t < cap) arek_bus_blt_advance(b, t);
     b->last_wait = 0;
 #define AREK_BUS_TAKEN(o) ((o) && !(b->cpu_fast && (o) == AREK_BUS_CPU))
     if (t < cap && AREK_BUS_TAKEN(b->own[t])) {
         int delay = 0;
-        do { t++; delay++; if (t >= cap) break; AREK_BUS_AHEAD(t); arek_bus_blt_advance(b, t); if (delay == 2) b->bls = 1; } while (AREK_BUS_TAKEN(b->own[t]));
+        do { t++; delay++; if (t >= cap) break; AREK_BUS_AHEAD(t); arek_bus_fresh(b, t); arek_bus_blt_advance(b, t); if (delay == 2) b->bls = 1; } while (AREK_BUS_TAKEN(b->own[t]));
         b->bls = 0; b->wait_n += delay; b->last_wait = delay;
     }
     if (t < cap) { b->own[t] = AREK_BUS_CPU; b->last_slot = (long)t; b->cpu_n++; }
