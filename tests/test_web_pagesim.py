@@ -80,6 +80,16 @@ def test_back_steps_against_the_motion():
     assert websmooth.backsteps(over)[0] == 1
     turn = [2.0] * 10 + [0.5, -0.5] + [-2.0] * 10
     assert websmooth.backsteps(turn)[0] == 0
+    # 1.12 (Shadow of the Beast III, KIT-GAP G17): a turn that is faster behind than before - the camera follows the player
+    # and catches up; a thing that stands in the world passes zero on the screen. The 9 steps' mean is against the last
+    # small step before the zero (-0.32 against 0.13): no step back - the motion before it goes its way
+    catch = [1.3] * 8 + [1.32, 1.12, 0.96, 0.76, 0.13, -0.73, -1.37, -2.31, -2.76] + [-2.76] * 8
+    assert sum(catch[8:17]) / 9 < -websmooth.BACK_MEAN and websmooth.backsteps(catch) == (0, 16)
+    # ... and a step back stays one: the motion goes on in its direction on both sides of it
+    stop = [-0.81, -0.66, -0.63, -0.6, -0.55, -0.5, 0.2, -0.6, -1.25, -0.9, -0.8, -0.7, -0.7, -0.7, -0.7]
+    assert websmooth.backsteps(stop)[0] == 1
+    two = [2.5] * 10 + [6.0, -1.0, -1.0] + [2.5] * 10             # two steps back after an overshoot: both count
+    assert websmooth.backsteps(two)[0] == 2
     assert websmooth.backsteps([0.1, -0.1] * 20) == (0, 0)        # a drift has no direction
     wrap = [2.5] * 10 + [-277.0] + [2.5] * 10                   # a wrap is a jump, not motion
     assert websmooth.backsteps(wrap)[0] == 0

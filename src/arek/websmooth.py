@@ -68,6 +68,11 @@ whose drawing took over half a display interval - not judged). A page that draws
 its own (SWIV's JavaScript picture) shows the same cam() and objs() on both paths - the composition's positions; what the
 renderer adds is its time on the main thread, and that is what drawMs() gives. When the renderer places the objects
 elsewhere than the composition (its own rounding), objs() should give where it drew them.
+1.12 (kit 1.16.1, Shadow of the Beast III's KIT-GAP G17): a step back is a step against the motion on BOTH its sides (the mean
+of the 4 steps before it and of the 4 behind it), not against the mean of the 9 around it - a smooth turn that is faster on one
+side (a camera that follows the player and catches up) counted its last small step before the zero as a step back: 14.7 per
+mille on the game's page with a route that turns every 400 ms, 0.3 with a route that does not. Everything a turn is not
+(an object that runs past its pass and comes back, a small step back before a jump at a stop) is counted as before.
 """
 import json
 import statistics
@@ -156,9 +161,16 @@ def jitter(steps, window=3, jump=None, grid=0.0):
 
 def backsteps(steps):
     """1.8 (kit 1.0.78, SWIV): ``(back, moving)`` - the steps whose mean of the 9 steps around them is over BACK_MEAN (the
-    object has a direction there; a turn, a stop and a slow drift do not; nor do the 9 steps around a jump over CAM_JUMP) and
+    object has a direction there; a stop and a slow drift do not; nor do the 9 steps around a jump over CAM_JUMP) and
     of them those against it. An even or an uneven motion that does not turn back has none, at any rounding to device
-    pixels (rounding keeps the order)."""
+    pixels (rounding keeps the order).
+
+    1.12 (kit 1.16.1, Shadow of the Beast III's KIT-GAP G17): against it = against the mean of the 4 steps BEFORE the step
+    and against the mean of the 4 BEHIND it. Against the mean of all 9 a smooth turn was a back step: a camera that follows
+    the player and catches up after a turn (1.3 px a frame before it, 2.8 behind it) takes every thing that stands in the
+    world through zero on the screen, and the last small step before the zero - 1.32 1.12 0.96 0.76 [0.13] -0.73 -1.37 -2.31
+    -2.76 - has the 9 steps' mean against it (the faster side wins). A step back has the motion on BOTH its sides against
+    it; a turn has one side with it."""
     back = moving = 0
     for i in range(4, len(steps) - 4):
         w = steps[i - 4:i + 5]
@@ -167,7 +179,8 @@ def backsteps(steps):
         m = sum(w) / 9.0
         if abs(m) > BACK_MEAN:
             moving += 1
-            if steps[i] * m < 0 and abs(steps[i]) > 0.01:
+            s = steps[i]
+            if abs(s) > 0.01 and s * sum(w[:4]) < 0 and s * sum(w[5:]) < 0:
                 back += 1
     return back, moving
 

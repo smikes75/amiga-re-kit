@@ -7,6 +7,17 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.16.1 (2026-12-03)
+
+- `arek web smooth`: a smooth turn is no step back (websmooth 1.12; Shadow of the Beast III, KIT-GAP G17). A step
+  counted as "against the motion" when it went against the mean of the 9 steps around it. The game's camera follows
+  the player and catches up after a turn - 1.3 px a display frame before it, 2.8 behind it - so everything that
+  stands in the world passes zero on the screen with its last small step against that mean: 14.7 per mille of back
+  steps on a route that turns every 400 ms, 0.3 on one that does not, with nothing wrong in the picture. A step back
+  is now a step against the motion on both its sides (the 4 steps before it and the 4 behind it); what a turn is not
+  - an object that runs past its pass and comes back, a small step back before a jump - counts as before. On the
+  game's five saved sample sets: 4.2 / 7.4 / 3.1 / 0.3 / 15.1 per mille become 3.4 / 3.3 / 2.8 / 0.0 / 3.0.
+
 ## 1.16.0 (2026-12-03)
 
 - Extended ADF (`UAE-1ADF`: tracks as AmigaDOS sectors or as the raw MFM the head reads; Shadow of the Beast III,

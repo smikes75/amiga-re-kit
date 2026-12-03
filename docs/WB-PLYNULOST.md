@@ -97,7 +97,7 @@ The limits (checked by F in Chromium and WebKit, 60 Hz, no frame cap):
 |---|---|---|
 | dropped display frames in 30 s of play | 0 | |
 | the camera's and the objects' jitter (a step against the median of the 3 around it, within a moving stretch) | < 0.05 game px | 0.0001 (thread), 0.0002 (coroutine) |
-| the objects' steps against their motion (1.8, kit 1.0.78: against the mean of the 9 steps around, that mean over 0.3 px a frame) | <= 4 per mille of such moving steps | SWIV 1.9-2.6 (ahead 4, 50 / 76), 6.2-6.6 (ahead 2, 30 / 40) |
+| the objects' steps against their motion (1.8, kit 1.0.78: where the mean of the 9 steps around is over 0.3 px a frame; 1.12, kit 1.16.1: against the 4 steps before AND the 4 behind - a smooth turn is none) | <= 4 per mille of such moving steps | SWIV 1.9-2.6 (ahead 4, 50 / 76), 6.2-6.6 (ahead 2, 30 / 40) |
 | the next game frame / drawing pass missing for the interpolation | 0 % | |
 | key -> camera moves, median | <= 70 ms | 62-63 ms (thread), 96-97 ms (coroutine) |
 | sound dropouts over 10 stalls of the main thread of 150 ms | 0 | 0 (thread), 10 (coroutine) |
