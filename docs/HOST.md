@@ -654,7 +654,8 @@ against vAmiga from the loader's entry (frame 844) to the game:
   field (313 lines, vAmiga 312) and the E clock's phase was 4 CPU clocks off from frame 2600.
 - the CIAs as vAmiga decodes them (register = A8-A11, CIA-A where A12 is low, CIA-B where A13 is low, Memory::peekCIA8
   / pokeCIA8); a word access is one access with one wait for the E clock (`cia_read16_hook` / `cia_write16_hook`,
-  CIA_HOOK16; peekCIA16: $FF for a CIA not selected); the 24-bit TOD counters (CIA-A at line 5 clock 84 of every
+  CIA_HOOK16; peekCIA16: $FF for a CIA not selected; 1.13.2: a byte no CIA is selected for - both where A12 and A13 are high - is the
+  instruction register's, the word at `h_pc0()`, as vAmiga's `getIRD()`); the 24-bit TOD counters (CIA-A at line 5 clock 84 of every
   frame, CIA-B at clock 102 of every line; latch on the high byte, stop / start by the writes, the alarm sets ICR bit
   2). The capture prints `? ciaa tod` / `? ciab tod`, `arek host state` writes "@tod CIA COUNTER ALARM LATCH FROZEN
   STOPPED"; a state without them reads $FF there as before. Tower Assault seeds its random numbers with

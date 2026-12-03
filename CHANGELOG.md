@@ -7,6 +7,16 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.13.2 (2026-12-03)
+
+- A read in the CIA area that selects no CIA gives the instruction register's byte (Shadow of the Beast III,
+  KIT-GAP G5). The host answered $FF; vAmiga gives the byte of the CPU's instruction register (the running
+  instruction's opcode until its last prefetch, the next one's behind it) - both bytes where A12 and A13 are high,
+  the odd byte on CIA-B's pages, the even byte on CIA-A's, the whole word for a word read with no CIA. The game,
+  started in world 2 on a machine without the memory it expects, unpacks to $BFFFC4 and reads the bytes back: the
+  256 bytes at $C00000 behind the load are the original's now ($15 $21 ..., the opcode of its `move.b -(a1),-(a2)`;
+  196 of 256 before). The reads are still counted as unknown I/O.
+
 ## 1.13.1 (2026-12-03)
 
 - A chain of `jmp (An)` resolved at run time runs in a loop (Shadow of the Beast III, KIT-GAP G7). A `jmp (An)`

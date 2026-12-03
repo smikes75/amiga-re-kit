@@ -865,13 +865,19 @@ static void h_cia_poke(int i, int reg, uint8_t v) {
     if (i == 0 && reg == 0 && (H_CIAA_DDRA & 2)) { H_LED_OFF = (v >> 1) & 1; H_CIAA_PRA = (uint8_t)((H_CIAA_PRA & ~2) | (v & 2)); }
     if (i == 0 && reg == 12) H_CIAA_SDR = v;           /* SDR is loaded by a write: the keyboard handshake writes $FF and reads it back (G53 - a held key repeated) */
 }
+/* 1.13.2 (Shadow of the Beast III, KIT-GAP G5): a read in the CIA area that selects no CIA for its byte gives the byte of
+ * the CPU's instruction register (vAmiga Memory::peekCIA8 / peekCIA16, cpu.getIRD()) - the host gave $FF. The register
+ * holds the running instruction's opcode until its last prefetch and the next instruction's from then on: the word at
+ * h_pc0(). The game unpacks a file to $BFFFC4 on a machine without the memory it expects and reads it back with
+ * `move.b -(a1),-(a2)`: $15 $21 $15 $21 ... in the original. */
+static inline uint16_t h_ird(void) { return (uint16_t)rd16_raw(h_pc0()); }
 uint8_t cia_read_hook(uint32_t a) {
     h_cia_wait();
 #ifdef HOST_CIA_READ
     { uint8_t hv; if (HOST_CIA_READ(a, &hv)) return hv; }
 #endif
     int i, reg = h_cia_reg(a, &i);
-    if (reg < 0) { H_IO_UNKNOWN++; H_IO_LAST = a; return 0xff; }   /* vAmiga: the byte of IRD */
+    if (reg < 0) { H_IO_UNKNOWN++; H_IO_LAST = a; return (uint8_t)((a & 1) ? h_ird() : h_ird() >> 8); }
     return h_cia_peek(i, reg, a);
 }
 void cia_write_hook(uint32_t a, uint8_t v) {
@@ -897,7 +903,7 @@ uint16_t cia_read16_hook(uint32_t a) {
 #endif
     if (!hh && !(sel & 2)) hi = h_cia_peek(1, reg, a);
     if (!hl && !(sel & 1)) lo = h_cia_peek(0, reg, a | 1u);
-    if (sel == 3 && !hh && !hl) { H_IO_UNKNOWN++; H_IO_LAST = a; }     /* vAmiga: IRD */
+    if (sel == 3 && !hh && !hl) { H_IO_UNKNOWN++; H_IO_LAST = a; return h_ird(); }   /* 1.13.2: no CIA at all - the instruction register (vAmiga peekCIA16) */
     return (uint16_t)(hi << 8 | lo);
 }
 void cia_write16_hook(uint32_t a, uint16_t v) {
