@@ -764,6 +764,7 @@ void hw_write_hook(uint32_t off, uint32_t v) {
     if (off == 0x02a) H_LOF = (v >> 15) & 1;                   /* 1.5.3: VPOSW's LOF bit - the field's length from the next frame on (vAmiga: at once) */
     if (off == 0x02e) { ard_until((int)(h_now() / HOST_HPOS)); ARD_CDANG = (int)((v >> 1) & 1); arek_glue_bus()->cdang = ARD_CDANG; }   /* 1.0.47: COPCON */
     if (off == 0x096) ard_until((int)(h_now() / HOST_HPOS));   /* the lines before a DMACON write see the old value (the runtime applies it) */
+    if (off == 0x058) h_blit_flush();                         /* 1.13.0: what an unfinished blit has left is in memory before a hook looks at the new one (the scene recorder takes the word under an object there) */
     if (h_wr_cb) h_wr_cb(off, v);
     if (off == 0x09a || off == 0x09c) { h_irq_mark(); H_EVT_T = h_abs(); }
     if (off == 0x09a && (v & 0x8000)) { uint16_t up = (uint16_t)(v & 0x7fff & ~CREG[0x09a >> 1]); for (int k = 0; k < 15; k++) if (up & (1u << k)) H_ENA_T[k] = h_abs(); }   /* 1.10.0 */

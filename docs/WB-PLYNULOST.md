@@ -741,12 +741,24 @@ scene from what the game does to the hardware and asks the game for one thing it
   `run`); optional `pass_pc` (where a pass starts: passTime), `logic_pc` (where the logic is done: `rec.next` from the
   objects' own fields), `cam_x` / `cam_y` (the game's camera words, read there: the next pass's camera, so an object the
   game keeps on the screen stays there). SWIV: `{ 0x12dcc, a0, 12, 14, 10, 0x15fec, 0x13834, 0, 0x25b2 }`.
+- **The ring's hint** (1.13.0, optional): `ring_rows` and `ring_base[4]` behind them - the rows of the ring the Copper
+  shows and where each buffer's plane 0 starts. The kit learns a ring from a frame that shows its wrap; a game that
+  scrolls in eight directions through a ring higher than its window shows the wrap only when the top row is in the
+  ring's last part (Alien Breed Tower Assault: 304 rows of 48 bytes, 237 shown, two buffers `$1EE90` / `$31D60` -
+  three of four level starts never showed it in 1500 frames). The ring starts 2 bytes further for every 16 pixels of
+  the camera's x (a row's end is the next row's left edge): the recorder follows the start from frame to frame, and
+  the record's `camx` is counted from the buffer's start, unwrapped. Tower Assault: `{ 0xc0cb04, a2, -4, -2, -1,
+  0xc00ace, 0xc0c7e6, 0xc09ab8, 0xc09ab4, 304, { 0x1ee90, 0x31d60 } }`; the page: `ars_ring_hint(rows, b0, b1, b2, b3)`.
 - **The page**: `WBSCENEREC.reader(Module).rec(n)`, `toScene(r, st, lut, { runOf })` - wb-scene's record (the clean window
   and its palettes, `over` = what the record does not explain, objects at their logical position with the drawing's
   offset, `group` per object and kind, the HUD object, the sprites) - and `nextOf(r, sc, st)` for `rec.next`.
+- **The blitter's words in time** (1.13.0): the host stores a blit's D words when the blitter writes them (1.10.0), so at
+  the return of the object's routine its last blit is still running. The recorder takes the words a blit leaves from the
+  host's queue (`ARS_LEFT(k, w)`; a host of its own defines it), not from memory - until 1.12.0 a game whose routine
+  does not wait behind its last blit had objects made of background (Tower Assault: 1 700 pixels a frame).
 - **Not covered** (the record's `reason`): hires, dual playfield, HAM and EHB lines (2); a playfield whose ring the kit has
-  not seen wrap yet (1) - a linear buffer, a screen redrawn by copying, a horizontal ring: the next games will show what
-  to add. Line-mode blits are ignored; a CPU's drawing into the buffer stays in the window and, where it covers an
+  not seen wrap yet and that is not hinted (1) - a linear buffer, a screen redrawn by copying: the next games will show
+  what to add. Line-mode blits are ignored; a CPU's drawing into the buffer stays in the window and, where it covers an
   object, in `over`.
 
 Measured on SWIV (city, fuzz_23, frames 4200-5200; SWIV's own recorder and the kit's in one engine, the scene with SWIV's

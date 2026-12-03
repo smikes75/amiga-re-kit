@@ -7,6 +7,28 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.13.0 (2026-12-03)
+
+- The scene recorder follows a ring that moves sideways, and takes a hint for a ring the window does not show
+  wrapping (Alien Breed Tower Assault, KIT-GAP G23). `arek_scene.h` learnt a playfield's ring of rows from a frame
+  that shows the Copper's wrap and kept its start. Tower Assault scrolls in eight directions through a ring of 304
+  rows with 237 in the window: three of four level starts showed no wrap in 1500 frames - no record at all. And
+  the ring's start moves 2 bytes for every 16 pixels of the camera's x; with the start kept, x came back by a row's
+  width after a row's length and the objects of the rows at the seam were lost. Now the start is followed from
+  frame to frame (the wrap when the window shows it, else the columns the top line moved; the second buffer counted
+  from the first), `camx` is unwrapped, and `ArsConf` takes `ring_rows` and `ring_base[4]` (the page:
+  `ars_ring_hint`) - with them a record from the first frame. Another screen shown from a hinted buffer's memory
+  (planes nearer than the ring is long) stays `reason 1`. Tower Assault, four level starts, 1500 frames each: valid
+  0 / 0 / 0 / 123 before, 1499 / 1499 / 1499 / 123 (the fourth leaves the playfield); a random walk of 3000 frames
+  each: every playfield frame valid, no camera step over 4 pixels. SWIV, 6232 frames: every frame's record as before.
+- The scene recorder with the blitter's words in time (a slip since 1.10.0). The host stores a blit's D words when
+  the blitter writes them; the recorder read "the word the blit left" from memory when the object's routine
+  returned - the last blit's words were not there yet, and an object's pixels came out of the background. It takes
+  them from the host's queue now (`ARS_LEFT`), and the host stores what an unfinished blit has left before the
+  hooks of the next BLTSIZE write run (the word under an object is read there). Tower Assault, pixels of the
+  composed record that differ from the picture in 1500 frames: 2 531 313 -> 45 149, 295 043 -> 2 663, 21 578 -> 160
+  (the rest is the same with every blit at once). Boot scenario and level 29: 8873 / 8873, 8832 / 8832 as before.
+
 ## 1.12.0 (2026-12-02)
 
 - Overlay modules that begin alike: further windows in the fingerprint (Shadow of the Beast III, KIT-GAP G6). A

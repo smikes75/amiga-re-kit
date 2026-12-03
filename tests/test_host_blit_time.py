@@ -40,7 +40,7 @@ SECOND = ('2d7c000041000054'     # 1042 move.l #$4100,$54(a6)        a second bl
           '60fe')                # 1054 bra.s *
 
 
-def build(tmp_path, code, tick):
+def build(tmp_path, code, tick, extra=''):
     cc = bus.compiler()
     if not cc:
         pytest.skip('no C compiler')
@@ -49,7 +49,7 @@ def build(tmp_path, code, tick):
     img[0x1200:0x1202] = bytes.fromhex('4e73')
     src, _, _ = recomp.generate(bytes(img), 0, auto=[0x1000, 0x1200], timing=True, bus_table=True)
     assert 'BLIT_WR(dpt, d)' in src and 'BLIT_END();' in src
-    (tmp_path / 'game.c').write_text(src)
+    (tmp_path / 'game.c').write_text(src + extra)
     exe = tmp_path / 'host_trace'
     subprocess.run([cc, '-O1', '-w', '-I', BUS, '-I', HOST, '-I', str(tmp_path), '-DGAME_SRC="game.c"', '-DTICK_PC=0x%xu' % tick,
                     '-DHOST_IPL_MODEL=1', '-DHOST_ENTRY=f_001000', '-DHOST_L3=f_001200', os.path.join(HOST, 'arek_host_trace.c'),
@@ -188,3 +188,25 @@ def test_the_beam_keeps_the_words_it_fetched_before_the_blitter_wrote_them(tmp_p
     lit2 = [y for y in range(285) if any(now[y])]
     assert 100 - 26 <= lit2[0] <= 102 - 26 and lit2[0] < first
     assert all(all(now[y][x0:x1 + 1]) for y in lit2)
+
+
+HOOK = r"""
+#include "arek_bus_glue.h"
+#include "arek_host.h"
+static void t_hook(uint32_t off, uint32_t v) {      /* a project's hook on register writes: at a BLTSIZE, the first blit's target */
+    (void)v; if (off != 0x058) return;
+    int n = 0; for (uint32_t a = 0x4000; a < 0x4100; a += 2) n += MEM[a] == 0xff && MEM[a + 1] == 0xff;
+    fprintf(stderr, "hook %d\n", n);
+}
+__attribute__((constructor)) static void t_init(void) { h_wr_cb = t_hook; }
+"""
+
+
+def test_a_write_hook_at_bltsize_sees_what_the_blit_before_has_left(tmp_path):
+    """1.13.0: the words an unfinished blit has left are stored before the hooks of the next BLTSIZE write run (they were
+    stored behind them): a hook that looks at memory there - the scene recorder takes the word under an object - sees
+    the blit before whole."""
+    exe, st = build(tmp_path, SETUP + SECOND, 0x1050, extra=HOOK)
+    p = subprocess.run([str(exe), str(st), str(tmp_path / 'h.vtr'), '2'], capture_output=True, text=True)
+    seen = [int(x.split()[1]) for x in p.stderr.splitlines() if x.startswith('hook ')]
+    assert seen[:2] == [0, WORDS], (seen, p.stderr[-400:])

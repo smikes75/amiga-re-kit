@@ -6,8 +6,11 @@
  *     colour registers at the line's end), the planes of the playfield and the ones above it (a line with more planes than
  *     most lines of the window - a score line in a fifth plane - or a line outside the playfield's chain = HUD);
  *   - the camera: the playfield's chain of plane-0 addresses runs through a ring of rows (a pointer reloaded back to the
- *     ring's start inside the window; learnt the first time a frame shows the wrap, per buffer); the top row of the window in
- *     its ring, unwrapped over the frames, is the camera's y; its column and the fine scroll are its x;
+ *     ring's start inside the window: a frame that shows the wrap gives the ring's start and length, per buffer). The ring's
+ *     start moves with the camera's column - a row's end is the next row's left edge - so it is followed from frame to
+ *     frame (1.13.0): by the wrap when the window shows it, else by the columns the top line moved. The top row of the
+ *     window in its ring, unwrapped over the frames, is the camera's y; the ring's start counted from its place at column
+ *     0, and the fine scroll, are its x (not wrapped: a camera that goes a row's length sideways keeps its line);
  *   - the objects: every blit whose D is masked by A (C = D and one value of A keeps C: A = 0 - minterm & $0F = $0A, a
  *     cookie-cut picture with B, an OR; A = 1 - minterm & $F0 = $A0, a shadow cut with an inverted mask, SWIV) inside the
  *     hinted routine is a part of the object drawing then; its words, the mask of every word and the word after the blit
@@ -35,13 +38,19 @@
  * RAM: rec.next), cam_x / cam_y - the addresses of the game's own camera words (read there with logic_pc: the next pass's
  * camera for rec.next, so an object the game keeps on the screen stays there). A routine called twice for one object in a
  * pass (the same address) gives two objects (k 0, 1 - counted over the calls that drew something).
+ * The ring (1.13.0, optional): ring_rows - the rows of the ring the Copper shows, ring_base[4] - where each buffer's plane 0
+ * starts (the ring's start with the camera at column 0). A game whose camera keeps the ring's end out of the window (Alien
+ * Breed Tower Assault: 304 rows, 237 shown - whole levels) has a record from its first frame with them; the split of the
+ * top line's address into row and column takes the game's camera word (cam_x, within 190 pixels will do), without it the
+ * leftmost column - then the first wrap in the window puts it right. The page: ars_ring_hint(rows, b0, b1, b2, b3).
  *
  * Use: the project includes this after the host (ENGINE_SRC), calls ars_conf(&c) and ars_on(1), and ars_record(n) from its
  * ENGINE_FRAME_RECORD (or defines ENGINE_FRAME_RECORD=ars_record); the page reads ars_rec() / ars_layout() with
  * wb-scenerec.js, which turns a record into wb-scene's. The hooks it takes (h_pc_cb, h_wr_cb, ard_line_cb, ard_spr_cb,
  * ard_fetch_cb) call the ones set before it.
  * Not covered (the record says so in reason): hires, dual playfield, HAM and EHB lines (2), a playfield chain whose ring was
- * not seen yet (1). Line-mode blits are ignored; a CPU's drawing into the buffer shows as the difference (wb-scene's over). */
+ * not seen yet and is not hinted, or another screen in a hinted buffer's memory (1). Line-mode blits are ignored; a CPU's
+ * drawing into the buffer shows as the difference (wb-scene's over). */
 #ifndef AREK_SCENE_H
 #define AREK_SCENE_H
 #include <stddef.h>
@@ -81,9 +90,10 @@
 #define ARS_NWORD (MEMSZ >> 1)
 #define ARS_SHADOW (1u << 31)
 
-typedef struct { uint32_t obj_pc; int obj_reg, obj_x, obj_y, obj_img; uint32_t pass_pc, logic_pc, cam_x, cam_y; } ArsConf;
+typedef struct { uint32_t obj_pc; int obj_reg, obj_x, obj_y, obj_img; uint32_t pass_pc, logic_pc, cam_x, cam_y;
+                 int ring_rows; uint32_t ring_base[4]; } ArsConf;   /* 1.13.0: the ring's rows and the buffers' starts (0: learnt from a wrap in the window) */
 typedef struct { uint32_t serial, node, w0, w1; int32_t pass, k; uint16_t x, y, img, pi; } ArsOcc;   /* pi: the node's place in this pass's list */
-typedef struct { uint32_t w; uint16_t m, v, g, pad; } ArsWr;               /* w: word index | ARS_SHADOW (no B: kind 1); g: the word's generation */
+typedef struct { uint32_t w; uint16_t m, v, g, k; } ArsWr;                 /* w: word index | ARS_SHADOW (no B: kind 1); g: the word's generation; k: its number in its blit */
 typedef struct { uint32_t node; int32_t serial, k, kind, x, y, img, pass, sx, sy, w, h, pix; } ArsObj;
 typedef struct { int16_t y, k, hs, att; uint16_t da, db; } ArsSl;
 typedef struct { uint32_t node; int16_t x, y, img, pad; } ArsNx;
@@ -121,7 +131,10 @@ static ArsLine ARS_LN[ARD_LINES];
 static uint16_t ARS_RW[ARD_LINES][6][64], ARS_CW[ARD_LINES][6][64];
 static uint16_t ARS_PAL[ARD_LINES][32];
 static ArsSl ARS_FSL[ARS_NSL]; static int ARS_FNSL = 0;
-static struct { uint32_t r0, e, s; } ARS_RING[8]; static int ARS_NRING = 0;
+/* a ring: where it starts NOW (r0 - it moves with the camera's column: a row's end is the next row's left edge), its end and
+   stride, ref = the start at column 0 (the camera's x is counted from it), f = the frame it was shown last, fine = that
+   frame's fine scroll, wf = the frame whose wrap gave r0 */
+static struct { uint32_t r0, e, s, ref; int32_t f, fine, wf; } ARS_RING[8]; static int ARS_NRING = 0;
 static int32_t ARS_DK[6] = { 0, 0, 0, 0, 0, 0 }, ARS_P = 0, ARS_CAMY = 0, ARS_ROW0 = -1;
 static ArsRec ARS_REC[ARS_NR];
 static void (*ars_prev_pc)(M68 *m, uint32_t pc) = 0;
@@ -131,12 +144,23 @@ static void (*ars_prev_spr)(int v, const ArdSpriteLine *sl, int n) = 0;
 static void (*ars_prev_fetch)(int v, int n, const uint32_t *pt, int nw, const int *base, int hr, uint16_t (*words)[64]) = 0;
 
 static inline uint16_t ars_mem(uint32_t w) { return (uint16_t)((MEM[2 * w] << 8) | MEM[2 * w + 1]); }
+/* 1.13.0: the word a blit leaves. Since 1.10.0 the host stores a blit's D words when the blitter writes them (arek_host.h,
+   H_BLQ_*): at the routine's return or the frame's end the last blit's words are still to come, and memory holds what
+   was there - an object's pixels were taken from the background (Tower Assault: 1 700 pixels a frame not explained).
+   The queue has them in the order the blit writes: k is the word's number in the blit (ArsWr.k). */
+#ifndef ARS_LEFT
+#ifdef H_BLQ_MAX
+#define ARS_LEFT(k, w) ((int)(k) >= H_BLQ_I && (int)(k) < H_BLQ_N && H_BLQ_A[k] == 2u * (w) ? H_BLQ_V[k] : ars_mem(w))
+#else
+#define ARS_LEFT(k, w) ars_mem(w)
+#endif
+#endif
 static inline ArsOcc *ars_occ(uint32_t s) { ArsOcc *o = &ARS_OCC[s % ARS_NOCC]; return s && o->serial == s ? o : 0; }
 static void ars_settle(void) {                     /* the blit has run: the words it left */
     if (!ARS_PB.on) return;
     ARS_PB.on = 0;
     for (uint32_t i = ARS_PB.wr0; i != ARS_WRN; i++) {
-        ArsWr *r = &ARS_WR[i & (ARS_NWR - 1)]; uint32_t w = r->w & ~ARS_SHADOW; uint16_t now = ars_mem(w);
+        ArsWr *r = &ARS_WR[i & (ARS_NWR - 1)]; uint32_t w = r->w & ~ARS_SHADOW; uint16_t now = ARS_LEFT(r->k, w);
         if (ARS_PB.occ) { r->v = now; ARS_MU[w] |= r->m; }
         else if (ARS_SV[w]) { ARS_BG[w] = (uint16_t)((ARS_BG[w] & ~r->m) | (now & r->m)); ARS_MU[w] &= (uint16_t)~r->m; }   /* drawn outside an object: background */
     }
@@ -183,7 +207,7 @@ static void ars_blit(uint16_t size) {
             uint32_t w = (d & mask) >> 1;
             if (m) {
                 if (occ && !ARS_SV[w]) { ARS_BG[w] = ars_mem(w); ARS_SV[w] = 1; ARS_MU[w] = 0; }
-                ArsWr *r = &ARS_WR[ARS_WRN & (ARS_NWR - 1)]; r->w = w | (useb ? 0 : ARS_SHADOW); r->m = m; r->v = 0; r->g = ARS_GEN[w]; ARS_WRN++;
+                ArsWr *r = &ARS_WR[ARS_WRN & (ARS_NWR - 1)]; r->w = w | (useb ? 0 : ARS_SHADOW); r->m = m; r->v = 0; r->g = ARS_GEN[w]; r->k = (uint16_t)(y * wd + i); ARS_WRN++;
             }
             if (usea) a += (uint32_t)st;
             d += (uint32_t)st;
@@ -279,7 +303,43 @@ static int ars_bits(const uint16_t (*w)[64], const ArsLine *L, int h, int k0, in
         idx |= ((w[k][b >> 4] >> (15 - (b & 15))) & 1) << k; }
     return idx;
 }
-static int ars_ring_of(uint32_t a) { for (int i = 0; i < ARS_NRING; i++) if (a >= ARS_RING[i].r0 && a < ARS_RING[i].e) return i; return -1; }
+/* the ring with stride s that holds a - or holds it within tol bytes (the ring's start moves with the camera) */
+static int ars_ring_near(uint32_t a, uint32_t s, uint32_t tol) {
+    for (int i = 0; i < ARS_NRING; i++) if (ARS_RING[i].s == s && a >= ARS_RING[i].r0 && a < ARS_RING[i].e) return i;
+    if (tol) for (int i = 0; i < ARS_NRING; i++) if (ARS_RING[i].s == s && a + tol >= ARS_RING[i].r0 && a < ARS_RING[i].e + tol) return i;
+    return -1;
+}
+/* the hinted buffer a lies in (ArsConf.ring_base: the largest start at or under a, within two rings of it), -1 none */
+static int ars_hint_buf(uint32_t a, uint32_t s) {
+    int j = -1;
+    if (ARS_P > 1 && ARS_DK[1] >= (int32_t)s && (uint32_t)ARS_DK[1] < (uint32_t)(ARS_C.ring_rows > 0 ? ARS_C.ring_rows : 0) * s) return -1;   /* planes one after another, nearer than the ring is long: another screen in the buffer's memory (a full-screen picture) */
+    if (ARS_C.ring_rows > 0) for (int i = 0; i < 4; i++) { uint32_t b = ARS_C.ring_base[i]; if (b && b <= a && a - b < 2u * (uint32_t)ARS_C.ring_rows * s && (j < 0 || b > ARS_C.ring_base[j])) j = i; }
+    return j;
+}
+static int ars_ring_new(uint32_t r0, uint32_t rows, uint32_t s, int fine, int n) {
+    int i = ARS_NRING < 8 ? ARS_NRING++ : 7, j = ars_hint_buf(r0, s);
+    ARS_RING[i].r0 = r0; ARS_RING[i].e = r0 + rows * s; ARS_RING[i].s = s; ARS_RING[i].f = ARS_RING[i].wf = -1000; ARS_RING[i].fine = fine;
+    if (j >= 0) ARS_RING[i].ref = ARS_C.ring_base[j];
+    else {                                         /* the other buffer was shown a moment ago: the same column - a word on or back when the fine scroll jumped */
+        int o = -1;
+        for (int k = 0; k < ARS_NRING; k++) if (k != i && ARS_RING[k].s == s && n - ARS_RING[k].f <= 4 && (o < 0 || ARS_RING[k].f > ARS_RING[o].f)) o = k;
+        int32_t xb = 0;
+        if (o >= 0) { xb = (int32_t)(ARS_RING[o].r0 - ARS_RING[o].ref); int d = fine - ARS_RING[o].fine; if (d > 8) xb -= 2; else if (d < -8) xb += 2; }
+        ARS_RING[i].ref = r0 - (uint32_t)xb; }
+    return i;
+}
+/* 1.13.0: a hinted buffer whose wrap the window does not show. The top line's address u = base + row * s + 2 * column has
+   many splits (a row is 24 or so columns); of those that show no wrap in the cl lines under the top line: the one whose
+   column is nearest the game's camera word (cam_x, pixels), without it the leftmost. */
+static int ars_hint_r0(uint32_t base, uint32_t u, uint32_t s, uint32_t rows, int cl, uint32_t *r0) {
+    uint32_t off = u - base, m = off % s; int q = (int)(off / s), lim = (int)rows - 1 - cl;
+    int kmin = q - lim; if (kmin < 0) kmin = 0;
+    if (lim < 0 || kmin > q) return 0;
+    int k = kmin;
+    if (ARS_C.cam_x) { long g = (long)(int16_t)ARS_RDW(ARS_C.cam_x) / 8, best = -1;   /* the camera's column in bytes */
+        for (int kk = kmin; kk <= q; kk++) { long d = labs((long)m + (long)kk * (long)s - g); if (best < 0 || d < best) { best = d; k = kk; } } }
+    *r0 = base + m + (uint32_t)k * s; return 1;
+}
 static int ars_cmpi(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
 static int ars_major(int *v, int n) {             /* the most common value */
     if (!n) return 0;
@@ -316,17 +376,46 @@ static void ars_record(int n) {
     for (int y = 0; y + 1 < H; y++) { ArsLine *L = &ARS_LN[v0 + y], *M2 = &ARS_LN[v0 + y + 1];
         if (L->stamp == ARS_STAMP && M2->stamp == ARS_STAMP && M2->pt[0] > L->pt[0]) tmp[nt++] = (int)(M2->pt[0] - L->pt[0]); }
     uint32_t s = (uint32_t)ars_major(tmp, nt); if (!s) { R->reason = 1; ARS_STAMP++; return; }
+    /* a wrap in the window: the ring's start as it is in this frame, and its length */
     for (int y = 0; y + 1 < H; y++) { ArsLine *L = &ARS_LN[v0 + y], *M2 = &ARS_LN[v0 + y + 1];
         if (L->stamp != ARS_STAMP || M2->stamp != ARS_STAMP || M2->pt[0] >= L->pt[0] || L->pt[0] - M2->pt[0] > 0x40000u) continue;
         uint32_t r0 = M2->pt[0], e = L->pt[0] + s;
         if ((e - r0) % s || (e - r0) / s < (uint32_t)H / 2) continue;
-        int i = 0; for (; i < ARS_NRING; i++) if (ARS_RING[i].r0 == r0) break;
-        if (i == ARS_NRING) { if (ARS_NRING < 8) ARS_NRING++; else i = 7; }
-        ARS_RING[i].r0 = r0; ARS_RING[i].e = e; ARS_RING[i].s = s; }
-    /* the chain: the first playfield line in a known ring and the lines that continue it */
-    int top = -1, ri = -1;
-    for (int y = 0; y < H; y++) { ArsLine *L = &ARS_LN[v0 + y]; if (L->stamp != ARS_STAMP) continue; ri = ars_ring_of(L->pt[0]); if (ri >= 0 && ARS_RING[ri].s == s) { top = y; break; } }
+        int i = ars_ring_near(r0, s, (e - r0) / 2);
+        if (i < 0) i = ars_ring_new(r0, (e - r0) / s, s, h0 - M2->base[0], n);
+        ARS_RING[i].r0 = r0; ARS_RING[i].e = e; ARS_RING[i].wf = n; }
+    /* the chain: the first playfield line in a known ring (1.13.0: or in a hinted buffer) and the lines that continue it */
+    int top = -1, ri = -1, hb = -1;
+    for (int y = 0; y < H; y++) { ArsLine *L = &ARS_LN[v0 + y]; if (L->stamp != ARS_STAMP) continue;
+        ri = ars_ring_near(L->pt[0], s, s); if (ri >= 0) { top = y; break; }
+        if (L->n >= P && (hb = ars_hint_buf(L->pt[0], s)) >= 0) { top = y; break; } }
     if (top < 0) { R->reason = 1; ARS_STAMP++; return; }
+    {   /* 1.13.0: where the ring starts in THIS frame. A wrap in the window says it (above). Without one: the ring of the
+           frame before, moved by the columns the top line moved (less than half a row a frame); a hinted buffer not shown
+           yet, or not for a while: from its start, the ring's rows and the game's camera word. Until 1.12.0 the start was
+           the one of the first wrap seen - a game whose camera does not bring the wrap into the window (Tower Assault:
+           a ring of 304 rows, 237 shown) had no record at all, and one that scrolls a row's length sideways lost a row. */
+        uint32_t u = ARS_LN[v0 + top].pt[0]; int cl = 0, fine = h0 - ARS_LN[v0 + top].base[0];
+        for (int y = top + 1; y < H; y++) { ArsLine *L = &ARS_LN[v0 + y]; if (L->stamp != ARS_STAMP || L->pt[0] != u + (uint32_t)(y - top) * s) break; cl = y - top; }
+        if (ri >= 0 && ARS_RING[ri].wf != n) {
+            uint32_t rws = (ARS_RING[ri].e - ARS_RING[ri].r0) / s, nr0 = 0; int ok = 0;
+            hb = ars_hint_buf(u, s);
+            if (hb < 0 || n - ARS_RING[ri].f <= 16) {
+                int32_t c = (int32_t)(u - ARS_RING[ri].r0) % (int32_t)s; if (c < 0) c += (int32_t)s; if (c > (int32_t)s / 2) c -= (int32_t)s;
+                nr0 = ARS_RING[ri].r0 + (uint32_t)c;
+                int32_t rt = (int32_t)(u - nr0) / (int32_t)s;
+                ok = hb < 0 || (rt >= 0 && rt + cl < (int32_t)rws); }
+            if (!ok && hb >= 0) ok = ars_hint_r0(ARS_C.ring_base[hb], u, s, rws, cl, &nr0);
+            if (!ok) { R->reason = 1; ARS_STAMP++; return; }
+            ARS_RING[ri].r0 = nr0; ARS_RING[ri].e = nr0 + rws * s;
+        } else if (ri < 0) {
+            uint32_t nr0;
+            if (!ars_hint_r0(ARS_C.ring_base[hb], u, s, (uint32_t)ARS_C.ring_rows, cl, &nr0)) { R->reason = 1; ARS_STAMP++; return; }
+            ri = ars_ring_new(nr0, (uint32_t)ARS_C.ring_rows, s, fine, n);
+        }
+        ARS_RING[ri].f = n; ARS_RING[ri].fine = fine;
+        if (u < ARS_RING[ri].r0 || u >= ARS_RING[ri].e) { R->reason = 1; ARS_STAMP++; return; }
+    }
     uint32_t r0 = ARS_RING[ri].r0, E = ARS_RING[ri].e, rows = (E - r0) / s, col0 = (ARS_LN[v0 + top].pt[0] - r0) % s;
     int rtop = (int)((ARS_LN[v0 + top].pt[0] - r0) / s), row0 = (int)(((int64_t)rtop - top) % (int64_t)rows + rows) % (int)rows;
     static uint8_t pf[ARS_HMAX];
@@ -337,8 +426,9 @@ static void ars_record(int n) {
     if (ARS_ROW0 < 0) ARS_CAMY = row0;
     else { int d = row0 - ARS_ROW0; if (d > (int)rows / 2) d -= (int)rows; if (d < -(int)rows / 2) d += (int)rows; ARS_CAMY += d; }
     ARS_ROW0 = row0;
-    int bx = ARS_LN[v0 + top].base[0], camx = (int)col0 * 8 + (h0 - bx);
-    R->camx = camx; R->camy = ARS_CAMY; R->rows = (int32_t)rows; R->planes = P; R->stride = (int32_t)s; R->ring = (int32_t)r0;
+    int bx = ARS_LN[v0 + top].base[0], camx = (int)col0 * 8 + (h0 - bx);          /* camx: the window's left edge in the ring as it starts now */
+    R->camx = camx + (int32_t)(r0 - ARS_RING[ri].ref) * 8;                          /* the record's: counted from the ring's start at column 0 */
+    R->camy = ARS_CAMY; R->rows = (int32_t)rows; R->planes = P; R->stride = (int32_t)s; R->ring = (int32_t)r0;
     /* the window: as shown, the playfield under the objects, what lies above it */
     for (int y = 0; y < H; y++) {
         ArsLine *L = &ARS_LN[v0 + y]; uint8_t *rw = R->raw + y * W, *cl = R->clean + y * W, *hu = R->hud + y * W;
@@ -448,7 +538,14 @@ void ars_on(int on) {
 EMSCRIPTEN_KEEPALIVE
 #endif
 void ars_hint(int obj_pc, int obj_reg, int obj_x, int obj_y, int obj_img, int pass_pc, int logic_pc, int cam_x, int cam_y) {   /* the page may give the hint */
-    ArsConf c = { (uint32_t)obj_pc, obj_reg, obj_x, obj_y, obj_img, (uint32_t)pass_pc, (uint32_t)logic_pc, (uint32_t)cam_x, (uint32_t)cam_y }; ars_conf(&c);
+    ArsConf c = { (uint32_t)obj_pc, obj_reg, obj_x, obj_y, obj_img, (uint32_t)pass_pc, (uint32_t)logic_pc, (uint32_t)cam_x, (uint32_t)cam_y, ARS_C.ring_rows,
+                  { ARS_C.ring_base[0], ARS_C.ring_base[1], ARS_C.ring_base[2], ARS_C.ring_base[3] } }; ars_conf(&c);
+}
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void ars_ring_hint(int rows, int b0, int b1, int b2, int b3) {   /* 1.13.0: the ring's rows and up to four buffers' starts (0 = none) */
+    ARS_C.ring_rows = rows; ARS_C.ring_base[0] = (uint32_t)b0; ARS_C.ring_base[1] = (uint32_t)b1; ARS_C.ring_base[2] = (uint32_t)b2; ARS_C.ring_base[3] = (uint32_t)b3;
 }
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
