@@ -863,3 +863,10 @@ Served without COOP / COEP the same page sends its sound by messages and the sta
 measurement fails, as the canon says it should. The games' baselines (Alien Breed II, Superfrog, Alien Breed) come
 when their pages carry the hooks of F; Safari on a real display is the user's measurement (headless WebKit runs a
 software compositor).
+
+**2.24 (kit 1.19.0, Shadow of the Beast III): the carried camera mean and the limits (wb-scene 2.22).** Past the
+newest frame camMean is the window's mean carried on by the camera's slope (2.9). The frames' cameras are clamped to
+`rec.limits`, the carried mean was not: a camera falling 5 px a frame onto its lowest row stood 2.5 px below it at
+10 ms past the newest frame and 10 px at 40 ms (KIT-GAP G21; on the game's page up to 11 rows of black under the
+ground for a view or two after a landing). The mean is now kept inside the limits of the frames the window covers -
+the widest range of them where they differ, so a zone's border is carried as before.

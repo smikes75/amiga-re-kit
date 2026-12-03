@@ -24,7 +24,7 @@ def js(expr):
 
 
 def test_version_and_files():
-    assert js('S.VERSION') == '2.21' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
+    assert js('S.VERSION') == '2.22' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
 
 
 def test_view_camera_inside_the_limits():
@@ -828,3 +828,23 @@ def test_layers_have_a_camera_of_their_own():
     assert r['cams'] == [[-2.5, -2], [11, -7], [97, 5], [297, -2]]
     r = js(with_mk(body % (0, 0, 0, '{}')))                                              # at frame A
     assert r['cams'][1] == [10, -5] and r['cams'][0] == [-1.5, 0] and r['cams'][2] == [100, 7]
+
+
+def test_the_carried_camera_mean_stays_inside_the_limits():
+    """wb-scene 2.22 (kit 1.19.0; Shadow of the Beast III, KIT-GAP G21): camMean's window past the newest frame is the
+    mean carried on by the camera's slope (2.9). A camera falling 5 px a frame onto its lowest row (limits.y1) was
+    carried below it - 2.5 px at 10 ms past the newest frame, 10 px at 40 ms; the view showed rows the game never does.
+    The carried mean is kept inside the limits of the frames the window covers; where they differ (a zone's border)
+    the widest range holds, so the carry is as before there."""
+    r = js("""(() => { const win = { w: 288, h: 192, idx: new Uint8Array(288 * 192).fill(255), pal: new Uint8Array(96), palTop: 0 };
+        const mk = (ys, lim) => ys.map((y, i) => ({ n: i + 1, t: 20 * i, cam: [100 - (832 - y), y], limits: typeof lim === 'function' ? lim(i) : lim, window: win, objects: [], sprites: [] }));
+        const at = (frames, tv) => { const c = S.compose(frames, tv, { S: 1, extX: 0, extY: 0 }, { camMean: { tau: 40, step: 1 } }, null); return [c.cam[0], c.cam[1]]; };
+        const ys = [812, 817, 822, 827, 832], L = { x0: 0, x1: 100, y0: 0, y1: 832 };
+        const a = mk(ys, L), wide = mk(ys, { x0: 0, x1: 1000, y0: 0, y1: 2000 }), zone = mk(ys, (i) => i < 4 ? L : { x0: 0, x1: 1000, y0: 0, y1: 2000 });
+        const up = mk([20, 15, 10, 5, 0], { x0: 0, x1: 2000, y0: 0, y1: 832 }).map((f) => (f.cam = [500, f.cam[1]], f));
+        return { a: [80, 90, 100, 120].map((t) => at(a, t)), inside: at(a, 60), wide: [90, 120].map((t) => at(wide, t)[1]),
+                 zone: [90, 120].map((t) => at(zone, t)[1]), up: [90, 120].map((t) => at(up, t)[1]) }; })()""")
+    assert r['a'] == [[100, 832]] * 4 and r['inside'] == [95, 827]      # both axes at their upper limit; inside the frames nothing changes
+    assert r['wide'] == [834.5, 842]                                    # no limit in the way: carried by the slope as since 2.9
+    assert r['zone'] == [834.5, 842]                                    # the newest frame's limits are wider: the widest range holds
+    assert r['up'] == [0, 0]                                            # the lower limit

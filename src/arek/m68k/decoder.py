@@ -533,6 +533,9 @@ class Flow:
     jtabs     {site: JumpTable} - ``jsr/jmp (d8,An,Dn)`` into a table of bra.w slots or pointers
     indirect  {site: [targets]} - the possible targets of ``jsr/jmp (An)``, or of a ``jmp abs``
               whose operand the program rewrites
+    local     sites of ``indirect`` (a jmp) whose targets are places INSIDE the site's routine: labels
+              of one function, not routines of their own (1.19.0: an interpreter's dispatch with
+              hundreds of handlers that all go back to its loop)
     prefix    (name, lo, hi) - functions in [lo, hi) are called f_<name><addr> (an overlay
               module loaded at addresses another module also uses)
     lib       translate only the functions; the runtime comes from another translation
@@ -562,8 +565,9 @@ class Flow:
 
     def __init__(self, stops=(), rets=(), exits=(), externs=None, jtabs=None, indirect=None,
                  prefix=None, lib=False, inline=None, overlays=(), dynamic=(), module=None, smc=None, live=(),
-                 hooks=None, operands=None, declare=()):
+                 hooks=None, operands=None, declare=(), local=()):
         self.stops, self.rets, self.exits = set(stops), set(rets), set(exits)
+        self.local = set(local)             # 1.19.0: jmp sites of `indirect` whose targets are places of the site's own routine
         self.hooks = {a: list(h) for a, h in (hooks or {}).items()}
         self.operands = dict(operands or {})
         self.declare = list(declare)
@@ -836,14 +840,16 @@ def walk(data, base, start, lo, hi, flow=NOFLOW, cache=None):
             continue                                      # run time: call_addr / overlay_call
         elif i.kind == 'jmp' and mode in FLOW_MODES and a in flow.indirect:   # rewritten operand
             work.extend(flow.indirect[a])
-            calls.update(flow.indirect[a])
+            if a not in flow.local:
+                calls.update(flow.indirect[a])
             continue
         elif i.kind == 'jmp' and mode not in FLOW_MODES:
             if a in flow.jtabs:
                 calls.update(t for t in flow.jtabs[a].targets if t is not None)
             elif a in flow.indirect:
                 work.extend(flow.indirect[a])
-                calls.update(flow.indirect[a])
+                if a not in flow.local:                   # 1.19.0: SITE:in - the targets are this routine's own places
+                    calls.update(flow.indirect[a])
             elif inline_ret and mode in (2, 5):
                 pass                                      # returns behind the inline data
             elif not stub_for(i.ea):

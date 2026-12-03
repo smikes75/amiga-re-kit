@@ -198,3 +198,76 @@ def test_a_scenario_with_roots_files_of_its_own(tmp_path):
     res = discover.run(tmp_path / 'D.json', only=['L1'], log=lambda *a: None)
     assert res[0]['status'] == 'clean' and res[0]['module_roots'] == ['002010']
     assert (tmp_path / 'L1.txt').read_text() == '002010\n' and not (tmp_path / 'mod.txt').exists()
+
+
+SETTLE_MAIN = ('4df900dff000'      # 1000 lea $dff000,a6
+               '41f83000'          # 1006 lea $3000.w,a0          the module's file in memory
+               '43f82000'          # 100a lea $2000.w,a1          the overlay area
+               '22d8'              # 100e move.l (a0)+,(a1)+      the first long: the area's key bytes are the new module's
+               '3d7cc020009a'      # 1010 move.w #$c020,$9a(a6)   VERTB on
+               '46fc2000'          # 1016 move.w #$2000,sr
+               '700e'              # 101a moveq #14,d0            15 more longs, one a frame
+               '32384002'          # 101c move.w $4002.w,d1
+               'b2784002' '67fa'   # 1020 cmp.w $4002.w,d1 ; beq.s 1020    until the handler has counted a frame
+               '22d8'              # 1026 move.l (a0)+,(a1)+
+               '51c8fff2'          # 1028 dbra d0,101c
+               '52784000' '60fa')  # 102c addq.w #1,$4000.w ; bra.s 102c
+SETTLE_L3 = ('52784002'            # 1100 addq.w #1,$4002.w
+             '33fc002000dff09c'    # 1104 move.w #$20,$dff09c
+             '4eb82000'            # 110c jsr $2000.w             the music, in the area the main code is still copying into
+             '4e73')               # 1110 rte
+SETTLE_MOD = '52784006' * 15 + '4e75' + '4e71'            # 64 bytes: fifteen addq.w #1,$4006.w, rts
+
+
+def test_a_module_still_being_copied_is_dumped_when_it_has_settled(tmp_path):
+    """Kit 1.19.0 (Shadow of the Beast III, KIT-GAP G20). The main code copies a module into the overlay area a long a
+    frame; the VBL handler calls into the area from the first frame on. The dump of the first call is the module's
+    first long or two; with a host that counts frames the run goes on (the calls skipped) and the area is dumped when
+    AREK_DISCOVER_SETTLE frames are over - the whole module - and the record says how much changed. 0 = at once."""
+    from arek import bus, host
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    import os
+    from arek.m68k import recomp
+    HOST, BUS = os.path.dirname(host.__file__), os.path.dirname(bus.__file__)
+    img = bytearray(0x4000)
+    img[0x1000:0x1000 + len(SETTLE_MAIN) // 2] = bytes.fromhex(SETTLE_MAIN)
+    img[0x1100:0x1100 + len(SETTLE_L3) // 2] = bytes.fromhex(SETTLE_L3)
+    img[0x3000:0x3040] = bytes.fromhex(SETTLE_MOD)
+    src, _, _ = recomp.generate(bytes(img), 0, auto=[0x1000, 0x1100], timing=True, bus_table=True, flow=Flow(overlays=[(0x2000, 0x100, 4)]))
+    (tmp_path / 'game.c').write_text(src)
+    exe = tmp_path / 'host_trace'
+    subprocess.run([cc, '-O1', '-w', '-I', BUS, '-I', HOST, '-I', str(tmp_path), '-DGAME_SRC="game.c"', '-DTICK_PC=0x1000u', '-DAREK_DISCOVER=1',
+                    '-DHOST_ENTRY=f_001000', '-DHOST_L3=f_001100', os.path.join(HOST, 'arek_host_trace.c'),
+                    os.path.join(BUS, 'arek_bus.c'), os.path.join(BUS, 'arek_bus_vamiga.c'), '-lm', '-o', str(exe)], check=True)
+    st = tmp_path / 'state'
+    st.mkdir()
+    ram = bytearray(0x80000)
+    ram[:len(img)] = img
+    (st / 'chip.bin').write_bytes(ram)
+    (st / 'slow.bin').write_bytes(bytes(0x80000))
+    (st / 'creg.bin').write_bytes(bytes(512))
+    (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7f000\n2700 0 0 1000\nfe 0 0 0 0 5500\n100\n')
+    mod = bytes.fromhex(SETTLE_MOD)
+
+    def go(name, frames, **env):
+        d = tmp_path / name
+        d.mkdir()
+        r = subprocess.run([str(exe), str(st), str(d / 'o.vtr'), str(frames)], capture_output=True, text=True, timeout=120,
+                           env=dict(os.environ, AREK_UNKNOWN=str(d / 'unknown.jsonl'), **env))
+        recs = [json.loads(x) for x in (d / 'unknown.jsonl').read_text().splitlines()]
+        assert r.returncode == 41 and len(recs) == 1 and recs[0]['kind'] == 'module', (r.returncode, r.stderr[-400:])
+        return recs[0], open(recs[0]['dump'], 'rb').read(), r.stderr
+
+    rec, dump, err = go('settled', 200)
+    assert (rec['base'], rec['entry'], rec['key'], rec['settled'], rec['key_moved'], rec['ended']) == ('002000', '002000', 4, 50, 0, 'frames')
+    assert dump[:64] == mod and dump[64:] == bytes(0x100 - 64) and rec['changed'] in (56, 60)     # the whole module; all but its first long or two came later
+    assert 'bytes of its area changed' in err
+    now, first, _ = go('at-once', 200, AREK_DISCOVER_SETTLE='0')
+    assert now['fp'] == rec['fp'] and now['settled'] == 0 and now['changed'] == 0
+    assert first[:4] == mod[:4] and first[:64] != mod and first[8:] == bytes(0x100 - 8)           # what 1.18.0 gave: a long or two of it
+    short, part, _ = go('short', 200, AREK_DISCOVER_SETTLE='5')
+    assert short['settled'] == 5 and 16 <= short['changed'] <= 24 and part[:64] != mod            # five frames: five more longs
+    end, whole, _ = go('run-ends', 30, AREK_DISCOVER_SETTLE='500')
+    assert 20 <= end['settled'] <= 30 and whole[:64] == mod and end['ended'] == 'exit'            # the run's end ends the wait

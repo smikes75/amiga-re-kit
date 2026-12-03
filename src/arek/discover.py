@@ -21,6 +21,9 @@ The project keeps its build: the driver only appends to its files and runs its c
       "areas": [["54e00", "2b200"]],             # overlay areas [base, size] (hex)
       "dir": "discover/runs",                    # a fresh folder per round under it
       "rounds": 40,                              # per scenario
+      "settle": 50,                              # optional (1.19.0): frames the run goes on behind the first call into an unknown
+                                                 # module before its area is dumped (a module still being loaded); 0 = at once.
+                                                 # Also per scenario. Needs a host (frames); the default is the runtime's 50
       "clean": "records",                        # optional: a regex the clean run's output must show (it reached its end)
       "scenarios": [{"name": "level1", "state": "cap/l1", "frames": 3000,
                      "inputs": {"fuzz": {"seed": 7, "start": 300, "keys": "RLUDF"}}, "env": {"GAME_LEVEL": "1"},
@@ -61,6 +64,7 @@ class Project:
         self.code = [(_hex(a), _hex(b)) for a, b in c.get('code', [])]
         self.areas = [(_hex(a), _hex(a) + _hex(n)) for a, n in c.get('areas', [])]
         self.rounds = int(c.get('rounds', 40))
+        self.settle = int(c['settle']) if 'settle' in c else None      # 1.19.0: AREK_DISCOVER_SETTLE for every run
         self.clean = re.compile(c['clean']) if c.get('clean') else None
         self.scenarios = c.get('scenarios', [])
 
@@ -122,7 +126,9 @@ class Project:
             shutil.rmtree(d)
         d.mkdir(parents=True)
         rec = d / 'unknown.jsonl'
-        env = {**os.environ, **{k: str(v) for k, v in sc.get('env', {}).items()},
+        env = {**os.environ, **({'AREK_DISCOVER_SETTLE': str(self.settle)} if self.settle is not None else {}),
+               **({'AREK_DISCOVER_SETTLE': str(sc['settle'])} if 'settle' in sc else {}),
+               **{k: str(v) for k, v in sc.get('env', {}).items()},
                'AREK_UNKNOWN': str(rec), 'AREK_COVER': str(d / 'cover.txt')}
         q = lambda v: shlex.quote(str(v)) if str(v) else "''"     # the config's commands are the project's shell lines; the values are quoted
         cmd = self.run_cmd.format(name=q(sc['name']), state=q(sc.get('state', '')), frames=q(sc.get('frames', '')),
@@ -184,6 +190,14 @@ class Project:
                 self.add_module(r, d / Path(r['dump']).name)
                 out['modules'].append(r['fp'])
                 log('%s run %d: module at %s (entry %s, fp %s) dumped' % (sc['name'], n, r['base'], r['entry'], r['fp']))
+                if r.get('changed'):                   # 1.19.0: the first call came while the module was still being loaded
+                    log('  %d bytes of its area changed in the %d frames after the first call into it%s' % (r['changed'], r.get('settled', 0),
+                        ' - and its key bytes too: the dump is the one of the first call, half a module perhaps. Give the area key bytes that '
+                        'change last (--overlay BASE:SIZE:KEY+ADDR:LEN)' if r.get('key_moved') else
+                        ': the dump is the area after them (a longer load: "settle" in the config, frames)'))
+                    if str(r.get('ended', '')).startswith('unknown'):
+                        log('  the wait ended early at another %s - if the module was still being loaded then, the next round '
+                            'may meet it again' % r['ended'])
             else:
                 out['status'] = 'failed'
                 out['exit'] = rc

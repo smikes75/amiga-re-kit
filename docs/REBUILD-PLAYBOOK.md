@@ -150,6 +150,29 @@ after the build means the build did not read the file - stopped. Where every add
 The config, the rules and the record are in `src/arek/discover.py`. SWIV, its 69 run-time roots taken away: see
 CHANGELOG 1.0.81 for what the command found again.
 
+A module that is still being loaded when it is first called (kit 1.19.0, Shadow of the Beast III G20). The first call
+into an area can come from an interrupt while the main code is still copying the module's files there - the game's
+music during a copy of 23 frames; the dump of that moment is half a module and its translation runs into the middle
+of instructions. On a host (which counts frames) the run therefore goes on for `settle` frames (the config, or a
+scenario; default 50; `AREK_DISCOVER_SETTLE`; 0 = at once) with the calls into the unknown module skipped, and the
+area is dumped then - if the module's key bytes are still the same; if they changed, the first dump is kept and
+discover says so (the key must be bytes that change last). The record tells `settled`, `changed` (bytes of the area
+that changed meanwhile) and `ended` (`frames`, `exit`, `unknown XXXXXX` when another unknown target cut the wait).
+Measured on the game: the dump after 40 frames differs from the area at the end of its transition in 89 bytes of
+variables; the dump of the first call differed in 71 thousand bytes of 33 pages.
+
+Two more rules from the same game (1.19.0):
+- a root `--auto-soft` drops keeps its NAME in the main translation (`void f_XXXXXX(M68 *m) { unknown_call(...); }`).
+  A module given a root in data translates the bytes as code, and their last "instruction" may jump to an address of
+  the main part where no code is; step 5's loop added it to the main roots, the main part dropped it, and the link
+  failed the same way thirty times (G22). Reached at run time the stub is an unknown target;
+- an interpreter's dispatch - `jmp (0,a3,d0)` to a table plus the command word, hundreds of possible targets, every
+  handler going back to the loop - is `--indirect SITE:in=LO-HI`: the targets (`LO-HI` = every instruction that starts
+  in the range) are labels of the ONE routine that holds the site, the dispatch a switch of gotos. Plain
+  `--indirect SITE=...` makes a routine of every target, each a copy of the loop and all other handlers (the game's
+  main part: 4.4 -> 30.5 MB of C); with `:in` and the handlers taken out of the roots it is 4.3 MB with all 469
+  targets translated (G19). A handler left in `--auto` is again a copy of it all - `arek recomp` names them.
+
 ### Changes to the game by address (kit 1.0.81), not by the generated text
 
 A rebuild that changes the game (a wider band, a widened object activation, a Debug option) used to patch the generated C

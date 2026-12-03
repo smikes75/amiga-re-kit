@@ -75,6 +75,35 @@ def test_auto_soft_drops_a_root_whose_call_tree_reaches_data():
     src, _, entries = recomp.generate(bytes(img), 0x1000, auto=[0x1000, 0x1100], auto_soft=True, report=rep)
     assert 0x1000 in entries and 0x1100 not in entries and 'void f_001000(' in src
     assert rep['dropped'] and rep['dropped'][0][0] == 0x1100 and 'reaches $1200' in rep['dropped'][0][1], rep
+    # 1.19.0 (Shadow of the Beast III, KIT-GAP G22): the dropped root keeps its name - a stub that is an unknown target
+    assert 'void f_001100(M68 *m) { (void)m; unknown_call(0x1100u); }' in src and src.count('void f_001100(') == 1
+
+
+def test_a_module_that_reaches_a_dropped_root_of_the_main_part_links(tmp_path):
+    """G22: a module's root lies in data whose bytes decode as a branch to an address of the main part where no code is.
+    The module calls f_<that address>; the main part, given the address as a root, drops it (--auto-soft) - and still
+    defines the name, so the two link. Reached, it is an unknown routine (exit 4 without a hook)."""
+    import subprocess
+    from arek import bus
+    from arek.m68k.decoder import Flow
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    main = bytearray(0x400)
+    main[0x000:0x008] = bytes.fromhex('4eb900002000' '4e75')     # $1000 jsr $2000 (the module) ; rts
+    main[0x200:0x204] = bytes.fromhex('fdfdfdfd')                # $1200: a table, not code
+    mod = bytes.fromhex('4ef900001200')                          # $2000 jmp $1200: "code" that leaves for the main part's data
+    rep = {}
+    fl = Flow(overlays=[(0x2000, 0x100, 4)])
+    src, _, entries = recomp.generate(bytes(main), 0x1000, auto=[0x1000, 0x1200], auto_soft=True, report=rep, with_main=True, flow=fl)
+    assert rep['dropped'][0][0] == 0x1200 and 'void f_001200(M68 *m) { (void)m; unknown_call(0x1200u); }' in src
+    msrc, _, _ = recomp.generate(mod, 0x2000, auto=[0x2000], flow=Flow(prefix=('m1_', 0x2000, 0x2100), lib=True, module=(0x2000, 4)))
+    assert 'f_001200(m)' in msrc
+    (tmp_path / 'main.c').write_text(src)
+    (tmp_path / 'mod.c').write_text(msrc)
+    (tmp_path / 'game.c').write_text('#include "main.c"\n#include "mod.c"\n')
+    r = subprocess.run([cc, '-O1', '-w', str(tmp_path / 'game.c'), '-lm', '-o', str(tmp_path / 'game')], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-800:]
 
 
 def test_scan_finds_pointers_and_lea_targets_the_linear_sweep_misses():
@@ -192,3 +221,41 @@ def test_a_root_inside_a_short_bra_table_brings_the_table():
     assert roots.slot_table(bytes(img), 0, 0x108) == [0x100, 0x104, 0x108] and roots.slot_table(bytes(img), 0, 0x140) == []
     assert roots.slot_table(bytes(img), 0, 0x184) == [0x180, 0x184]      # a pair: found, but below min_table 3
     assert 0x184 not in r
+
+
+INTERP = ('41fa0010'            # 1000 lea $1012(pc),a0        the script: longs
+          '2258'                # 1004 movea.l (a0)+,a1        the loop
+          '4ed1'                # 1006 jmp (a1)                the dispatch
+          '5240' '60f8'         # 1008 addq.w #1,d0 ; bra.s 1004
+          '5441' '60f4'         # 100c addq.w #2,d1 ; bra.s 1004
+          '4e75'                # 1010 rts
+          '00001008' '0000100c' '00001008' '00001010')
+
+
+def test_indirect_targets_inside_the_sites_own_routine(tmp_path):
+    """Kit 1.19.0 (Shadow of the Beast III, KIT-GAP G19). An interpreter jumps to a handler and every handler goes back
+    to its loop. `--indirect SITE=T..` makes a routine of every target - each a copy of the loop and of all the other
+    handlers (375 targets: 4.4 -> 30.5 MB of C). `SITE:in=T..`: the targets are labels of the one routine that holds
+    the site, the dispatch a switch of gotos. A target 'LO-HI' names every instruction that starts in the range."""
+    from test_recomp_semantics import run
+    prog = bytes.fromhex(INTERP)
+    plain = recomp.flow_from_specs(prog, 0x1000, indirect=['1006=1008,100c,1010'])
+    inside = recomp.flow_from_specs(prog, 0x1000, indirect=['1006:in=1008-1010'])
+    assert inside.indirect[0x1006] == [0x1008, 0x100a, 0x100c, 0x100e, 0x1010] and inside.local == {0x1006} and not plain.local
+    a, _, ea = recomp.generate(prog, 0x1000, auto=[0x1000], flow=plain)
+    b, _, eb = recomp.generate(prog, 0x1000, auto=[0x1000], flow=inside)
+    import re
+    fa, fb = (len(re.findall(r'\nvoid f_\w+\(M68 \*m\) \{', x)) for x in (a, b))
+    assert fa == 4 and fb == 1 and sorted(eb) == [0x1000]                # a routine per target; one routine
+    assert 'case 0x1008u: goto L001008;' in b and 'case 0x100eu: goto L00100e;' in b and 'default: unknown_call(t); return;' in b
+    assert b.count('/* addq.w #1,d0 */') == 1 and a.count('/* addq.w #1,d0 */') >= 3   # the handler once; a copy in every routine
+    for fl in (plain, inside):
+        d, *_ = run(tmp_path, INTERP, {}, auto=(0x1000,), flow=fl)
+        assert (d[0], d[1]) == (2, 2)
+    rep = {}                                                             # a handler left in the roots: a routine with a copy of it all - named
+    c, _, _ = recomp.generate(prog, 0x1000, auto=[0x1000, 0x1008], flow=inside, report=rep)
+    assert rep['in_roots'] == [(0x1008, 0x1006)] and c.count('/* addq.w #1,d0 */') == 2
+    with pytest.raises(ValueError):                                      # the range must be code all through
+        recomp.flow_from_specs(prog + bytes.fromhex('fdfd'), 0x1000, indirect=['1006:in=1008-1022'])   # the table reads as ori.b, $FDFD as nothing
+    with pytest.raises(ValueError):
+        recomp.flow_from_specs(prog, 0x1000, indirect=['1006:out=1008'])

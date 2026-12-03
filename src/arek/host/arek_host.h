@@ -998,6 +998,9 @@ static void host_events(void) {
               ard_to_rgb(); char pth[600]; snprintf(pth, sizeof pth, "%s_%06ld.raw", H_SHOT_PREFIX, fr);
               FILE *sf = fopen(pth, "wb"); if (sf) { fwrite(ARD_RGB, 1, sizeof ARD_RGB, sf); fclose(sf); } } }
         if (h_frame_done_cb) h_frame_done_cb();
+#ifdef AREK_DISCOVER
+        arek_discover_frame();                            /* 1.19.0: an unknown module's area is dumped when it has settled (the translation's runtime) */
+#endif
         ard_frame_start();
         if (ARD_R[0x100 >> 1] & 0x0004) { H_LOF ^= 1; H_LINES = H_LOF ? 313 : 312; }   /* LACE (by the CPU or the Copper, G39): the fields alternate long / short */
         else if (!H_LINES_FORCED) { if (H_LOF_LONG) H_LOF = 1; H_LINES = H_LOF ? 313 : 312; }

@@ -102,7 +102,11 @@ game.terrain = (wy, x0, w, out) => {...};            // the ground; with layers 
 - **The order**, bottom up: colour 0 of every row (the Copper's background), the layers that are not `over` in the record's
   order, the ground with its holes, `game.ground`, the layers that are `over`, the objects, the sprites, `game.top`.
 - **`band`** = window rows `[y0, y1)` the layer shows on, fixed on the screen. Without it the layer shows wherever it has
-  pixels (a picture that does not wrap vertically is its own band).
+  pixels (a picture that does not wrap vertically is its own band). The band and `cut` are taken from the newer frame
+  of the pair, the layer's camera from the mean: for a layer that is anchored in the WORLD and moves vertically
+  (Shadow of the Beast III's floor at a jump) the two part and black stripes show. Leave such a layer's band free -
+  wider than its rows by the camera's reach, no `cut` - give the layer in every record, and let the adapter cut the
+  terrain in world rows.
 - **`cut`**: the ground is not drawn on the layer's band - a floor band shows other columns of the map there, and through
   ITS holes the layers under the ground, not the ground.
 - **The palette**: a layer's pixels take the palette row of the screen row they land on (with or without `palAnchor:

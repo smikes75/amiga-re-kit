@@ -59,6 +59,8 @@
 // -2..+1 rows against the HUD as the view's camera moved against the window and the HUD shimmered): band row - the window's top
 // in the band (palScreen when given, else extY), clamped to the palette's rows - on both paths. The ground and everything
 // that moves with it keep the world row's palette.
+// 2.22 kit 1.19.0 - camMean carried past the newest frame stays inside rec.limits (Shadow of the Beast III, KIT-GAP G21: a camera
+// falling onto its lowest row was carried 2.5 - 10 px below it by its slope for a view or two - black under the ground).
 // 2.21 kit 1.16.2 - objects[].ground (Shadow of the Beast III, KIT-GAP G17): an object that is with the ground in every pair. The
 // anchor per pair of 2.4 takes a thing whose screen position is the same in both frames for one on the screen; a shot that flies
 // in the world passes its turn with the camera's own speed for a pass or two, was switched to the screen and back, and each switch
@@ -213,7 +215,7 @@
 // Pure functions (Node too): lerp, clampCam, windowMean, pairById, fnv1a, x17, reference. No game data.
 'use strict';
 const WBSCENE = (() => {
-    const VERSION = '2.21';
+    const VERSION = '2.22';
     const lerp = (a, b, f) => a + (b - a) * f;
 
     /** The camera of a view extX / extY wider than the window, inside the game's limits: the game's camera minus the
@@ -368,8 +370,18 @@ const WBSCENE = (() => {
         if (o.camMean && o.camMean.tau > 0) {                                       // 1.2 (KIT-GAPS 46): the symmetric mean on both axes, always
             const sh = { shape: o.camMean.shape || 'box', step: o.camMean.step }, cl = clampCam(gcam[0], gcam[1], lim, win, ext);
             const run = runOf(frames, B, (u, v) => jumped(viewCam(u), viewCam(v)));   // 2.6: not across a jump
-            const mx = windowMean(run, tv, o.camMean.tau, (fr) => clampedOf(fr, 0), sh), my = windowMean(run, tv, o.camMean.tau, (fr) => clampedOf(fr, 1), sh);
-            if (mx !== null) { vcam = [o.fixedAxis && o.fixedAxis.axis === 'x' ? vcam[0] : mx, o.fixedAxis && o.fixedAxis.axis === 'y' ? vcam[1] : my]; }
+            let mx = windowMean(run, tv, o.camMean.tau, (fr) => clampedOf(fr, 0), sh), my = windowMean(run, tv, o.camMean.tau, (fr) => clampedOf(fr, 1), sh);
+            if (mx !== null) {
+                // 2.22 (Shadow of the Beast III, KIT-GAP G21): the mean carried past the newest frame by the camera's slope
+                // stays inside the limits - a camera falling 5 px a frame onto its lowest row ran 2.5 - 10 px below it
+                // for a view or two (black under the ground). The range is that of the frames the window covers (their
+                // limits may differ at a zone's border: the widest of them, so nothing jumps there)
+                let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+                for (const fr of run) { if (fr.t < tv - o.camMean.tau && fr !== B) continue;
+                    const a = clampCam(-1e9, -1e9, fr.limits, fr.window, ext), b = clampCam(1e9, 1e9, fr.limits, fr.window, ext);
+                    for (let i = 0; i < 2; i++) { lo[i] = Math.min(lo[i], a[i]); hi[i] = Math.max(hi[i], b[i]); } }
+                mx = Math.min(Math.max(mx, lo[0]), hi[0]); my = Math.min(Math.max(my, lo[1]), hi[1]);
+                vcam = [o.fixedAxis && o.fixedAxis.axis === 'x' ? vcam[0] : mx, o.fixedAxis && o.fixedAxis.axis === 'y' ? vcam[1] : my]; }
             spriteCam[0] = cl[0]; spriteCam[1] = cl[1];                             // the sprites: the original's screen position plus the hard stop at an edge
         }
         const tracks = o.objMean && o.objMean.tau > 0 ? objTracks(passes) : null;   // 2.14

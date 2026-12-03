@@ -7,6 +7,24 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.19.0 (2026-12-03)
+
+- Four gaps of Shadow of the Beast III's second day (G19 - G22).
+  `--indirect SITE:in=T1,LO-HI` (G19): the targets of a jmp are places inside the site's own routine - one function
+  with a switch of gotos instead of a routine per target; `LO-HI` = every instruction that starts in the range. An
+  interpreter's dispatch with 469 possible targets made the game's main part 30.5 MB of C with plain `--indirect`
+  (every target a copy of the loop and of all handlers); with `:in` and the handlers out of the roots it is 4.3 MB,
+  all targets translated (4.8 MB before, 69 of them). `arek recomp` names roots that are such targets.
+  `arek discover` waits for a module's area to settle (G20): on a host the run goes on for `settle` frames (50)
+  behind the first call into an unknown module, the calls skipped, and the area is dumped then - a module an
+  interrupt called while the main code was still copying it was dumped half loaded. On the game: 89 bytes of
+  variables differ from the area at the end of its transition, 71 thousand before.
+  wb-scene 2.22 (G21): the camera mean carried past the newest frame stays inside `rec.limits` (a camera falling onto
+  its lowest row stood 2.5 - 10 px below it for a view or two).
+  A root `--auto-soft` drops keeps its name as a stub in the main translation (G22): a module that reaches it links
+  (the game's build looped on an undefined `f_06a220` thirty times; in the kit session's scratch copy it now links
+  in the second round). Docs: a layer anchored in the world keeps its `band` free (WB-KRESBA.md).
+
 ## 1.18.0 (2026-12-03)
 
 - Fast loading, for every game (the user's decision: loading is the one place where the original's time need not be

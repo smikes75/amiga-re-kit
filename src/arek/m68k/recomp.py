@@ -819,7 +819,9 @@ static void push32(M68 *m, uint32_t v) { m->a[7] -= 4; wr32(m->a[7], v); RET_PC 
    place that met it (a call's target, an --indirect / --jtab default, an --smc site, an --inline return, a --stop) - and
    exit 40; with --cover the coverage first goes to $AREK_COVER. Only the first unknown counts: a run that went on past it
    would run garbage. An unknown overlay module: arek_unknown_module (overlay_call), exit 41. */
+static void arek_module_cut(uint32_t a); /* 1.19.0: an unknown module whose area is still watched goes first (it does not return then) */
 static void arek_unknown_at(uint32_t a, const char *file, const char *fn, int line) {
+    arek_module_cut(a);
     const char *p = getenv("AREK_UNKNOWN"); FILE *f = p ? fopen(p, "a") : NULL;
     fprintf(f ? f : stderr, "{\"kind\": \"routine\", \"target\": \"%06x\", \"file\": \"%s\", \"fn\": \"%s\", \"line\": %d}\n",
             (unsigned)a, file, fn, line);
@@ -1011,21 +1013,60 @@ static int overlay_is(int i) {                      /* module i is what the RAM 
 }
 #ifdef AREK_DISCOVER
 /* 1.0.81 (arek discover): an overlay module nobody registered - its area [base, base + size) as the RAM holds it now into
-   ovl_<entry>_<fp>.bin beside $AREK_UNKNOWN (the current directory without it), one JSON line, exit 41. */
-static void arek_unknown_module(uint32_t base, uint32_t size, uint32_t entry, uint32_t key, uint64_t fp, const char *more) {   /* more: the area's further windows as the option spells them ("+52400:256"), "" without */
-    const char *p = getenv("AREK_UNKNOWN"); char dump[1024]; const char *sl = p ? strrchr(p, '/') : NULL;
-    snprintf(dump, sizeof dump, "%.*sovl_%06x_%016llx.bin", sl ? (int)(sl - p + 1) : 0, sl ? p : "", (unsigned)entry, (unsigned long long)fp);
-    FILE *d = fopen(dump, "wb");
-    if (d) { for (uint32_t i = 0; i < size; i++) fputc((int)rd8_raw(base + i), d); fclose(d); }
-    FILE *f = p ? fopen(p, "a") : NULL;
-    fprintf(f ? f : stderr, "{\"kind\": \"module\", \"base\": \"%06x\", \"size\": \"%x\", \"entry\": \"%06x\", \"key\": %u, %s%s%s\"fp\": \"%016llx\", \"dump\": \"%s\"}\n",
-            (unsigned)base, (unsigned)size, (unsigned)entry, (unsigned)key, *more ? "\"more\": \"" : "", more, *more ? "\", " : "", (unsigned long long)fp, d ? dump : "");
+   ovl_<entry>_<fp>.bin beside $AREK_UNKNOWN (the current directory without it), one JSON line, exit 41.
+   1.19.0 (Shadow of the Beast III, KIT-GAP G20): the first call into a module may come while it is still being
+   loaded - an interrupt calls the music in an area the main code copies three files into for 23 frames; the dump was
+   half a module, and its translation ran into the middle of instructions. With a host that counts frames (TICK_HOOK:
+   arek_host.h calls arek_discover_frame at every frame's end) the area is written at the call and the run goes on for
+   $AREK_DISCOVER_SETTLE frames (50 without the variable; 0 = at once, as before), every call into the module skipped.
+   Then, if the module's key bytes are what they were, the area is written again. The record says how long the run
+   went on (settled), how many bytes of the area changed meanwhile (changed) and whether the key did (key_moved: the
+   first dump is kept - the key must be bytes that change last). The run's end, or another unknown, ends the wait. */
+typedef struct { int on; long left, settle; uint32_t base, size, entry, key, wn; const uint32_t *w; const char *more; uint64_t fp; char dump[1024]; uint8_t *first; char ended[32]; } ArekPend;
+static ArekPend OVL_PEND;
+static void arek_module_end(void) {
+    ArekPend *q = &OVL_PEND; if (!q->on) return;
+    q->on = 0;
+    long changed = 0; int moved = 0;
+    if (q->first) {
+        for (uint32_t i = 0; i < q->size; i++) changed += rd8_raw(q->base + i) != q->first[i];
+        moved = overlay_fp_w(q->entry, q->key, q->wn, q->w) != q->fp;
+        if (changed && !moved) { FILE *d = fopen(q->dump, "wb"); if (d) { for (uint32_t i = 0; i < q->size; i++) fputc((int)rd8_raw(q->base + i), d); fclose(d); } }
+    }
+    const char *p = getenv("AREK_UNKNOWN"); FILE *f = p ? fopen(p, "a") : NULL;
+    if (!q->ended[0]) snprintf(q->ended, sizeof q->ended, "%s", q->left <= 0 ? "frames" : "exit");   /* what ended the wait: its frames, the run's end, or "unknown XXXXXX" */
+    fprintf(f ? f : stderr, "{\"kind\": \"module\", \"base\": \"%06x\", \"size\": \"%x\", \"entry\": \"%06x\", \"key\": %u, %s%s%s\"fp\": \"%016llx\", \"dump\": \"%s\", \"settled\": %ld, \"changed\": %ld, \"key_moved\": %d, \"ended\": \"%s\"}\n",
+            (unsigned)q->base, (unsigned)q->size, (unsigned)q->entry, (unsigned)q->key, *q->more ? "\"more\": \"" : "", q->more, *q->more ? "\", " : "", (unsigned long long)q->fp, q->dump,
+            q->settle - q->left, changed, moved, q->ended);
     if (f) fclose(f);
-    fprintf(stderr, "overlay_call: unknown module at %06x (entry %06x, %u bytes there%s %016llx) - arek discover\n", (unsigned)base, (unsigned)entry, (unsigned)key, more, (unsigned long long)fp);
+    if (q->settle) fprintf(stderr, "overlay_call: the module at %06x after %ld frames (%s): %ld bytes of its area changed%s\n", (unsigned)q->base, q->settle - q->left, q->ended, changed,
+                           moved ? " and so did its key - the first dump is kept" : "");
 #ifdef COV_LO
     { const char *c = getenv("AREK_COVER"); FILE *cf = c ? fopen(c, "w") : NULL; if (cf) { cov_dump(cf); fclose(cf); } }
 #endif
-    exit(41);
+    fflush(NULL); _Exit(41);
+}
+void arek_discover_frame(void) { if (OVL_PEND.on && --OVL_PEND.left <= 0) arek_module_end(); }   /* the host: a frame is over */
+static void arek_module_cut(uint32_t a) { if (OVL_PEND.on) { snprintf(OVL_PEND.ended, sizeof OVL_PEND.ended, "unknown %06x", (unsigned)a); arek_module_end(); } }
+static int arek_unknown_module(uint32_t base, uint32_t size, uint32_t entry, uint32_t key, uint64_t fp, const char *more, uint32_t wn, const uint32_t *w) {   /* more: the area's further windows as the option spells them ("+52400:256"), "" without */
+    ArekPend *q = &OVL_PEND;
+    if (q->on) return 1;                                  /* the run goes on until the area has settled: this call is skipped too */
+    const char *p = getenv("AREK_UNKNOWN"); const char *sl = p ? strrchr(p, '/') : NULL;
+    snprintf(q->dump, sizeof q->dump, "%.*sovl_%06x_%016llx.bin", sl ? (int)(sl - p + 1) : 0, sl ? p : "", (unsigned)entry, (unsigned long long)fp);
+    FILE *d = fopen(q->dump, "wb");
+    if (d) { for (uint32_t i = 0; i < size; i++) fputc((int)rd8_raw(base + i), d); fclose(d); } else q->dump[0] = 0;
+    q->base = base; q->size = size; q->entry = entry; q->key = key; q->wn = wn; q->w = w; q->more = more; q->fp = fp; q->settle = 0;
+    fprintf(stderr, "overlay_call: unknown module at %06x (entry %06x, %u bytes there%s %016llx) - arek discover\n", (unsigned)base, (unsigned)entry, (unsigned)key, more, (unsigned long long)fp);
+#ifdef TICK_HOOK
+    { const char *s = getenv("AREK_DISCOVER_SETTLE"); q->settle = s ? atol(s) : 50; if (q->settle < 0) q->settle = 0; }
+#endif
+    q->left = q->settle; q->on = 1;
+    q->ended[0] = 0;
+    if (!q->settle) arek_module_end();                    /* nobody counts frames, or asked so: now */
+    q->first = (uint8_t *)malloc(size ? size : 1);
+    if (q->first) for (uint32_t i = 0; i < size; i++) q->first[i] = rd8_raw(base + i);
+    atexit(arek_module_end);                              /* the run ends before the frames are over */
+    return 1;
 }
 #endif
 '''
@@ -1294,7 +1335,7 @@ class Gen:
         self.emit('        if (OVL[i].base - base < size && overlay_is(i)) { OVL[i].stamp = ++OVL_GEN; OVL[i].fn(m, a); return; }')
         self.emit('    uint64_t fp = overlay_fp_w(a, key, wn, w);')
         self.emit('#ifdef AREK_DISCOVER')
-        self.emit('    arek_unknown_module(base, size, a, key, fp, more);')
+        self.emit('    if (arek_unknown_module(base, size, a, key, fp, more, wn, w)) return;   /* 1.19.0: a host counts frames - the call is skipped, the area dumped when it has settled */')
         self.emit('#endif')
         self.emit('#ifdef OVERLAY_HOOK')
         self.emit('    overlay_unknown_hook(m, base, a, fp); return;')
@@ -2231,7 +2272,10 @@ def flow_from_specs(data, base, jtab=(), indirect=(), stop=(), exitat=(), extern
     jtab     'SITE[,SITE..]:TABLE:COUNT:STRIDE:bra|ptr[:AN|an]' - jsr/jmp (d8,An,Dn) into a table;
              AN = the value of An at the jump when the table starts below it, 'an' = An is
              only known at run time (slot = (An - TABLE + Dn) / STRIDE)
-    indirect 'SITE=T1,T2,...' - possible targets of jsr/jmp (An), or of a rewritten jmp abs
+    indirect 'SITE=T1,T2,...' - possible targets of jsr/jmp (An), or of a rewritten jmp abs; a target 'LO-HI' = every
+             instruction that starts in [LO, HI]. 'SITE:in=...' (1.19.0, a jmp): the targets are places inside the
+             site's own routine - one function with a switch of gotos, no routine per target (an interpreter's
+             dispatch: every handler goes back to the loop, and a routine per handler was a copy of it all)
     stop, exitat, ret   addresses;   extern 'ADDR=c_name';   prefix 'NAME:LO:HI'
     inline   'ROUTINE[,ROUTINE..]:until=HHHH|words=N|longs=N|string' - the routine reads data
              stored after its call and returns behind it (decoder.Inline)
@@ -2258,10 +2302,28 @@ def flow_from_specs(data, base, jtab=(), indirect=(), stop=(), exitat=(), extern
                        None if origin in (None, 'an') else _hex(origin), base_reg=origin == 'an', slots=kind == 'bra')
         for site in sites.split(','):
             jtabs[_hex(site)] = jt
-    ind = {}
+    ind, local = {}, set()
     for spec in indirect:
         site, targets = spec.split('=')
-        ind[_hex(site)] = [_hex(t) for t in targets.split(',') if t]
+        site, _, how = site.partition(':')
+        if how not in ('', 'in'):
+            raise ValueError('--indirect %s: SITE=TARGETS or SITE:in=TARGETS' % spec)
+        ts = []
+        for t in targets.split(','):
+            if '-' in t:                               # 1.19.0: LO-HI = every instruction that starts in [LO, HI], decoded one after the other from LO
+                a, b = (_hex(x) for x in t.split('-'))
+                while a <= b:
+                    try:
+                        i = decoder.decode(data, base, a)
+                    except Unsupported as e:
+                        raise ValueError('--indirect %s: no instruction at %x (%s) - the range %s is not code all through' % (spec.split('=')[0], a, e, t))
+                    ts.append(a)
+                    a = i.end
+            elif t:
+                ts.append(_hex(t))
+        ind[_hex(site)] = ts
+        if how == 'in':
+            local.add(_hex(site))
     ext = {}
     for spec in extern:
         a, name = spec.split('=')
@@ -2311,7 +2373,7 @@ def flow_from_specs(data, base, jtab=(), indirect=(), stop=(), exitat=(), extern
         a, _, expr = spec.partition('=')
         ops[_hex(a)] = expr
     return Flow(stops=map(_hex, stop), rets=map(_hex, ret), exits=map(_hex, exitat), externs=ext,
-                jtabs=jtabs, indirect=ind, prefix=pf, lib=lib, inline=inl, overlays=ovl,
+                jtabs=jtabs, indirect=ind, local=local, prefix=pf, lib=lib, inline=inl, overlays=ovl,
                 dynamic=map(_hex, dynamic), module=mod, smc=rew, live=map(_hex, live), hooks=hk, operands=ops, declare=declare)
 
 
@@ -2437,6 +2499,7 @@ def generate(data, base, funcs=(), auto=(), lo=0, hi=None, with_main=False, flow
     hi = min(hi if hi is not None else base + len(data), base + len(data))
     lo = max(lo, base)                           # nothing outside the image can be walked
     cfg = {}
+    soft_dropped = []                            # 1.19.0: the roots --auto-soft dropped (their stubs, below)
     if report is not None:
         report['dropped'] = []
     if auto:
@@ -2471,6 +2534,7 @@ def generate(data, base, funcs=(), auto=(), lo=0, hi=None, with_main=False, flow
                         why = tree[b][2][0][1]
                         report['dropped'].append((e, why if b == e else 'reaches $%x: %s' % (b, why)))
                     auto.remove(e)
+                    soft_dropped.append(e)
                 tree = call_tree(data, base, auto, lo, hi, flow) if auto else {}
         first, found, seen = None, [], set()
         for e, (ins, calls, bad, ind) in tree.items():
@@ -2486,12 +2550,24 @@ def generate(data, base, funcs=(), auto=(), lo=0, hi=None, with_main=False, flow
             cfg[e] = ins
         if found:
             raise Unsupported(first, found)
+        if report is not None and flow is not None and flow.local:      # 1.19.0: roots that are a SITE:in's own targets - each a copy of the site's routine
+            report['in_roots'] = sorted({(e, s) for s in flow.local for e in auto if e in set(flow.indirect.get(s, ()))})
     if oob not in ('stop', 'zero', 'bus'):
         raise ValueError("oob is 'stop', 'zero' or 'bus'")
     if resume and profile:
         raise ValueError('--profile counts through the C frames that --resume drops')
     g = Gen(data, base, list(funcs), cfg, flow, timing, profile, cover is not None, cover_in_tick, bus_table, resume)
     src = g.gen()
+    if soft_dropped and not flow.lib:
+        # 1.19.0 (Shadow of the Beast III, KIT-GAP G22): a dropped root keeps its NAME. A module (--lib) that was given a
+        # root in data translates the bytes as code, and their last "instruction" may be a jump to an address of the
+        # main part where no code is; the module then calls f_XXXXXX, the project adds it to the main part's roots, the
+        # main part drops it as untranslatable - and the link had an undefined symbol for good. Reached at run time it
+        # is what it always was, a target the translation does not know.
+        stubs = [e for e in sorted(set(soft_dropped)) if ('\nvoid %s(M68 *m) {' % flow.fname(e)) not in src]
+        if stubs:
+            src += ('\n/* --- roots dropped by --auto-soft (not code): their names for modules that reach them --- */\n'
+                    + ''.join('void %s(M68 *m) { (void)m; unknown_call(0x%xu); }\n' % (flow.fname(e), e) for e in stubs))
     unplaced(g, flow)
     if immediates is not None:
         immediates.extend(immediates_of(g))

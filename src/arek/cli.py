@@ -424,6 +424,11 @@ def cmd_recomp(a):
         Path(a.immediates).write_text(json.dumps(imms, indent=0) + '\n')
     for root, why in report.get('dropped', []):
         print('arek recomp: root %06x dropped (leads into data: %s)' % (root, why), file=sys.stderr)
+    inr = report.get('in_roots', [])
+    if inr:                                    # 1.19.0
+        print('arek recomp: %d root(s) of --auto are targets of an --indirect SITE:in (%s%s): each is a routine of its own with a copy of '
+              'the site\'s routine - take them out of the roots unless something else calls them'
+              % (len(inr), ' '.join('%06x' % e for e, _ in inr[:8]), ' ...' if len(inr) > 8 else ''), file=sys.stderr)
     if cover is not None:
         Path(a.out + '.cover.json').write_text(json.dumps(cover) + '\n')
     print('%s: %d entries (%s), %d instruction kinds, %d instructions' %
@@ -1266,8 +1271,10 @@ def build_parser():
     s.add_argument('--jtab', nargs='*', metavar='SITE[,..]:TABLE:COUNT:STRIDE:bra|ptr[:AN|an]',
                    help='jsr/jmp (d8,An,Dn) into a table of bra.w slots or pointers; AN = the value of An at the jump, '
                         'an = An known only at run time (slot = (An - TABLE + Dn) / STRIDE)')
-    s.add_argument('--indirect', nargs='*', metavar='SITE=T1,T2',
-                   help='possible targets of jsr/jmp (An), or of a jmp abs the program rewrites')
+    s.add_argument('--indirect', nargs='*', metavar='SITE[:in]=T1,T2,LO-HI',
+                   help='possible targets of jsr/jmp (An), or of a jmp abs the program rewrites; LO-HI = every instruction that '
+                        'starts in the range; SITE:in (1.19.0, a jmp) = the targets are places inside the site\'s own routine - '
+                        'one function with a switch of gotos (an interpreter\'s dispatch)')
     s.add_argument('--hook', nargs='*', action='extend', metavar='ADDR=NAME[:KIND]',
                    help='1.0.81: the project\'s C at the instruction at ADDR, kept by its address instead of a patch of the '
                         'generated text: KIND before (default) / after: void NAME(M68 *m) around it, instead: its body '
