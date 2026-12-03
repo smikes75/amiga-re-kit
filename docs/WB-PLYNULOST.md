@@ -726,6 +726,22 @@ pair of frames and fraction or camMean's window, the short way round a wrapped a
 margins) into `c.layers`, in the record's order. They are drawn by `wb-kresba` 1.3 (docs/WB-KRESBA.md): Enhanced draws
 from the game's state, and `reference()` / the GPU path - the chips' picture taken apart - keep `back` only.
 
+**2.23 (kit 1.16.2, Shadow of the Beast III): a thing the camera follows, a thing that flies (wb-scene 2.21).** The
+game's camera follows the player in integer steps of its own - 1 0 1 1 1 1 1 2 1 2 1 2 ... 2 while the player walks
+2 2 2 - and catches up after a turn. Two things stepped back on its page (KIT-GAP G17; the count itself was wrong for
+a smooth turn too, websmooth 1.12):
+- the player (a sprite the camera follows). While the camera accelerates it is with the ground: the mean over its
+  passes less the camera's mean - but composed `latO - latC` = 26 ms behind the camera, so it trails by its speed.
+  When the camera reaches the player's speed the pair's screen position holds, the anchor goes onto the screen (2.4)
+  and the picture jumps by that trail: +0.04 +0.2 +0.37 then -1.22. `objects[].lead = latO - latC` (2.16) composes
+  the player at the camera's time: the two anchors agree, nothing jumps (the player's steps back 20 -> 0, holds 0).
+  `steady` is the wrong tool here - it draws the pair's own screen position, and the original's is 0 1 0 1;
+- a shot (a hardware sprite the page gives as an object at camera + screen position). At its turn it moves with the
+  camera's speed for a pass or two; the per-pair rule put it on the screen and back. `objects[].ground = true` (2.21)
+  keeps it with the ground in every pair (steps back 10 -> 0, holds 20 -> 0).
+Mixing the two anchors by how long the screen one held, or easing the switch, was tried on the page and made the
+player worse (it brings the original's 0 1 0 1 into the picture); the cause is the two times, and `lead` removes it.
+
 ## I. The scene recorder (`arek_scene.h` + `wb-scenerec.js`, kit 1.0.77) - one hint instead of a recorder per game
 
 Until 1.0.77 every game wrote its own scene record for G: SWIV's `src/swiv_scene.c` (307 lines: its buffers, its node list,

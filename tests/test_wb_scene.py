@@ -24,7 +24,7 @@ def js(expr):
 
 
 def test_version_and_files():
-    assert js('S.VERSION') == '2.20' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
+    assert js('S.VERSION') == '2.21' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
 
 
 def test_view_camera_inside_the_limits():
@@ -223,6 +223,25 @@ def test_anchor_per_pair_for_sprites_and_objects():
         assert len({d for d, _, _, _ in r}) == 1 and len({d for _, _, d, _ in r}) == 1, (S, r)   # sprite and object never move against the ground
     r = js(body % ('cx + 10', '12', '12', '3', '3'))                     # the camera tracks both: the hardware position holds, the object moves with cx
     assert len({x for _, x, _, _ in r}) == 1 and r[0][1] == 36 and len({x for _, _, _, x in r}) == 1 and r[0][3] == 30, r   # both stay on the screen, no steady flag
+
+def test_an_object_marked_ground_never_goes_onto_the_screen():
+    """2.21 (Shadow of the Beast III, KIT-GAP G17): the anchor per pair takes an object whose screen position is the same in
+    both frames (and whose world position is not) for one on the screen. A thing that flies in the world can hold its
+    screen position for a pass by chance - a shot at its turn while the camera moves; switched to the screen and back it
+    showed the two anchors' difference at every switch. objects[].ground = true keeps it with the ground in every pair;
+    screen and steady still win, an object without the flag is anchored as before."""
+    body = """(() => { const a = mk(1, 0, [4, 0], 0), b = mk(2, 20, [6, 0], 0);
+        const ob = (x, extra) => Object.assign({ id: 7, w: 1, h: 1, idx: new Uint8Array([3]), x, y: 0, pass: 0 }, extra);
+        a.objects = [ob(14, %s)]; b.objects = [ob(16, %s)]; a.sprites = []; b.sprites = [];
+        const c = S.compose([a, b], 10, { S: 1, extX: 0, extY: 0 }, {}, null), e = c.objs[0];
+        return { sx: e.sx, sy: e.sy, x: e.x, scr: e.scr[0], screen: e.screen }; })()"""
+    plain = js(with_mk(body % ('{}', '{}')))
+    assert plain == {'sx': True, 'sy': False, 'x': 15, 'scr': 10, 'screen': False}       # the same screen place, another world place: on the screen
+    ground = js(with_mk(body % ('{ ground: true }', '{ ground: true }')))
+    assert ground == {'sx': False, 'sy': False, 'x': 15, 'scr': 10, 'screen': False}     # with the ground: its world position between the frames
+    assert js(with_mk(body % ('{ ground: true, steady: true }', '{ ground: true, steady: true }')))['sx'] is True
+    assert js(with_mk(body % ('{ ground: true, screen: true }', '{ ground: true, screen: true }')))['screen'] is True
+
 
 def test_screen_sprites_over_layer_and_pass_guard():
     """1.1: a sprite with screen = true stays in the view's corner whatever the clamp does (KIT-GAPS 40); window.over is

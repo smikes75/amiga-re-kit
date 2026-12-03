@@ -7,6 +7,20 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.16.2 (2026-12-03)
+
+- `objects[].ground` (wb-scene 2.21; Shadow of the Beast III, KIT-GAP G17, second half): an object that is with the
+  ground in every pair. The anchor per pair of 2.4 puts a thing on the screen when its screen position is the same in
+  both frames of a pair. A shot that flies in the world passes its turn at the camera's own speed for a pass or two,
+  went onto the screen and back, and each switch showed the two anchors' difference - 10 steps back and 20 holds in
+  30 s of the game's page. With the flag: none. The other half of the gap needed no change: the game's player - a
+  sprite the camera follows with integer steps of its own (1 0 1 1 1 1 1 2 1 2 1 2 ... against the player's 2 2 2)
+  - is composed 26 ms behind the camera (latO 76, latC 50), so its ground anchor trails by its speed and the switch
+  to the screen anchor jumped 1.2 px; `objects[].lead = latO - latC` (2.16) composes it at the camera's time. On the
+  game's page (the kit's scratch copy, Chromium, 30 s, the route that turns every 400 ms): steps back 30 of 8 945 and
+  holds 2.4 per mille as the page was; with the player's lead and the shot's flag 0 of 8 956 and 0.0, the player's
+  holds 0.0.
+
 ## 1.16.1 (2026-12-03)
 
 - `arek web smooth`: a smooth turn is no step back (websmooth 1.12; Shadow of the Beast III, KIT-GAP G17). A step

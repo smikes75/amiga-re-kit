@@ -1,4 +1,4 @@
-// wb-scene.js 2.20 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
+// wb-scene.js 2.21 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
 // after Superfrog's switch - KIT-GAPS 40-43: screen-fixed sprites, the means over the interpolated camera, a layer of
 // drawings without identity, a guard for a pass that never changes, one timebase; 1.2 kit 0.9.2 - KIT-GAPS 44-46: no
 // interpolation across a jump, sprites[].id, camMean for both axes; 1.3 kit 0.9.3 - objects[].ox/oy, the drawing's offset
@@ -59,6 +59,11 @@
 // -2..+1 rows against the HUD as the view's camera moved against the window and the HUD shimmered): band row - the window's top
 // in the band (palScreen when given, else extY), clamped to the palette's rows - on both paths. The ground and everything
 // that moves with it keep the world row's palette.
+// 2.21 kit 1.16.2 - objects[].ground (Shadow of the Beast III, KIT-GAP G17): an object that is with the ground in every pair. The
+// anchor per pair of 2.4 takes a thing whose screen position is the same in both frames for one on the screen; a shot that flies
+// in the world passes its turn with the camera's own speed for a pass or two, was switched to the screen and back, and each switch
+// showed the difference of the two anchors (the screen one is the pair's own, the ground one the mean over the passes and 26 ms
+// older than the camera): 10 steps back and 20 holds in 30 s. The record says which things never stand on the screen.
 // 2.20 kit 1.15.0 - rec.layers (Shadow of the Beast III: sky bands of multiplexed sprites at 1/2 - 1/10 of the camera's speed, a
 // floor in bands faster than it, a dual playfield): any number of layers with a camera of their own, composed as back is (c.layers);
 // wb-kresba draws them. back, reference() and the GPU path are unchanged.
@@ -131,6 +136,9 @@
 //                                        optional) = the drawing's offset from x, y, so the image need not carry blank pixels;
 //                                        screen (2.7, optional) = true: fixed on the screen in every pass (a countdown digit
 //                                        the game draws at one screen position), drawn at its screen position, never with the ground;
+//                                        ground (2.21, optional) = true: with the ground in every pass, never on the screen by the
+//                                        per-pair rule of 2.4 (a thing that flies in the world and holds its screen position for a
+//                                        pass or two while the camera moves - a shot at its turn);
 //                                        alpha (2.8, optional, 0..1, default 1) = blended with what is below it (a fade-in);
 //                                        scale (2.10, optional) = [sx, sy], default 1: drawn at that size, interpolated between
 //                                        the pair; anchor (2.10, optional) = [ax, ay] in the object's own pixels, default [0, 0],
@@ -205,7 +213,7 @@
 // Pure functions (Node too): lerp, clampCam, windowMean, pairById, fnv1a, x17, reference. No game data.
 'use strict';
 const WBSCENE = (() => {
-    const VERSION = '2.20';
+    const VERSION = '2.21';
     const lerp = (a, b, f) => a + (b - a) * f;
 
     /** The camera of a view extX / extY wider than the window, inside the game's limits: the game's camera minus the
@@ -371,7 +379,8 @@ const WBSCENE = (() => {
             const from = pr.from && !jumped([pr.from.x, pr.from.y], [pr.to.x, pr.to.y]) ? pr.from : null;
             const fc = from ? frameCam(passes, from, OA, 'objects') : null, tc = OB.cam;   // 2.4: the anchor per axis - the same screen position (and not the same world one) = on the screen
             const screen = !!pr.to.screen;                                          // 2.7: fixed on the screen, said by the record
-            const sx = screen || !!pr.to.steady || (!!from && from.x !== pr.to.x && from.x - fc[0] === pr.to.x - tc[0]), sy = screen || !!pr.to.steady || (!!from && from.y !== pr.to.y && from.y - fc[1] === pr.to.y - tc[1]);
+            const gr = !!pr.to.ground;                                              // 2.21: with the ground in every pair, whatever its screen position does
+            const sx = screen || !!pr.to.steady || (!gr && !!from && from.x !== pr.to.x && from.x - fc[0] === pr.to.x - tc[0]), sy = screen || !!pr.to.steady || (!gr && !!from && from.y !== pr.to.y && from.y - fc[1] === pr.to.y - tc[1]);
             const scr = from ? [lerp(from.x - fc[0], pr.to.x - tc[0], pr.f), lerp(from.y - fc[1], pr.to.y - tc[1], pr.f)] : [pr.to.x - tc[0], pr.to.y - tc[1]];   // 2.7: on the screen, between its own frames
             const al = (o) => (o.alpha === undefined ? 1 : Math.min(Math.max(o.alpha, 0), 1)), alpha = from ? lerp(al(from), al(pr.to), Math.min(Math.max(pr.f, 0), 1)) : al(pr.to);
             let x = from ? lerp(from.x, pr.to.x, pr.f) : pr.to.x, y = from ? lerp(from.y, pr.to.y, pr.f) : pr.to.y;
