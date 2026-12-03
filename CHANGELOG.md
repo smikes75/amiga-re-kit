@@ -7,6 +7,23 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.13.4 (2026-12-03)
+
+- A privileged instruction in user mode takes its exception (Shadow of the Beast III, KIT-GAP G10). The game's
+  loader puts the address of its next instruction into the vector $20 and makes `move #$2700,sr` in user mode -
+  its way into supervisor mode. The translation set SR and went on: no frame on the supervisor stack, and every
+  register write behind it 9 colour clocks early. Move to SR, andi / ori / eori to SR, rte and move USP check the
+  mode now (`PRIV_ENTER`): SR and the instruction's own address go onto the supervisor stack, S is set, the run
+  goes on at the vector - 34 clocks with the bus cycles of a TRAP (Moira's sequence), a variant of the
+  instruction's row in the bus table. Only where both stacks are modelled (a state with `@sp`, or a move to USP):
+  a bare runtime started with SR = 0 is as before.
+- ADKCON is a set / clear register and ADKCONR reads it back (KIT-GAP G9). The runtime kept the word written and
+  read the cell $010; the loader's saved ADKCONR was $0000 for the original's $1500. The host answers $010 for
+  translations made before, too.
+- That game from its loader state against the original: the register writes behind the instruction at the
+  original's clocks (330 of 331, 324 before), the frame at $C7FFFA and the saved ADKCONR as the original's at the
+  first record of the game. Translate again.
+
 ## 1.13.3 (2026-12-03)
 
 - The bus map is worked out again when it is looked at, not at every write to the Copper's list (Shadow of the

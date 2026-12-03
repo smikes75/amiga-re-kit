@@ -706,6 +706,10 @@ static void h_blit_begin(void) {
 #include "arek_host_floppy.h"
 #endif
 static void h_premap_next(int off, uint16_t v); static int H_NEXTMAP;
+/* 1.13.4 (Shadow of the Beast III, KIT-GAP G9): ADKCON's state - bit 15 of a write sets or clears, ADKCONR ($010) reads it
+ * back. The runtime kept the word written and read the cell $010; the game's loader saves ADKCONR and puts it back
+ * (its copy in RAM: $1500 in the original, $0000 here). From the state's $09E. */
+static uint16_t H_ADKCON = 0;
 int hw_read_hook(uint32_t off, uint32_t *v) {
     double t = h_now(); long tt = (long)t; int vp = (int)(tt / HOST_HPOS), hp = (int)(tt % HOST_HPOS), lof = H_LOF;
     /* 1.0.40: the frame rolls at an instruction boundary; a read made past the frame's end inside the instruction is
@@ -727,6 +731,7 @@ int hw_read_hook(uint32_t off, uint32_t *v) {
 #else
     case 0x01e: *v = H_INTREQ; return 1;                                         /* INTREQR */
 #endif
+    case 0x010: *v = H_ADKCON; return 1;                                         /* 1.13.4: ADKCONR (a translation older than 1.13.4 asks here) */
     case 0x00a: *v = H_JOY0; return 1;
     case 0x00c: *v = H_JOY1; return 1;
     case 0x016: *v = H_POTGOR; return 1;
@@ -735,6 +740,7 @@ int hw_read_hook(uint32_t off, uint32_t *v) {
 }
 static struct { uint16_t off, v; } H_LATE[32]; static int H_LATE_N;   /* 1.0.63: display registers written behind the frame's end */
 void hw_write_hook(uint32_t off, uint32_t v) {
+    if (off == 0x09e) { if (v & 0x8000) H_ADKCON |= (uint16_t)(v & 0x7fff); else H_ADKCON &= (uint16_t)~v; }   /* 1.13.4 */
 #ifdef HOST_FLOPPY
     hfl_reg_write(off, (uint16_t)v);
 #endif
@@ -1035,6 +1041,7 @@ static void host_reset(void) {
     RET_PC = NO_RET;
     H_JDEPTH = 0;
     H_CPU_NUM = 16; H_CPU_PREV = -1; H_CPU_CREDIT = 0;
+    H_ADKCON = CREG[0x09e >> 1] & 0x7fff;                 /* 1.13.4: the state's ADKCON */
 #ifdef HOST_FLOPPY
     hfl_reset(); if (getenv("HOST_ADF0") && !AHD_IMG[0]) ahd_set_file(0, getenv("HOST_ADF0"));   /* natively: the disk of DF0 from a file */
     HFL.dmacon = CREG[0x096 >> 1]; HFL.adkcon = CREG[0x09e >> 1]; if (CREG[0x07e >> 1]) HFL.dsksync = CREG[0x07e >> 1];

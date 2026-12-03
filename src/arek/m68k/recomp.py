@@ -352,6 +352,8 @@ static uint32_t hw_read(uint32_t off) {
         return (CREG[0x096 >> 1] & 0x1fff) | (BZERO ? 0x2000 : 0) | (BUS_BBUSY() ? 0x4000 : 0);
     case 0x01c:                          /* INTENAR = shadow of INTENA writes */
         return CREG[0x09a >> 1] & 0x7fff;
+    case 0x010:                          /* 1.13.4: ADKCONR = what the ADKCON writes have set (it read the cell $010: nothing) */
+        return CREG[0x09e >> 1] & 0x7fff;
     default:
 #ifdef HW_HOOK
         { uint32_t hv; if (hw_read_hook(off, &hv)) return hv & 0xffff; }
@@ -366,6 +368,9 @@ static void hw_write(uint32_t off, uint32_t v) {
     hw_write_hook(off, v);
 #endif
     switch (off) {
+    case 0x09e:                          /* 1.13.4: ADKCON likewise (read back through ADKCONR); what its bits do is the host's */
+        HW_UNMODELLED[off >> 1] = 1;
+        /* fall through */
     case 0x096:                          /* DMACON: bit 15 = nastav/smaz */
     case 0x09a:                          /* INTENA: likewise, read back through INTENAR */
         if (v & 0x8000) CREG[off >> 1] |= v & 0x7fff;
@@ -869,6 +874,21 @@ static void jump_chain(M68 *m, uint32_t t, uint32_t e0) {
    returned leaves its frame, which is taken as an empty handler's rte. */
 #define TRAP_END(sp0, ret) do { uint32_t ss_ = SSP_NOW(m); if (ss_ > (sp0) + 6) return; \
     if (ss_ == (sp0) && (m->srhi & 0x2000u) && RD32_RAW((sp0) + 2) == (ret)) { uint32_t sr_ = rd16_raw(sp0); m->a[7] = (sp0) + 6; sr_write(m, sr_); } } while (0)   /* 1.4.0: on the supervisor stack */
+/* 1.13.4 (Shadow of the Beast III, KIT-GAP G10): a privileged instruction in user mode (move to SR, andi / ori / eori to
+   SR, rte, move USP) is exception 8 - SR and the instruction's OWN address on the supervisor stack, S set, T cleared,
+   on at the vector $20 (Moira: SYNC(4), the frame's three words, the vector's two, the two prefetches: 34 clocks, the
+   bus cycles of a TRAP). The game's loader puts the address of its next instruction into $20 and makes `move
+   #$2700,sr` in user mode: its way into supervisor mode. The translation set SR and went on - 18 clocks early and
+   without the frame. A handler that comes back (rte) with S set lets the instruction run; one that comes back in user
+   mode would take the exception again for ever: the run stops. Only where the two modes are modelled (m->split: a
+   state with both stack pointers, or a move to USP) - a bare runtime started with SR = 0 is not "in user mode". */
+static void priv_stuck(uint32_t pc) { fprintf(stderr, "privilege violation at %06x again behind its handler\n", (unsigned)pc); exit(4); }
+#define PRIV_ENTER(pc, tick) for (int pv_ = 0; m->split && !(m->srhi & 0x2000u); pv_++) { \
+    if (pv_) priv_stuck(pc); \
+    tick; \
+    { uint32_t sr_ = sr_get(m), sp0_; sr_super(m); push32(m, (pc)); m->a[7] -= 2; wr16(m->a[7], sr_); sp0_ = m->a[7]; \
+      m->srhi = (m->srhi & 0x7f00u) | 0x2000u; call_addr(m, rd32(0x20u)); TRAP_END(sp0_, (pc)); \
+      if (SSP_NOW(m) != sp0_ + 6) return; } }   /* the frame is still there: the run never came back with an rte - it went on elsewhere, and this routine is over */
 #ifdef AREK_RESUME
 /* 1.0.26, recomp --resume: every translated instruction is a target of call_addr (RESUME_PC tells a routine where to go
    on), so everything the run needs after a jump is on the 68000's own stacks. A jump onto another stack (a task switch
@@ -1119,6 +1139,10 @@ class Gen:
                 vs = None
             if not vs:
                 return 0
+            if privileged(i):                            # 1.13.4: its privilege violation - the 34 clocks and the bus cycles of a TRAP
+                trap = buspat.table()['shapes'].get('trap #|1')
+                if trap:
+                    vs = list(vs) + [dict(trap[0], clocks=34)]
             key = tuple((v['clocks'], buspat.encode(v)) for v in vs)
             if key not in var_ix:
                 var_ix[key] = len(var_tab) // 2 + 1
@@ -1527,6 +1551,8 @@ class Gen:
             own = new
         if i.addr in self.flow.hooks:                      # 1.0.81: the project's C at this instruction, by its address
             own = self.hooked(i, own)
+        if privileged(i):                                  # 1.13.4: in user mode the exception first (PRIV_ENTER in the runtime)
+            own = ['PRIV_ENTER(0x%xu, %s);' % (i.addr, 'TICK(0x%xu, 34)' % i.addr if self.timing else '(void)0')] + own
         alts = self.flow.smc_alts(self.data, self.base, i.addr)
         if not alts:
             return own
@@ -2176,6 +2202,16 @@ def add_stub(spec):
 
 def _hex(x):
     return int(str(x).strip().lstrip('$'), 16)
+
+
+def privileged(i):
+    """1.13.4: a 68000 instruction that is a privilege violation in user mode (of those the translation knows)."""
+    k = i.kind
+    if k == 'sr':
+        return i.which == 'to_sr'
+    if k in ('rte', 'move_usp'):
+        return True
+    return getattr(getattr(i, 'ea', None), 'sr', None) == 'sr'
 
 
 def flow_from_specs(data, base, jtab=(), indirect=(), stop=(), exitat=(), extern=(), ret=(),

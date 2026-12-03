@@ -474,6 +474,16 @@ supervisor stack (`sr_super`), and `move.l usp,An` reads `osp`. A host's own cod
 swap). Without `@sp` (a zeroed `M68`, an older state) there is one stack, exactly as before 1.4.0 - a game that stays
 in supervisor mode is not touched either way.
 
+A privileged instruction in user mode (1.13.4): with both stacks modelled, move to SR, andi / ori / eori to SR, rte
+and move USP check S first - in user mode they are exception 8, as on the 68000: SR and the instruction's own address
+onto the supervisor stack, S set, T cleared, on at the vector $20; 34 clocks with the bus cycles of a TRAP (Moira:
+`SYNC(4)`, the frame's three words, the vector's two, two prefetches), a 34-clock variant of the instruction's row in
+the bus table. Shadow of the Beast III's loader enters supervisor mode that way (`move.l a0,$20.w ; move #$2700,sr`
+with a0 = the next instruction) - without the exception every register write behind it was 9 colour clocks early and
+the frame was missing from the stack. The vector's target has to be a root (`arek discover` finds it). A handler that
+returns with an rte in supervisor mode lets the instruction run; one that returns in user mode would take the
+exception again for ever - the run stops with a message. Without `@sp` the modes are not modelled and nothing checks.
+
 ### Register writes as vAmiga times them (1.5.2)
 
 Measured on Tower Assault's boot against vAmiga's bus log (ABTA KIT-GAP G7):
