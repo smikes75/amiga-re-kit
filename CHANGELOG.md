@@ -7,6 +7,19 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.14.0 (2026-12-03)
+
+- The Reflections run-length stream that stands alone (Shadow of the Beast III, KIT-GAP G15). The game's file
+  loader calls its run-length routine by itself for files that never went through the LZ stage - 48 of its 79
+  files: the maps of all five worlds, zone and object lists, tiles and code modules inside PowerPacker files. The
+  decoder was there (the LZ block's second stage), the way to it was not, and `arek scan` called these files raw.
+  `arek refl FILE -o OUT` takes whichever of the two forms fits (`--rle`: the stream alone), `arek scan` reports a
+  file that is one stream (offset 0, at most three bytes behind the stream's end; `--deep`: every offset), the MCP
+  tool `unpack` answers `reflections_rle`; `reflections.rle_info`, `info_auto`, `rle_fits`,
+  `scan.reflections_rle_blocks`. Measured on the game's files: all 48 found and used up exactly, each result equal
+  to the project's own port of the routine, the map of world 1 (3 000 -> 5 312 bytes) equal to the RAM it is
+  loaded to.
+
 ## 1.13.6 (2026-12-03)
 
 - A sprite starts and stops where its registers are written (Shadow of the Beast III, KIT-GAP G13). Agnus compares

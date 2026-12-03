@@ -16,6 +16,9 @@ Three kinds of evidence, reported separately so nothing is over-claimed:
 * **reflections** (1.9.0) - the Reflections packer (Shadow of the Beast III) has no magic either: its first long is
   the block's length, the long before the block's last one the length of the output. A block is a hit only if a full
   unpack succeeds and uses both of its streams (the LZ bits, the run-length bytes) up exactly.
+* **reflections_rle** (1.14.0) - a file that is the Reflections run-length stream alone (no LZ stage): the stream's
+  end in its first three bytes, at most three bytes behind it; a hit when the full unpack uses the stream up
+  exactly. Looked for at offset 0 only; ``deep=True`` tries every aligned offset.
 * **bytekiller_a** (``deep=True``) - the SWIV word-stream variant has no
   checksum; a block is a hit only if a full unpack succeeds and consumes the
   stream exactly. It is tried only at offsets whose header is plausible.
@@ -240,6 +243,39 @@ def reflections_blocks(data, align=2, min_unpacked=16):
     return hits
 
 
+def reflections_rle_blocks(data, align=2, min_unpacked=16, deep=False):
+    """1.14.0 (Shadow of the Beast III, KIT-GAP G15): run-length streams of the Reflections packer that stand alone
+    (files that never went through its LZ stage). No magic and no checksum; the stream's end stands in its first
+    three bytes. Without ``deep`` only a FILE that is one stream is looked for: at offset 0, with at most three
+    bytes behind the stream's end (the disk's rounding, PowerPacker's output) - a hit when the full unpack uses the
+    stream up to its last byte. ``deep``: every aligned offset whose three bytes can be a stream's end inside the
+    data (a weaker hit: nothing ties the stream to the data's end; a file split over a disk's sectors is not found)."""
+    hits = []
+    n = len(data)
+    off = 0
+    while off + 10 <= n:
+        h = reflections.rle_header(data, off)
+        ok = h is not None and min_unpacked <= h['unpacked'] <= 4 * MAX_UNPACKED
+        if ok and not deep:
+            ok = n - (off + h['packed']) <= reflections.RLE_SLACK
+        elif ok:
+            ok = reflections.rle_fits(data, off)             # the quick walk first: the real decode of every offset takes minutes a disk
+        rec = None
+        if ok:
+            try:
+                rec = reflections.rle_info(data, off, max_output=4 * MAX_UNPACKED)
+            except ValueError:
+                rec = None
+        if rec is not None and rec['exact'] and rec['unpacked'] >= min_unpacked:
+            hits.append({'offset': off, 'packed': rec['packed'], 'unpacked': rec['unpacked'], 'end': rec['end'], 'verified': True})
+            off = rec['end'] + (-rec['end']) % align
+        else:
+            off += align
+        if not deep:
+            break
+    return hits
+
+
 def scan(data, deep=False, align=2):
     rep = {'size': len(data),
            'signatures': signatures(data, align),
@@ -248,7 +284,8 @@ def scan(data, deep=False, align=2):
            'imploder': atomik_blocks(data, align, magic='IMP!'),
            'bytekiller_b': bytekiller_b(data, align),
            'bytekiller_bk': bytekiller_bk(data, align),
-           'reflections': reflections_blocks(data, align)}
+           'reflections': reflections_blocks(data, align),
+           'reflections_rle': reflections_rle_blocks(data, align, deep=deep)}
     if deep:
         rep['bytekiller_a'] = bytekiller_a(data, align)
     return rep
@@ -289,6 +326,11 @@ def format_report(rep):
             L.append('  %08x  packed %6d -> unpacked %6d  end %08x  %s' % (
                 h['offset'], h['packed'], h['unpacked'], h['end'],
                 'LZ %d + run-length pass' % h['lz'] if h['rle'] else 'LZ'))
+    rr = rep.get('reflections_rle', [])
+    if rr:
+        L.append('reflections run-length streams (no LZ stage; full unpack ok, the stream used up exactly): %d' % len(rr))
+        for h in rr:
+            L.append('  %08x  packed %6d -> unpacked %6d  end %08x' % (h['offset'], h['packed'], h['unpacked'], h['end']))
     for h in rep['pp20']:
         if 'unpacked' in h:
             L.append('pp20 file: unpacked %d, verified=%s' % (h['unpacked'], h.get('verified')))

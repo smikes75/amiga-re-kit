@@ -5,7 +5,7 @@
     arek scan        FILE [--deep]
     arek pp20        FILE -o OUT
     arek bytekiller  FILE -o OUT [--format b|bk|a|tail] [--offset N] [--end N] [--code auto|b|c]
-    arek refl        FILE -o OUT [--offset N]
+    arek refl        FILE -o OUT [--offset N] [--rle]
     arek t2          FILE -o OUT
     arek atn         FILE -o OUT [--offset N]
     arek hunk        info|load|split  FILE ... [--chip FILE2]
@@ -216,9 +216,17 @@ def cmd_imp(a):
 
 
 def cmd_refl(a):
-    """1.9.0 (Shadow of the Beast III, KIT-GAP G1): the Reflections packer - backwards LZ and a run-length pass."""
+    """1.9.0 (Shadow of the Beast III, KIT-GAP G1): the Reflections packer - backwards LZ and a run-length pass.
+    1.14.0 (KIT-GAP G15): a file that is the run-length stream alone - the game's loader calls that routine by itself."""
     from .packers import reflections
-    r = reflections.info(rd(a.file), a.offset)
+    data = rd(a.file)
+    r = reflections.rle_info(data, a.offset) if a.rle else reflections.info_auto(data, a.offset)
+    if r['lz'] is None:                           # 1.14.0 (KIT-GAP G15): the run-length stream alone, no LZ stage
+        print('Reflections: run-length stream %d bytes -> %d bytes (no LZ stage), %s' % (
+            r['packed'], r['unpacked'], 'the stream used up exactly' if r['exact'] else
+            'WARNING: %d run-length bytes left unread (wrong --offset, or not such a stream)' % r['bytes_left']), file=sys.stderr)
+        wr(a.out, r['data'])
+        return
     print('Reflections: block %d bytes -> %d bytes (LZ %d%s), %s' % (
         r['packed'], r['unpacked'], r['lz'], ', then the run-length pass' if r['rle'] else '',
         'both streams used up exactly' if r['exact'] else
@@ -1085,7 +1093,7 @@ def build_parser():
 
     s = sp.add_parser('scan', help='find packed blocks and packer signatures')
     s.add_argument('file')
-    s.add_argument('--deep', action='store_true', help='also try Bytekiller format A (slow)')
+    s.add_argument('--deep', action='store_true', help='also try Bytekiller format A (slow) and, 1.14.0, a Reflections run-length stream at every offset')
     s.add_argument('--json', action='store_true')
     s.set_defaults(fn=cmd_scan)
 
@@ -1130,10 +1138,12 @@ def build_parser():
     s.add_argument('--offset', type=A, default=0, help='block offset inside an image')
     s.set_defaults(fn=cmd_rnc)
 
-    s = sp.add_parser('refl', help='unpack a block of the Reflections packer (backwards LZ + run-length pass, no magic; 1.9.0)')
+    s = sp.add_parser('refl', help='unpack a block of the Reflections packer (backwards LZ + run-length pass, no magic; 1.9.0), '
+                                   'or a file that is its run-length stream alone (1.14.0; taken by itself when the LZ form does not fit)')
     s.add_argument('file')
     s.add_argument('-o', '--out', required=True)
     s.add_argument('--offset', type=A, default=0, help='block offset inside an image')
+    s.add_argument('--rle', action='store_true', help='1.14.0: the run-length stream alone (do not try the LZ form)')
     s.set_defaults(fn=cmd_refl)
 
     s = sp.add_parser('hunk', help='HUNK executables: info, relocate+dump, or two streams (split)')

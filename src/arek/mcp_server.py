@@ -151,7 +151,8 @@ def adf_extract(path: str, offset: str, length: str, out: str) -> str:
 def scan_packed(path: str, deep: bool = False) -> dict:
     """Find packer signatures (PP20, RNC, ATN!, IMP!, ...) and verified
     Atomik, Bytekiller and Reflections (no magic; 1.9.0) blocks in a file or image. ``deep`` also tries the SWIV
-    word-stream variant (slow)."""
+    word-stream variant (slow). 1.14.0: ``reflections_rle`` - a file that is the Reflections run-length stream alone (offset 0,
+    at most three bytes behind the stream; with ``deep`` every offset)."""
     from .packers import scan
     return scan.scan(_bytes(path), deep=deep)
 
@@ -160,7 +161,8 @@ def scan_packed(path: str, deep: bool = False) -> dict:
 def unpack(path: str, out: str, kind: str = 'auto', offset: str = '0', end: str = None) -> dict:
     """Unpack a block to ``out``. kind: auto | pp20 | atn | imp (the Imploder, IMP!: the ATN! format, 1.3.0) | rnc (Rob Northen method 1) | bytekiller (B or BK by checksum) | bytekiller_b | bytekiller_bk | bytekiller_a | t2 |
     reflections (backwards LZ + run-length pass, no magic, 1.9.0; checksum_ok then means both streams were used up exactly; auto
-    takes it when there is no magic, no Bytekiller checksum fits and the block unpacks exactly) |
+    takes it when there is no magic, no Bytekiller checksum fits and the block unpacks exactly; 1.14.0: also a file that is
+    the run-length stream alone - the answer's ``kind`` is then reflections_rle and ``lz`` null) | reflections_rle (that form only) |
     bytekiller_tail (the unpacked length and the first bit word are the LAST two longs of the block, as in a crunched
     executable: ``offset`` = its start, ``end`` = the offset behind it; checksum_ok then means the bit stream was used up exactly;
     two code tables share the layout - bytekiller_tail takes the one that fits exactly and returns its name in ``kind``,
@@ -174,14 +176,15 @@ def unpack(path: str, out: str, kind: str = 'auto', offset: str = '0', end: str 
                 else 'rnc' if magic[:3] == b'RNC' else 'bytekiller')
         if kind == 'bytekiller' and bytekiller.detect(data, off) is None:      # 1.9.0: no magic and no checksum that fits
             try:
-                if reflections.info(data, off)['exact']:
+                if reflections.info_auto(data, off)['exact']:
                     kind = 'reflections'
             except ValueError:
                 pass
-    if kind in ('reflections', 'refl'):
-        r = reflections.info(data, off)
+    if kind in ('reflections', 'refl', 'reflections_rle'):
+        # 1.14.0 (SOTB3 KIT-GAP G15): the run-length stream alone (lz None) - reflections takes whichever form fits
+        r = reflections.rle_info(data, off) if kind == 'reflections_rle' else reflections.info_auto(data, off)
         Path(out).write_bytes(r['data'])
-        return {'out': out, 'bytes': r['unpacked'], 'checksum_ok': r['exact'], 'kind': 'reflections',
+        return {'out': out, 'bytes': r['unpacked'], 'checksum_ok': r['exact'], 'kind': 'reflections' if r['lz'] is not None else 'reflections_rle',
                 'packed': r['packed'], 'lz': r['lz'], 'rle': r['rle'], 'end': r['end']}
     if kind == 'pp20':
         res, ok = pp20.unpack(data[off:]), True

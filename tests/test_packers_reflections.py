@@ -286,3 +286,145 @@ def test_cli_and_mcp(tmp_path, rnd, capsys):
     junk.write_bytes(rnd(64))
     with pytest.raises(ValueError):
         mcp_server.unpack(str(junk), str(tmp_path / 'o5.bin'), 'auto')
+
+
+# ----------------------------------------------------------------- 1.14.0: the run-length stream alone (SOTB3 KIT-GAP G15)
+# the example of the game's agent: markers F1 F2 F3 F4, result 11 00 00 22 22 22 FF FF
+ALONE = bytes.fromhex('00000ff2f4f4f3f2f108000022f311')
+ALONE_OUT = bytes.fromhex('1100002222 22ffff'.replace(' ', ''))
+
+
+def test_a_run_length_stream_that_stands_alone(rnd):
+    """Shadow of the Beast III's loader calls the run-length routine by itself for 48 of the game's 79 files (maps,
+    zone lists, tiles and code inside PowerPacker files): the file is the run-length buffer, its first three bytes
+    the stream's end, and 0-3 bytes may follow the stream. The decoder is the LZ block's second stage."""
+    assert rf.rle_header(ALONE) == {'packed': 15, 'unpacked': 8} and rf.header(ALONE) is None
+    want = {'packed': 15, 'rle': True, 'lz': None, 'end': 15, 'bits_left': 0, 'bytes_left': 0, 'unpacked': 8, 'exact': True, 'data': ALONE_OUT}
+    assert rf.rle_info(ALONE) == want and rf.info_auto(ALONE) == want
+    for pad in (1, 2, 3, 40):                                          # bytes behind the stream are not the stream's
+        assert rf.rle_info(ALONE + rnd(pad)) == want
+    assert rf.rle_info(rnd(7) + ALONE + rnd(9), 7) == dict(want, end=22)
+    # the test encoder's run-length stream is this very form
+    for d in (b'map ' * 300 + bytes(900) + b'\xff' * 70000 + rnd(200), bytes(5312), rnd(40) + b'\x07' * 3 + b'\x00\x00\xff\xff'):
+        blk = rf.pack_rle(d)
+        r = rf.rle_info(blk)
+        assert r['data'] == d and r['exact'] and r['packed'] == len(blk) == r['end'] and rf.rle_fits(blk)
+        assert rf.info_auto(blk + b'\x00') == r
+    # the two forms tell themselves apart: an LZ block stays an LZ block
+    d = b'beast' * 200 + rnd(100)
+    for rle in (False, True):
+        blk = rf.pack(d, rle)
+        assert rf.info_auto(blk) == rf.info(blk) and rf.info_auto(blk)['lz'] is not None
+    loose = rf.pack_fields(rf._lz_fields(d) + [(0, 32)], len(d))          # an LZ block that is not exact: as info gives it
+    assert rf.info_auto(loose) == rf.info(loose) and not rf.info_auto(loose)['exact']
+    # a stream with a code left unread is decoded and told so; by itself it is not taken for a block
+    read = [0, 0, 2, M1, M2, M3, M4, M3, 0x55]
+    left = rle_buffer(read)
+    r = rf.rle_info(left)
+    assert (r['data'], r['bytes_left'], r['exact']) == (b'\x00\x00', 1, False) and not rf.rle_fits(left)
+    with pytest.raises(rf.FormatError, match='no Reflections block'):
+        rf.info_auto(left)
+    for bad in (b'', bytes(9), bytes(40), b'\x00\x00\x09' + bytes(20), b'\x00\x01\x00' + bytes(20), rnd(64)):
+        assert rf.rle_header(bad) is None and not rf.rle_fits(bad)
+        with pytest.raises(rf.FormatError, match='no run-length stream'):
+            rf.rle_info(bad)
+    with pytest.raises(rf.FormatError):
+        rf.info_auto(rnd(64))
+
+
+def test_the_quick_walk_agrees_with_the_decoder(rnd):
+    """``rle_fits`` (a walk over the codes that writes nothing, the scan's test of an offset) against the decoder on
+    valid streams, on the same with one bit turned, and on streams with equal or tiny markers."""
+    import random
+    r = random.Random(15)
+    n = exact = 0
+    for k in range(1500):
+        if k % 2:
+            d = bytes(r.choice([0, 0, 0xff, 0xff, 7, 7, 7, r.randrange(256)]) for _ in range(r.randrange(1, 300)))
+            buf = bytearray(rf.pack_rle(d))
+            if k % 4 == 3 and len(buf) > 12:
+                buf[r.randrange(3, len(buf))] ^= 1 << r.randrange(8)
+            buf = bytes(buf)
+        else:
+            m = [r.randrange(4) for _ in range(4)] if k % 3 == 0 else [M1, M2, M3, M4]
+            size = r.randrange(1, 400)
+            buf = rle_buffer([size >> 16, (size >> 8) & 255, size & 255] + m
+                             + [r.choice(m + [2, 2, 0, 1, 255] + [r.randrange(256)] * 6) for _ in range(r.randrange(1, 60))])
+        try:
+            out, left = rf.unpack_rle(buf)
+            ok = left == 0
+        except rf.FormatError:
+            ok = False
+        if ok:                                                         # a stream that is exact always passes the walk
+            assert rf.rle_fits(buf), buf.hex()
+            exact += 1
+        n += rf.rle_fits(buf) == ok
+    assert exact > 500 and n >= 1495                                   # the walk may pass a stream whose result overwrites unread codes
+    # that case: decoded in place the first result byte lands on a count not read yet (see the in-place test above)
+    read = [0, 0, 4, M1, M2, M3, M4, M1, 0x01, 0, M1, 0xbb, 0, M1, 0xcc, 0, M1, 0xdd, 0]
+    assert rf.rle_fits(rle_buffer(read)) and rf.unpack_rle(rle_buffer(read))[1] == 3
+
+
+def test_scan_finds_a_file_that_is_one_run_length_stream(rnd):
+    d = b'zone' * 100 + bytes(600) + rnd(80) + b'\xff' * 400
+    blk = rf.pack_rle(d)
+    hit = {'offset': 0, 'packed': len(blk), 'unpacked': len(d), 'end': len(blk), 'verified': True}
+    for pad in range(4):                                               # the disk's rounding, PowerPacker's output
+        assert scan.reflections_rle_blocks(blk + bytes(pad)) == [hit]
+    assert scan.reflections_rle_blocks(blk + bytes(4)) == []           # more behind it: not a file that is one stream ...
+    assert scan.reflections_rle_blocks(blk + bytes(4), deep=True) == [hit]     # ... a stream in a larger image, with deep
+    img = rnd(1000) + blk + rnd(777)
+    assert scan.reflections_rle_blocks(img) == []
+    assert scan.reflections_rle_blocks(img, deep=True) == [dict(hit, offset=1000, end=1000 + len(blk))]
+    assert scan.reflections_rle_blocks(b'\x07' + blk, deep=True) == [] and scan.reflections_rle_blocks(b'\x07' + blk, align=1, deep=True)[0]['offset'] == 1
+    assert scan.reflections_rle_blocks(rf.pack_rle(b'tiny')) == []     # under 16 bytes: not reported
+    damaged = bytearray(blk)
+    damaged[len(blk) - 6] ^= 1                                         # the result's length: one more byte than the codes give
+    assert scan.reflections_rle_blocks(bytes(damaged)) == [] and scan.reflections_rle_blocks(bytes(damaged), deep=True) == []
+    assert scan.reflections_rle_blocks(b'') == [] and scan.reflections_rle_blocks(bytes(9)) == [] and scan.reflections_rle_blocks(rnd(5000), deep=True) == []
+    rep = scan.scan(blk + b'\x00')
+    assert rep['reflections_rle'] == [hit] and rep['reflections'] == []
+    txt = scan.format_report(rep)
+    assert 'reflections run-length streams (no LZ stage; full unpack ok, the stream used up exactly): 1' in txt
+    assert '%08x  packed %6d -> unpacked %6d  end %08x' % (0, len(blk), len(d), len(blk)) in txt
+    quiet = scan.scan(rnd(5000) + bytes(3000))                         # nothing found: the report keeps its earlier shape
+    assert quiet['reflections_rle'] == [] and 'run-length streams' not in scan.format_report(quiet)
+    lz = rf.pack(d, True)                                              # an LZ block is not reported as a stream, and the other way round
+    assert scan.scan(lz)['reflections_rle'] == [] and len(scan.scan(lz)['reflections']) == 1
+    assert scan.scan(img, deep=True)['reflections_rle'][0]['offset'] == 1000
+
+
+def test_cli_and_mcp_take_the_stream_alone(tmp_path, rnd, capsys):
+    from arek import cli, mcp_server
+    d = b'world' * 300 + bytes(500) + rnd(120)
+    blk = rf.pack_rle(d)
+    f = tmp_path / 'f20'
+    f.write_bytes(blk + b'\x00\x00')
+    out = tmp_path / 'out.bin'
+    for extra in ([], ['--rle']):
+        assert cli.main(['refl', str(f), '-o', str(out)] + extra) in (0, None)
+        assert out.read_bytes() == d
+        assert 'Reflections: run-length stream %d bytes -> %d bytes (no LZ stage), the stream used up exactly' % (len(blk), len(d)) in capsys.readouterr().err
+    img = tmp_path / 'img.bin'
+    img.write_bytes(rnd(64) + blk + rnd(10))
+    assert cli.main(['refl', str(img), '-o', str(out), '--offset', '64']) in (0, None) and out.read_bytes() == d
+    capsys.readouterr()
+    left = tmp_path / 'left.bin'
+    left.write_bytes(rle_buffer([0, 0, 2, M1, M2, M3, M4, M3, 0x55]))
+    assert cli.main(['refl', str(left), '-o', str(out), '--rle']) in (0, None)
+    assert out.read_bytes() == b'\x00\x00' and 'WARNING: 1 run-length bytes left unread' in capsys.readouterr().err
+    assert cli.main(['scan', str(f)]) in (0, None)
+    assert 'reflections run-length streams' in capsys.readouterr().out
+    r = mcp_server.unpack(str(f), str(tmp_path / 'o2.bin'), 'auto')
+    assert r == {'out': str(tmp_path / 'o2.bin'), 'bytes': len(d), 'checksum_ok': True, 'kind': 'reflections_rle',
+                 'packed': len(blk), 'lz': None, 'rle': True, 'end': len(blk)}
+    assert (tmp_path / 'o2.bin').read_bytes() == d
+    for kind in ('reflections', 'refl', 'reflections_rle'):
+        r = mcp_server.unpack(str(img), str(tmp_path / 'o3.bin'), kind, '64')
+        assert r['kind'] == 'reflections_rle' and r['end'] == 64 + len(blk) and (tmp_path / 'o3.bin').read_bytes() == d
+    lz = tmp_path / 'lz.bin'
+    lz.write_bytes(rf.pack(d, True))
+    assert mcp_server.unpack(str(lz), str(tmp_path / 'o4.bin'), 'reflections')['kind'] == 'reflections'
+    with pytest.raises(ValueError, match='no run-length stream'):
+        mcp_server.unpack(str(lz), str(tmp_path / 'o5.bin'), 'reflections_rle')
+    assert mcp_server.scan_packed(str(f))['reflections_rle'][0]['unpacked'] == len(d)

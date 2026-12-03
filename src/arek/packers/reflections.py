@@ -41,6 +41,14 @@ The run-length pass works in place on the LZ output::
                 M4                 FF FF
                 any other byte     itself
 
+**The run-length stream alone** (1.14.0, Shadow of the Beast III's KIT-GAP G15). The game's file loader calls the
+run-length routine by itself for files that were never through the LZ stage (the maps of all five worlds, zone and
+object lists, tiles and code modules inside PowerPacker files - 48 of its 79 files): such a file IS the buffer above,
+bytes 0-2 = n at its start, and may hold 0-3 bytes behind n (the disk's rounding, PowerPacker's output). Nothing in
+the file says which of the two it is - the game keeps that in its own catalogue - but the first long tells them
+apart: a block's length, or the stream's end times 256. ``rle_info`` decodes such a file, ``info_auto`` takes
+whichever form fits and is used up exactly.
+
 ``unpack`` returns the result; ``info`` what was measured on the way (lengths, whether both streams were used
 up exactly). ``pack`` is a greedy test encoder (it exists so the decoder is round-trip tested without any game
 data); the markers it picks are the four rarest byte values.
@@ -231,6 +239,98 @@ def unpack(data, offset=0, max_output=MAX_OUTPUT):
     """Decode the block at ``offset`` of ``data`` (bytes behind the block are ignored). Raises FormatError on any
     inconsistency; whether the streams were used up exactly is in ``info``."""
     return info(data, offset, max_output)['data']
+
+
+RLE_SLACK = 3                                  # bytes a file may hold behind its run-length stream
+
+
+def rle_header(data, offset=0):
+    """``{'packed', 'unpacked'}`` of a run-length stream that stands alone at ``offset`` (1.14.0): its end from the
+    first three bytes, the result's length from the three bytes below the stream's own first three. None when they
+    cannot belong to a stream inside ``data``."""
+    if offset < 0 or offset + 10 > len(data):
+        return None
+    n = int.from_bytes(data[offset:offset + 3], 'big')
+    if n < 10 or offset + n > len(data):
+        return None
+    size = (data[offset + n - 4] << 16) | (data[offset + n - 5] << 8) | data[offset + n - 6]
+    if size == 0:
+        return None
+    return {'packed': n, 'unpacked': size}
+
+
+def rle_fits(data, offset=0):
+    """Whether the run-length stream that stands alone at ``offset`` would be used up exactly: a walk over its codes
+    that writes nothing (a regular expression over the stream in its reading order - the scan's quick test of an
+    offset before the real decode). It reads the stream as the file holds it: a stream whose result overwrites codes
+    not read yet (``unpack_rle`` decodes in place, as the original) is judged as if it did not."""
+    import re
+    h = rle_header(data, offset)
+    if h is None:
+        return False
+    n, p = h['packed'], h['unpacked']
+    buf = bytearray(data[offset:offset + n])
+    buf[0], buf[1], buf[2] = buf[n - 1], buf[n - 2], buf[n - 3]
+    m1, m2, m3, m4 = buf[n - 7], buf[n - 8], buf[n - 9], buf[n - 10]
+    s = bytes(buf[:n - 10])[::-1]                            # the codes in the order they are read
+    e = [re.escape(bytes([m])) for m in (m1, m2, m3, m4)]
+    pat = re.compile(e[0] + b'.(?:\\x02..|[^\\x02])|' + e[1] + b'.|' + e[2] + b'|' + e[3] + b'|[^' + b''.join(e) + b']+', re.S)
+    pos = 0
+    for mt in pat.finditer(s):
+        if mt.start() != pos or p <= 0:                      # a code cut off by the stream's end; codes behind a full result
+            return False
+        tok = mt.group()
+        b = tok[0]
+        if b == m1:
+            if len(tok) < 3:                                 # equal markers: the first one's meaning wins, and its code is cut off
+                return False
+            p -= (tok[3] << 8 | tok[4]) + 1 if len(tok) == 5 else tok[2] + 1
+        else:
+            p -= 3 if b == m2 else 2 if b in (m3, m4) else len(tok)
+        if p < 0:
+            return False
+        pos = mt.end()
+    return pos == len(s) and p == 0
+
+
+def rle_info(data, offset=0, max_output=MAX_OUTPUT):
+    """Decode the run-length stream that stands alone at ``offset`` (a file that never went through the LZ stage)
+    and report it like ``info``: ``packed`` (the stream's length n), ``lz`` None, ``rle`` True, ``unpacked``, ``end``
+    (the first offset behind the stream), ``bytes_left``, ``exact`` (the stream used up to its last byte) and
+    ``data``. Bytes behind the stream are ignored."""
+    h = rle_header(data, offset)
+    if h is None:
+        raise FormatError('no run-length stream at offset 0x%x' % offset)
+    n = h['packed']
+    out, left = unpack_rle(bytes(data[offset:offset + n]), max_output)
+    return {'packed': n, 'rle': True, 'lz': None, 'end': offset + n, 'bits_left': 0, 'bytes_left': left,
+            'unpacked': len(out), 'exact': left == 0, 'data': out}
+
+
+def info_auto(data, offset=0, max_output=MAX_OUTPUT):
+    """The block at ``offset`` in whichever of the two forms fits: the LZ block (``info``) when its header fits and
+    both streams are used up exactly, else the run-length stream alone (``rle_info``) when it is used up exactly;
+    when neither is exact, the LZ block's result (or its error) as ``info`` gives it."""
+    lz = err = None
+    if header(data, offset) is not None:
+        try:
+            lz = info(data, offset, max_output)
+        except FormatError as e:
+            err = e
+        if lz is not None and lz['exact']:
+            return lz
+    if rle_header(data, offset) is not None:
+        try:
+            r = rle_info(data, offset, max_output)
+        except FormatError:
+            r = None
+        if r is not None and r['exact']:
+            return r
+    if lz is not None:
+        return lz
+    if err is not None:
+        raise err
+    raise FormatError('no Reflections block at offset 0x%x' % offset)
 
 
 # ----------------------------------------------------------------- test encoder
