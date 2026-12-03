@@ -68,3 +68,88 @@ def pytest_runtest_makereport(item, call):
         if any(r in reason for r in _REQUIRED):
             rep.outcome = 'failed'
             rep.longrepr = 'AREK_REQUIRE_TOOLS: %s' % reason
+
+
+# --- 1.19.1: a timing test on a loaded machine ---------------------------------------------------------------------
+# A `timing` test measures what a browser does in real time (frames made in 3 s, jitter). When other work loads the
+# machine it fails although nothing changed: on 2026-12-03 two game sessions ran parity sets (load average 11-19 on 10
+# cores) and test_smooth_on_the_scene_page made 76 frames for "more than 100" - on the released sources too - and
+# passed alone at the seventh try. A gate that fails for no reason of its own guards worse: such a test is run again -
+# after the machine has had time to calm down - up to AREK_TIMING_TRIES times (5; 1 = no second try). A real break
+# fails every time; a test that needed another try is named at the end of the run with the loads it met.
+import sys
+import time
+
+TIMING_TRIES = int(os.environ.get('AREK_TIMING_TRIES', '5'))
+TIMING_WAIT = float(os.environ.get('AREK_TIMING_WAIT', '90'))      # seconds to wait for a calmer machine before a try
+_RETRIED = []
+
+
+def machine_load():
+    try:
+        return os.getloadavg()[0] / (os.cpu_count() or 1)
+    except (OSError, AttributeError):
+        return 0.0
+
+
+def wait_for_calm(limit=0.7, longest=None, sleep=time.sleep, load=machine_load):
+    """Sleep until the 1-minute load per core is under ``limit`` or ``longest`` seconds are over; returns the load."""
+    longest = TIMING_WAIT if longest is None else longest
+    waited = 0.0
+    while load() >= limit and waited < longest:
+        sleep(5)
+        waited += 5
+    return load()
+
+
+def retry_timing(run, tries=None, calm=wait_for_calm, note=None):
+    """``run()`` again while it raises AssertionError, at most ``tries`` times, a wait for a calmer machine between
+    two tries. Returns the number of tries it took; the last AssertionError goes out when none passed. Another
+    exception is not a matter of timing and goes out at once."""
+    tries = TIMING_TRIES if tries is None else tries
+    loads = []
+    for k in range(1, tries + 1):
+        try:
+            run()
+        except AssertionError:
+            loads.append(round(machine_load(), 2))
+            if k == tries:
+                if note is not None:
+                    note(k, loads, False)
+                raise
+            calm()
+            continue
+        if k > 1 and note is not None:
+            note(k, loads, True)
+        return k
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    outcome = yield
+    if outcome.excinfo is None or item.get_closest_marker('timing') is None or TIMING_TRIES < 2:
+        return
+    if not issubclass(outcome.excinfo[0], AssertionError):
+        return
+    first = round(machine_load(), 2)
+
+    def note(k, loads, passed):
+        _RETRIED.append((item.nodeid, k + 1, [first] + loads, passed))
+    wait_for_calm()
+    try:
+        retry_timing(item.runtest, TIMING_TRIES - 1, note=note)
+    except AssertionError:
+        outcome.force_exception(sys.exc_info()[1])       # the last try's failure, not the first one's
+        return
+    if not any(n == item.nodeid for n, *_ in _RETRIED):
+        _RETRIED.append((item.nodeid, 2, [first], True))
+    outcome.force_result(None)
+
+
+def pytest_terminal_summary(terminalreporter):
+    if not _RETRIED:
+        return
+    terminalreporter.section('timing tests that were run again (a loaded machine)')
+    for nodeid, tries, loads, passed in _RETRIED:
+        terminalreporter.line('%s: %s at try %d; load per core at the failed tries %s'
+                              % (nodeid, 'passed' if passed else 'FAILED', tries, ' '.join('%.2f' % x for x in loads)))

@@ -7,6 +7,24 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.19.1 (2026-12-03)
+
+- The bus model drops a sprite's control word only on the line of the SPRxCTL write (Shadow of the Beast III,
+  KIT-GAP G23). vAmiga drops the DMA's control word when SPRxCTL took effect one slot before it and forgets that write
+  at every line's end; the model kept the slot for the whole frame. The game's Copper writes SPR0CTL in slot 20 of
+  line 38 every frame: the control word sprite 0 fetched in slot 23 of line 96 was dropped, the old VSTOP stayed and
+  the two words of line 256 were never fetched - two DMA slots the CPU had instead, 5 colour clocks of phase, and in
+  11 of 771 records the VBL interrupted another instruction of a wait loop. Found, measured against the original's bus
+  log and tried with this very change by the game's agent (771 and 1 066 records: all but the frames it pokes); the
+  kit's test is its small example (tests/test_bus_g4.py).
+- The suite's timing tests (a browser measured in real time) are run again on a loaded machine, after a wait for a
+  calmer one, up to five times, and named at the end of the run with the loads they met (tests/conftest.py). Two game
+  sessions' parity runs had them failing on released sources; a real break still fails every try.
+- The first release that went through the cross-game check and a candidate (the user's word of 2026-12-03, after seven
+  releases in a day): both active games translated and built with the last release and with the candidate, their
+  scenarios against the original's stored traces - the same traces, 100 % - and the asking game's confirmation of a
+  candidate wheel before the upload.
+
 ## 1.19.0 (2026-12-03)
 
 - Four gaps of Shadow of the Beast III's second day (G19 - G22).

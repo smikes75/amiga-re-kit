@@ -10,7 +10,7 @@
 
 /* plan 1-6 ve skupine 8 taktu lores (vAmiga SequencerBpl) */
 static const uint8_t LORES_SLOT8[6] = { 7, 3, 5, 1, 6, 2 };
-typedef struct { uint32_t ptr; int vs, ve, st, on, lastctl; } BSpr;   /* lastctl (1.11.2): the slot of the line in which SPRxCTL last took effect */
+typedef struct { uint32_t ptr; int vs, ve, st, on, lastctl; } BSpr;   /* lastctl (1.11.2): the slot in which SPRxCTL last took effect - 1.19.1: the slot of the FRAME (line * hpos + h) */
 /* 1.5.3 (ABTA KIT-GAP G7): the bitplane slots of a line's fetch window [ws, we) from slot `from` on, by BPLCON0 c0 - the
  * groups stay aligned to DDFSTRT, a plane the value does not have frees its slot */
 static void arek_bpl_mark(uint8_t *L, int ws, int we, int from, uint16_t c0) {
@@ -74,7 +74,7 @@ static int arek_cop_rel(const ArekBus *b, uint32_t reg) {
  * words alike (vAmiga Agnus::pokeSPRxPOS / pokeSPRxCTL: recordRegisterChange(DMA_CYCLES(2)), then setSPRxPOS / setSPRxCTL:
  * the vertical counter is the next line's from $E1 on; VSTART on that line switches the sprite's DMA on, VSTOP off) */
 #define AREK_SPR_SET(n_, ctl_, val_, vl_, hh_) do { BSpr *q_ = &S[n_]; int vv_ = (hh_) < 0xe1 ? (int)(vl_) : (int)(vl_) + 1; \
-        if (ctl_) { q_->lastctl = (int)(hh_); q_->vs = ((q_->vs < 0 ? 0 : q_->vs) & 0xff) | (int)(((val_) & 4) << 6); q_->ve = (int)(((val_) >> 8) | (((val_) & 2) << 7)); } \
+        if (ctl_) { q_->lastctl = (int)((vl_) * H + (hh_)); q_->vs = ((q_->vs < 0 ? 0 : q_->vs) & 0xff) | (int)(((val_) & 4) << 6); q_->ve = (int)(((val_) >> 8) | (((val_) & 2) << 7)); } \
         else q_->vs = ((q_->vs < 0 ? 0 : q_->vs) & 0x100) | (int)((val_) >> 8); \
         q_->st = 1; if (vv_ >= 26) { if (q_->vs == vv_) q_->on = 1; if (q_->ve == vv_) q_->on = 0; } } while (0)
 #define AREK_SPR_PUSH(slot_, n_, ctl_, val_) do { if (sqn < 16) { SQ[sqn].slot = (slot_); SQ[sqn].n = (uint8_t)(n_); SQ[sqn].ctl = (uint8_t)(ctl_); SQ[sqn].val = (uint16_t)(val_); sqn++; } \
@@ -202,7 +202,13 @@ void arek_bus_frame_map(ArekBus *b) {
                     if (free_ && sdma) {
                         uint16_t w = (uint16_t)arek_bus_cop_rd(b, p->ptr, v * H + (uint32_t)h, 1);   /* 1.10.1: as it stood at its slot */
                         L[h] = (uint8_t)(16 + n); arek_bus_at(b, v * H + (uint32_t)h, p->ptr); p->ptr += 2;
-                        if (p->lastctl + 1 != h) AREK_SPR_PUSH(v * H + (uint32_t)h + 2, n, second, w);
+                        /* the DMA's control word is dropped when SPRxCTL took effect one slot earlier (vAmiga pokeSPRxCTL:
+                         * lastCtlWrite + 1 == pos.h). 1.19.1 (Shadow of the Beast III, KIT-GAP G23): on the SAME line only -
+                         * vAmiga forgets the write at every line's end (hsync: lastCtlWrite = $FF); the model kept the
+                         * slot for the whole frame, and a Copper MOVE SPR0CTL in slot 20 of line 38 dropped the control
+                         * word sprite 0 fetched in slot 23 of line 96: the old VSTOP stayed and the two words of the
+                         * new one (line 256) were never fetched - two DMA slots the CPU had instead */
+                        if (p->lastctl + 1 != (int)(v * H) + h) AREK_SPR_PUSH(v * H + (uint32_t)h + 2, n, second, w);
                     }
                 } else if (p->on && free_ && sdma) { L[h] = (uint8_t)(16 + n); arek_bus_at(b, v * H + (uint32_t)h, p->ptr); p->ptr += 2; }
             }

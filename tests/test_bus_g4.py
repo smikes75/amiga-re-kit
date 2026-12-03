@@ -57,6 +57,19 @@ int main(int argc, char **argv) {
             int s = 0; for (int h = 0; h < 227; h++) if (own[70 * 227 + h] == 16) s++;
             printf("%d %d %d %d\n", w, s, own[70 * 227 + 0x15] == 16, own[70 * 227 + 0x17] == 16);
         } else lines_of(5);
+    } else if (!strcmp(mode, "ctlline")) {   /* 1.19.1 (G23): the Copper arms sprite 0 on line 38 (lines 64-95); its list goes on with VSTART = VSTOP = 256 */
+        regs[0x120 >> 1] = 0; regs[0x122 >> 1] = 0x5000;                              /* the frame's first control words: zeros */
+        cop(&at, (uint16_t)(38 << 8 | (arg ? arg : 0x11)), 0xfffe);
+        cop(&at, 0x140, 0x403a); cop(&at, 0x142, 0x6000);                             /* SPR0POS, SPR0CTL */
+        cop(&at, 0x120, 0); cop(&at, 0x122, 0x6000);
+        put(0x6000 + 4 * 32, 0x000d); put(0x6002 + 4 * 32, 0x000f);                   /* behind 32 lines of data */
+        cop(&at, (uint16_t)(235 << 8 | 0x11), 0xfffe);
+        cop(&at, 0x120, 0); cop(&at, 0x122, 0x7000);                                  /* two zero words for line 256 */
+        cop(&at, 0xffff, 0xfffe);
+        arek_bus_frame(&B, 312);
+        { int c = 0, w = -1; for (int h = 0; h < 227; h++) if (own[38 * 227 + h] == AREK_BUS_COPPER && ++c == 4) w = h;
+          printf("%d ", w); }
+        lines_of(0);
     } else if (!strcmp(mode, "blit")) {      /* a D-only blit of 8 words from slot 100 of line 10; arg slots taken behind its last round */
         cop(&at, 0xffff, 0xfffe);
         regs[0x096 >> 1] = 0x0240;                                                    /* DMAEN, BLTEN */
@@ -115,6 +128,23 @@ def test_sprxctl_takes_effect_two_slots_behind_the_coppers_move(prog):
     assert seen[0x12] == (0, 0, 0) and seen[0x14] == (1, 1, 0) and seen[0x16] == (2, 1, 1), seen
     assert all(v == (2, 1, 1) for w, v in seen.items() if w >= 0x16), seen
     assert all(v == (0, 0, 0) for w, v in seen.items() if 0 <= w <= 0x12), seen
+
+
+def test_a_control_word_is_dropped_only_on_the_line_of_the_sprxctl_write(prog):
+    """1.19.1 (Shadow of the Beast III, KIT-GAP G23). The DMA's control word is dropped when SPRxCTL took effect one
+    slot before it (vAmiga: lastCtlWrite + 1 == pos.h) - on that line: vAmiga forgets the write at every line's end.
+    The model kept the slot for the whole frame: a Copper MOVE SPR0CTL whose second word is fetched in slot 20 of line
+    38 (in effect in 22) dropped the control word sprite 0's DMA fetched in slot 23 of line 96, the sprite kept its old
+    VSTOP and the next control words (line 256) were never fetched. The emulator's slots of the game's frame: lines 25,
+    64-96 and 256."""
+    want = [25] + list(range(64, 97)) + [256]
+    seen = {}
+    for wh in range(0x01, 0x21, 2):
+        out = prog('ctlline', wh)
+        seen[int(out[0])] = lines(out[1:])
+    assert 0x14 in seen and len(seen) >= 6, sorted(seen)               # the MOVE's second word in slot 20 among them
+    for w, got in seen.items():
+        assert sorted(got) == want and all(n == 2 for n in got.values()), (hex(w), sorted(got))
 
 
 def test_the_blits_interrupt_is_asked_for_when_its_last_step_is_first_tried(prog):
