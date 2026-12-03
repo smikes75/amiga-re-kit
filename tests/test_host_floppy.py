@@ -64,10 +64,8 @@ def _sectors(buf):
     return out
 
 
-def test_a_loader_reads_a_track_through_the_controller(tmp_path):
-    cc = bus.compiler()
-    if not cc:
-        pytest.skip('no C compiler')
+def _loader_run(tmp_path, cc, **env_more):
+    """The loader on a disk of random bytes: (the disk, the record at the loader's end)."""
     rnd = random.Random(7)
     adf = bytes(rnd.randrange(256) for _ in range(901120))
     (tmp_path / 'disk.adf').write_bytes(adf)
@@ -89,12 +87,19 @@ def test_a_loader_reads_a_track_through_the_controller(tmp_path):
     (st / 'creg.bin').write_bytes(bytes(512))
     (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7f000\n2700 0 0 1000\nfe 0 0 0 0 5500\n100\n')
     out = tmp_path / 'o.vtr'
-    env = dict(os.environ, HOST_ADF0=str(tmp_path / 'disk.adf'))
+    env = dict(os.environ, HOST_ADF0=str(tmp_path / 'disk.adf'), **env_more)
     r = subprocess.run([str(exe), str(st), str(out), '40', '--full'], capture_output=True, text=True, timeout=120, env=env)
     assert r.returncode == 0, r.stderr
     recs = [x for x in trace.records(str(out)) if x['pc'] == 0x105e]
     assert len(recs) == 1, (len(recs), r.stderr[-300:])
-    rec = recs[0]
+    return adf, recs[0]
+
+
+def test_a_loader_reads_a_track_through_the_controller(tmp_path):
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    adf, rec = _loader_run(tmp_path, cc)
     t = (rec['frame'] - 100) * 313 * 227 + rec['v'] * 227 + rec['h']                # colour clocks from the start
     spin = 380e-3 * 28e6 / 8                                                         # the motor: 380 ms
     words = 0x700 * 56 * 2                                                           # $700 words: a byte every 56 colour clocks (vAmiga serves a byte in the colour clock after its 442 master cycles)
@@ -106,6 +111,27 @@ def test_a_loader_reads_a_track_through_the_controller(tmp_path):
         assert info >> 24 == 0xff and (info >> 16) & 0xff == 0 and info & 0xff == 11 - s, hex(info)      # track 0, sectors to the gap
         assert data == adf[s * 512:(s + 1) * 512], s
     assert rec['ranges'][0][0x10000 + 0x700 * 2:0x10000 + 0x700 * 2 + 8] == bytes(8)                     # not a word more
+
+
+def test_fast_loading_gives_the_same_sectors_without_the_drives_time(tmp_path):
+    """Kit 1.18.0 (the user's decision of 2026-12-03: loading need not keep the original's time). HOST_FASTLOAD=1 /
+    engine_fast_load(1): the motor is at speed at once and the read gets its words at once, through the drive's own
+    state machine - the sync word, whole sectors of the track, not a word more; the block's end comes a few hundred
+    colour clocks behind the DSKLEN write, where the loader's poll of INTREQR finds it."""
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    adf, rec = _loader_run(tmp_path, cc, HOST_FASTLOAD='1')
+    t = (rec['frame'] - 100) * 313 * 227 + rec['v'] * 227 + rec['h']
+    assert 300 < t < 1500, t                                                         # 380 ms of spin-up alone are 1 330 000
+    buf = rec['ranges'][0][0x10000:0x10000 + 0x700 * 2]
+    got = _sectors(buf)
+    assert len(got) >= 2, sorted(got)
+    for s, (info, data) in got.items():
+        assert info >> 24 == 0xff and (info >> 16) & 0xff == 0 and info & 0xff == 11 - s, hex(info)
+        assert data == adf[s * 512:(s + 1) * 512], s
+    assert rec['ranges'][0][0x10000 + 0x700 * 2:0x10000 + 0x700 * 2 + 8] == bytes(8)
+    assert buf[-8:] != bytes(8)                                                      # the last words came by the drive's clock
 
 
 SWAP = (LOADER[:LOADER.index('4e71' '52b84010')]          # the first read of track 0 into $10000, as above, up to $105e
@@ -167,3 +193,53 @@ def test_a_disk_changed_while_the_game_runs_is_read_at_once_and_raises_chng(tmp_
     for s, (_, data) in second.items():
         assert data == two[s * 512:(s + 1) * 512], s                  # before 1.4.0: the first disk's track again
     assert mem[0x4020] & 0x04 == 0                                    # /CHNG low: the disk was changed, no step since
+
+
+def test_engine_fast_load_and_what_engine_loading_says(tmp_path):
+    """The engine's side of fast loading (1.18.0): `--fast-load` is engine_fast_load(1) from the first frame; the `disk`
+    line gives the words read, the frames since the last one (engine_disk_idle) and engine_loading(). This loader never
+    switches the motor off: bit 0 stays, and only bit 2 (a word in the last 50 frames) tells a read from a prompt."""
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    rnd = random.Random(7)
+    adf = bytes(rnd.randrange(256) for _ in range(901120))
+    (tmp_path / 'disk.adf').write_bytes(adf)
+    img = bytearray(0x2000)
+    img[0x1000:0x1000 + len(LOADER) // 2] = bytes.fromhex(LOADER)
+    img[0x1100:0x1102] = bytes.fromhex('4e73')
+    src, _, _ = recomp.generate(bytes(img), 0, auto=[0x1000, 0x1100], timing=True, bus_table=True)
+    (tmp_path / 'game.c').write_text(src)
+    st = tmp_path / 'state'
+    st.mkdir()
+    ram = bytearray(0x80000)
+    ram[:len(img)] = img
+    (st / 'chip.bin').write_bytes(ram)
+    (st / 'creg.bin').write_bytes(bytes(512))
+    (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7f000\n2700 0 0 1000\nfe 0 0 0 0 5500\n100\n')
+    host.pack(str(st), str(tmp_path / 'state.bin'))
+    out = tmp_path / 'n'
+    host.engine_build(str(out), str(tmp_path / 'game.c'), 'f_001100', 'f_001000', native=True, thread=True,   # a thread: this loader's last loop never waits
+                      defines=['HOST_FLOPPY=1', 'HOST_IPL_MODEL=1'])
+
+    def run(frames, *opts):
+        dump = tmp_path / 'chip.bin'
+        r = subprocess.run([str(out / 'arek_host_engine_mt'), str(tmp_path / 'state.bin'), str(frames), '--disk', '0', str(tmp_path / 'disk.adf'),
+                            '--keys', 'none', '--dump', str(dump)] + list(opts), capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0, r.stderr
+        line = [ln.split() for ln in r.stdout.splitlines() if ln.startswith('disk ')][0]
+        chip = dump.read_bytes()
+        return {line[i]: line[i + 1] for i in range(1, len(line) - 1, 2)}, chip[0x10000:0x10000 + 0x700 * 2], struct.unpack('>I', chip[0x4010:0x4014])[0]
+
+    slow, buf_s, ticks_s = run(40, '--disk-sum')
+    assert slow['words'] == str(0x700) and int(slow['loading']) == 5 and int(slow['idle']) < 20   # the motor, and a word a moment ago
+    late, _, _ = run(120, '--disk-sum')
+    assert int(late['loading']) == 1 and int(late['idle']) > 80                                  # the motor alone: no loading
+    fast, buf_f, ticks_f = run(40, '--fast-load')
+    assert fast['words'] == str(0x700) and int(fast['idle']) >= 39 and ticks_f > ticks_s + 79000   # read in the first frame; the game is further by the spin-up's 19 frames at least (4 172 loops a frame)
+    for buf in (buf_s, buf_f):
+        got = _sectors(buf)
+        assert len(got) >= 2
+        for s, (info, data) in got.items():
+            assert data == adf[s * 512:(s + 1) * 512], s
+    assert 'engine_fast_load' in host.ENGINE_API and 'engine_loading' in host.ENGINE_API and 'engine_disk_idle' in host.ENGINE_API

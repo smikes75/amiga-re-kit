@@ -27,9 +27,13 @@
 //   what the objects' latency must cover (WB-PLYNULOST.md 2.16) - an engine thread in a browser computes a frame 3x
 //   slower than in Node (SWIV: 14-16 ms against 4-6) and its record comes 20-40 ms after the clock's expectation;
 //   create({ now }) gives the clock's time source (default performance.now; the page loop simulator wb-pagesim passes its own).
+// 1.8 (kit 1.18.0, fast loading): takt.tick(ts, done, paused, turbo) - turbo > 0 lets the game run that many frames
+//   beyond `done` every display frame, without the clock (the page asks while the engine says it loads:
+//   engine_loading() & ~1); the result has turbo: true and the page shows the newest frame only (or its own "loading").
+//   The first tick without turbo starts the clock anew as reset(done) does - the page starts its scene anew too.
 'use strict';
 const WBTAKT = (() => {
-    const VERSION = '1.7';
+    const VERSION = '1.8';
     const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
     /** The display's rate from the last intervals: the median (Hz), 0 before 60 samples. */
     function medianHz(dts) {
@@ -53,13 +57,15 @@ const WBTAKT = (() => {
             this.clock = 0; this.granted = 0; this.tg = new Float64Array(256); this.tgN = new Int32Array(256).fill(-1); this.lastT = 0;
             this.latO = this.LATO; this.lens = []; this.lastPass = -1; this.missing = 0; this.granting = 0;
             this.now = typeof o.now === 'function' ? o.now : nowMs; this.lateR = new Float64Array(256); this.lateN = 0;   // 1.7
+            this.turbo = false;                                                        // 1.8
         }
         /** The display's interval (ms) of one game frame: locked k / hz, else 1000 / fps. */
         fm() { return this.k ? 1000 * this.k / this.hz : 1000 / this.fps; }
         /** How far ahead of now a frame is granted (1.4): a display frame + 2 ms, a game frame, or the given ms. */
         horizonMs() { const h = this.horizon; return typeof h === 'number' ? h : h === 'game' || !this.hz ? this.fm() : 1000 / this.hz + 2; }
-        /** Every display frame: measure the display, then (unless paused) grant frames up to now + the horizon. */
-        tick(ts, done, paused) {
+        /** Every display frame: measure the display, then (unless paused) grant frames up to now + the horizon.
+         *  turbo (1.8): frames to grant beyond `done` now, whatever the clock says (loading); 0 / none = the clock. */
+        tick(ts, done, paused, turbo) {
             if (this.last) { const d = ts - this.last; if (d > 3 && d < 45) { this.dts.push(d); if (this.dts.length > 120) this.dts.shift(); } }
             this.last = ts; this.cnt++;
             if (this.dts.length >= 60 && this.cnt % 30 === 0) {
@@ -69,6 +75,13 @@ const WBTAKT = (() => {
             }
             const FM = this.fm();
             if (paused) { this.clock = 0; return { granted: this.granted, fm: FM, k: this.k }; }
+            if (turbo > 0) {                                                           // 1.8: no clock - as far as the engine gets
+                const g = done + Math.floor(turbo);
+                this.turbo = true; this.clock = 0;
+                if (g > this.granted) { this.granted = g; this.granting++; this.allow(g); }
+                return { granted: this.granted, fm: FM, k: this.k, turbo: true };
+            }
+            if (this.turbo) { this.turbo = false; this.reset(done); }                  // the clock anew, the permits back to what is done
             if (!this.clock || ts - this.clock > 5 * FM) this.clock = ts;              // start, after a pause, a slow machine: from now
             let g = Math.max(this.granted, done);
             if (done > this.granted && this.lastT + FM > this.clock) this.clock = this.lastT + FM;   // the game ran past the permits: continue behind it

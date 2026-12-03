@@ -108,6 +108,11 @@ static int H_CIA_SYNC = 0;
  * spends (host_spend) is not scaled. Set it at a frame's start: the engine's engine_cpu_speed(n), HOST_CPU_SPEED in
  * the environment for host_trace and the native engine. */
 static int    H_CPU_NUM = 16; static double H_CPU_PREV = -1, H_CPU_CREDIT = 0;
+/* 1.18.0: fast loading (the user's decision of 2026-12-03: loading is the one place where the original's time is not
+ * kept). H_FASTLOAD: the drive of arek_host_floppy.h is at full speed at once, the head needs no time to settle and a
+ * DMA read gets its words at once (hfl_fast); host_spend spends nothing. Off (the default) nothing changes - parity
+ * runs keep the drive's time. H_SPEND_ON: inside a host_spend; H_DISK_LAST: the frame of the last word from the disk. */
+static int    H_FASTLOAD = 0, H_SPEND_ON = 0; static long H_DISK_LAST = -1000000;
 #define H_CIA_START (H_CIA_SYNC ? H_CIA_START_N : 0)   /* extra E cycles from the write that starts a timer to its first count: 0 measured (SWIV, one-shot restarted by its handler: intervals 17 751-17 767 against the original's 17 752-17 771); HOST_CIA_START to try others */
 static int    H_CIA_START_N = 0;
 static double H_CIA_IRQ_LAT = 5.0;       /* colour clocks from the model's underflow to the CIA's interrupt request: one E cycle - vAmiga requests it in the cycle its counter reaches 0, the model counts one further; HOST_CIA_IRQ to try others */
@@ -1051,6 +1056,7 @@ static void host_reset(void) {
     H_JDEPTH = 0;
     H_CPU_NUM = 16; H_CPU_PREV = -1; H_CPU_CREDIT = 0;
     H_ADKCON = CREG[0x09e >> 1] & 0x7fff;                 /* 1.13.4: the state's ADKCON */
+    if (getenv("HOST_FASTLOAD")) H_FASTLOAD = atoi(getenv("HOST_FASTLOAD"));   /* 1.18.0: natively, any host program - fast loading from the start */
 #ifdef HOST_FLOPPY
     hfl_reset(); if (getenv("HOST_ADF0") && !AHD_IMG[0]) ahd_set_file(0, getenv("HOST_ADF0"));   /* natively: the disk of DF0 from a file */
     HFL.dmacon = CREG[0x096 >> 1]; HFL.adkcon = CREG[0x09e >> 1]; if (CREG[0x07e >> 1]) HFL.dsksync = CREG[0x07e >> 1];
@@ -1291,6 +1297,8 @@ resumed:
 #endif
 double host_elapsed(void) { return h_abs(); }
 void host_spend(M68 *m, double cck, double access_every) {
+    if (H_FASTLOAD) return;                                  /* 1.18.0: fast loading - the routine's work is done, its time is not spent */
+    H_SPEND_ON++;
     const double end = floor(h_abs() + cck + 0.5); double acc = 0;   /* 1.0.53: on a whole colour clock - the 68000's bus cycles sit on them; a fraction (13.5 frames = x.5 colour clocks) left every later access half a slot late */
     while (h_abs() < end) {
         double left = end - h_abs(), step = left < HOST_SPEND_STEP ? left : HOST_SPEND_STEP;
@@ -1304,5 +1312,6 @@ void host_spend(M68 *m, double cck, double access_every) {
         host_irq(m, H_PC);                                   /* a handler taken here advances the clock: its time counts */
     }
     H_CPU_PREV = h_abs();                                    /* 1.0.51: the original's time, not the CPU's work - not scaled */
+    H_SPEND_ON--;
 }
 #endif

@@ -34,7 +34,7 @@ ENGINE_API = ('engine_alloc', 'engine_init', 'engine_set_disk', 'engine_run', 'e
               'engine_dac', 'engine_keyboard', 'engine_picture', 'engine_aud_gain', 'engine_aud_limit_min',
               'engine_aud_mix', 'engine_aud_counts', 'engine_cop_seen', 'engine_cop_words',
               'engine_save', 'engine_saved', 'engine_save_data', 'engine_save_free', 'engine_load', 'engine_save_id',
-              'engine_load_disk')
+              'engine_load_disk', 'engine_fast_load', 'engine_loading', 'engine_disk_idle')
 
 
 def copy(dest):

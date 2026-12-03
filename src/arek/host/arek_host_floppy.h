@@ -46,7 +46,7 @@ typedef struct {
     int state; uint16_t dsklen, dsksync, datareg, incoming, adkcon, dmacon; int dregcnt, fifocnt; uint64_t fifo; uint32_t dskpt;
     double sync_t, acc, dma_done; long long next_m;
     int tcyl, tside, tvalid;
-    long words, syncs, bytes;
+    long words, syncs, bytes; uint64_t wsum;   /* wsum (1.18.0): a hash of every word and where it went - the same with and without fast loading */
     unsigned gen; int gen_on;              /* 1.4.0: the AHD_GEN[0] the model last saw */
 } HFloppy;
 static HFloppy HFL;
@@ -143,6 +143,7 @@ static void hfl_encode(int cyl, int side) {
 static int hfl_selected(const HFloppy *f) { return !(f->prb & 0x08); }
 static double hfl_speed(const HFloppy *f, double t) {
     double e = t - f->sw_t, s;
+    if (H_FASTLOAD) return f->motor ? 100.0 : 0.0;       /* 1.18.0: fast loading - at speed at once */
     if (f->motor) { s = f->sw_speed + 100.0 * e / HFL_START_CCK; return s > 100.0 ? 100.0 : s; }
     s = f->sw_speed - 100.0 * e / HFL_STOP_CCK; return s < 0.0 ? 0.0 : s;
 }
@@ -175,7 +176,7 @@ static void hfl_prb(uint8_t oldv, uint8_t newv, double t) {   /* 1.7.5: t = the 
             int moved = 0;
             if (newv & 2) { if (f->cyl > 0) { f->cyl--; moved = 1; } }
             else if (f->cyl < 83) { f->cyl++; moved = 1; }
-            if (moved) { f->step_done = t + HFL_SETTLE_CCK; f->last_step = t; }
+            if (moved) { f->step_done = t + (H_FASTLOAD ? 0.0 : HFL_SETTLE_CCK); f->last_step = t; }   /* 1.18.0: fast loading - no settle time */
         }
     }
     f->side = (newv & 4) ? 0 : 1;
@@ -217,7 +218,8 @@ static void hfl_dma(HFloppy *f, double t, long slot, int dry) {
     if (!(f->dsklen & 0x3fff) || f->state != 2 || f->fifocnt < 2) return;
     f->fifocnt -= 2; uint16_t w = (uint16_t)((f->fifo >> (8 * f->fifocnt)) & 0xffff);
     if (slot >= 0) { arek_bus_mark(arek_glue_bus(), (uint32_t)slot, AREK_BUS_DISK); arek_bus_at(arek_glue_bus(), (uint32_t)slot, AREK_BUS_AT_VAL | w); }   /* 1.5.0: the word for the floating bus */
-    if (!dry) { wr8_raw(f->dskpt, (uint32_t)(w >> 8)); wr8_raw(f->dskpt + 1, (uint32_t)(w & 0xff)); f->words++; }
+    if (!dry) { wr8_raw(f->dskpt, (uint32_t)(w >> 8)); wr8_raw(f->dskpt + 1, (uint32_t)(w & 0xff)); f->words++;
+                f->wsum = (f->wsum ^ (((uint64_t)f->dskpt << 16) | w)) * 0x100000001b3ull; H_DISK_LAST = H_FRAME0 + H_FRAME; }
     f->dskpt += 2;
     if (!(--f->dsklen & 0x3fff)) {
         if (!dry) { h_irq_mark(); H_INTREQ |= 0x0002; H_EVT_T = t; h_irq_mark(); }
@@ -250,6 +252,24 @@ static void hfl_run_to(HFloppy *f, double t, int dry) {
     }
 }
 static void hfl_run(double t) { hfl_run_to(&HFL, t, 0); }
+/* 1.18.0: fast loading. A DMA read that has just been started gets its words at once: the bytes pass the head and the
+ * words go to memory through the drive's own state machine (the sync word, the FIFO, the track's end with its index
+ * pulse) without waiting for the byte clock and the disk's DMA slots. The last HFL_FAST_TAIL words are left to the
+ * clock, so the block's end (DSKBLK) comes some 450 colour clocks behind the DSKLEN write - a loader that clears the
+ * request after it has started the read still finds it (the emulator's turbo drive waits 512). The head ends where the
+ * read left it. When nothing can come - no disk, the motor off, the drive not selected, a track without the sync
+ * word - the read stays with the drive's clock, as slow as it is on the machine. */
+#ifndef HFL_FAST_TAIL
+#define HFL_FAST_TAIL 4
+#endif
+static void hfl_fast(HFloppy *f, double t) {
+    if ((f->dmacon & 0x0210) != 0x0210 || !f->motor || !hfl_selected(f) || !AHD_IMG[0]) return;
+    long quiet = 0;                                       /* bytes since the last word */
+    while (f->state && (f->dsklen & 0x3fff) > HFL_FAST_TAIL && quiet < 3L * HFL_TRACK_MAX) {
+        hfl_byte(f, t, 0); quiet++;
+        while (f->state == 2 && f->fifocnt >= 2 && (f->dsklen & 0x3fff) > HFL_FAST_TAIL) { hfl_dma(f, t, -1, 0); quiet = 0; }
+    }
+}
 /* the slots the disk takes in the next colour clocks, marked in the map before the CPU's accesses reach them */
 static void hfl_ahead(double t, double span) {
     if (HFL.state == 0 || (HFL.dmacon & 0x0210) != 0x0210) return;
@@ -263,6 +283,7 @@ static void hfl_dsklen(uint16_t v) {
         if (!(f->dsklen & 0x3fff)) { h_irq_mark(); H_INTREQ |= 0x0002; H_EVT_T = h_abs(); h_irq_mark(); return; }
         if (old & v & 0x4000) { hfl_off(f); return; }               /* a write to the disk: not modelled */
         f->state = (f->adkcon & 0x0400) ? 1 : 2; f->fifo = 0; f->fifocnt = 0;
+        if (H_FASTLOAD) hfl_fast(f, h_acc_abs());       /* 1.18.0 */
     }
 }
 /* a CPU write to a custom register the controller has */

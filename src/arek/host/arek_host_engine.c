@@ -195,8 +195,10 @@ static volatile double E_BASE = 1; static volatile int E_BASE_PEND = 0;   /* 1.0
 static uint64_t G_AUDH = 1469598103934665603ULL; static long G_AUDS = 0; static int G_AUDHASH = 0;   /* 1.0.93: --audhash */
 static int E_SAVE_AT = -1; int engine_save(void);          /* 1.17.0: the native check's --save F - asked when F frames are done */
 static FILE *G_AUDOUT = 0;                                /* 1.0.93: --audout FILE - every sample, stereo int16 little-endian */
+static volatile int E_FAST_PEND = 0;                      /* 1.18.0: engine_fast_load - 1 on, 2 off, taken at a frame's start */
 static volatile int E_CPU_PEND = 0, E_DAC_PEND = 0, E_PIC_PEND = 0;   /* E_DAC_PEND: 1 = the Amiga's converter, 2 = the monitor; E_PIC_PEND: 1 = picture on, 2 = off */
 static void e_frame_start(void) { e_apply_keys(); if (E_CPU_PEND) { H_CPU_NUM = E_CPU_PEND; E_CPU_PEND = 0; }
+    if (E_FAST_PEND) { H_FASTLOAD = E_FAST_PEND == 1; E_FAST_PEND = 0; }
     { int pend = __atomic_exchange_n(&E_GAIN_PEND, 0, __ATOMIC_SEQ_CST);   /* 1.0.93: the gains ramp across this frame */
       for (int c = 0; c < 8; c++) if (pend & (1 << c)) ara_gain_to(c, E_GAIN[c][0], E_GAIN[c][1]); }
     { uint64_t pend = __atomic_exchange_n(&E_MIX_PEND, 0, __ATOMIC_SEQ_CST);   /* 1.0.93: the mixer's groups */
@@ -514,6 +516,31 @@ API int engine_peek8(uint32_t a) { if (a < MEMSZ) return MEM[a];
 /* 1.0.51: the CPU's speed from the next frame's start on - n sixteenths of the 68000's time per instruction (16 = the
  * original, 8 = twice as fast; 2 to 16). Deterministic by frame: the page sets it between frames, as a key. */
 API int engine_cpu_speed(int n) { if (n < 2 || n > 16) return -1; E_CPU_PEND = n; return 0; }
+/* 1.18.0: fast loading. engine_fast_load(1): from the next frame the drive needs no time to speed up, to settle or
+ * to pass a track under the head (arek_host_floppy.h hfl_fast) and a replaced loader spends none (host_spend) - the
+ * game's own work on what it read stays, and a page runs that without the clock (wb-takt's turbo) while
+ * engine_loading() says so: bit 0 the drive's motor runs, 1 a disk read is under way, 2 a word came from the disk in
+ * the last 50 frames, 3 a replaced routine spends the original's time, 4 the project says so (ENGINE_LOADING, a
+ * function of its own: a level being set up behind the last read). The motor alone is no sign of loading - a game may
+ * leave it running at a prompt. engine_disk_idle(): frames since the last word from the disk. */
+API void engine_fast_load(int on) { E_FAST_PEND = on ? 1 : 2; }
+#ifdef ENGINE_LOADING
+int ENGINE_LOADING(void);
+#endif
+API int engine_disk_idle(void) { long d = H_FRAME0 + H_FRAME - H_DISK_LAST; return d > 1000000 ? 1000000 : (int)d; }
+API int engine_loading(void) {
+    int r = 0;
+#ifdef HOST_FLOPPY
+    if (HFL.motor) r |= 1;
+    if (HFL.state) r |= 2;
+#endif
+    if (engine_disk_idle() <= 50) r |= 4;
+    if (H_SPEND_ON) r |= 8;
+#ifdef ENGINE_LOADING
+    if (ENGINE_LOADING()) r |= 16;
+#endif
+    return r;
+}
 API void engine_poke8(uint32_t a, int v) { if (a < MEMSZ) MEM[a] = (uint8_t)v;
 #if SLOWSZ
     else if (a - SLOWBASE < SLOWSZ) SLOW[a - SLOWBASE] = (uint8_t)v;
@@ -547,7 +574,7 @@ int main(int argc, char **argv) {
     long len; uint8_t *st = rdall(argv[1], &len);
     int r = engine_init(st, (int)len);
     if (r) { fprintf(stderr, "engine_init %d\n", r); return 2; }
-    int nframes = atoi(argv[2]); E_KEYMODE = 1; const char *shot = 0, *dump = 0; G_HASHON = 1; int twice = 0;
+    int nframes = atoi(argv[2]); E_KEYMODE = 1; const char *shot = 0, *dump = 0; G_HASHON = 1; int twice = 0, disksum = 0;
 #ifndef ENGINE_THREAD
     G_ALLOW = nframes;
 #endif
@@ -557,6 +584,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--keyboard")) E_KBD = 1;   /* 1.0.66: --key events through the host's keyboard */
         else if (!strcmp(argv[i], "--key") && i + 1 < argc) { int code = 0, down = 1; sscanf(argv[++i], "%x:%d", &code, &down); engine_key(code, down); }   /* 1.0.43: a raw key event before the run (repeat) */
         else if (!strcmp(argv[i], "--twice")) twice = 1;       /* 1.0.43: the run, then a restart from the same state and the run again: two lines, the same hash */
+        else if (!strcmp(argv[i], "--fast-load")) { H_FASTLOAD = 1; disksum = 1; }   /* 1.18.0: engine_fast_load(1) from the first frame; the `disk` line */
+        else if (!strcmp(argv[i], "--disk-sum")) disksum = 1;   /* the `disk` line of a run with the drive's own time: words read and the hash of them and their places */
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) E_SAVE_AT = atoi(argv[++i]);   /* 1.17.0: engine_save when so many frames are done; behind the run the state is put back and the rest runs again: `first` and `again` must be the same line */
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
@@ -609,6 +638,9 @@ int main(int argc, char **argv) {
 #endif
     printf("frames %d frame %ld hash %s\n", G_DONE, G_DONE ? G_FR[(G_DONE - 1) % G_NFR].frame : -1L, engine_hash_hex());
     if (G_AUDHASH) printf("audio %ld samples hash %016llx limit %.4f\n", G_AUDS, (unsigned long long)G_AUDH, ARA_LIMIT_MIN);
+#ifdef HOST_FLOPPY
+    if (disksum) printf("disk words %ld sum %016llx idle %d loading %d\n", HFL.words, (unsigned long long)HFL.wsum, engine_disk_idle(), engine_loading());
+#endif
     if (G_AUDOUT) fclose(G_AUDOUT);
     if (shot) { FILE *f = fopen(shot, "wb"); if (f) { fwrite(ARD_RGB, 1, sizeof ARD_RGB, f); fclose(f); } }
     if (dump) { FILE *f = fopen(dump, "wb"); if (f) { fwrite(MEM, 1, MEMSZ, f); fclose(f); } }

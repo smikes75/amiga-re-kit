@@ -42,7 +42,7 @@ def run_js(body):
 
 def test_files_and_versions():
     assert 'wb-pagesim.js' in web.FILES
-    assert run_js('[P.VERSION, T.VERSION]') == ['1.1', '1.7']
+    assert run_js('[P.VERSION, T.VERSION]') == ['1.1', '1.8']
 
 
 def test_the_clock_measures_how_late_a_frame_came():

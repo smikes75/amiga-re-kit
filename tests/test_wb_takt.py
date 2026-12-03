@@ -21,7 +21,7 @@ def js(expr):
 
 
 def test_lock_and_rate():
-    assert js('T.VERSION') == '1.7' and 'wb-takt.js' in web.FILES
+    assert js('T.VERSION') == '1.8' and 'wb-takt.js' in web.FILES
     assert js('[60, 100.3, 49.9, 150, 144, 200.5, 0].map((h) => T.lockOf(h, 50))') == [0, 2, 1, 3, 0, 4, 0]
     assert js('T.medianHz(Array(59).fill(16.7))') == 0 and abs(js('T.medianHz(Array(60).fill(16.667))') - 60) < 0.01
 
@@ -103,3 +103,22 @@ def test_pass_ignores_an_older_record():
     r = js("""(() => { const t = T.create({}); const a = [t.pass(1000), t.pass(1080), t.pass(1060), t.pass(1160)];
         const lens = t.lens.slice(); const b = t.pass(100); return [a, lens, b, t.lens.length, t.lastPass]; })()""")
     assert r == [[True, True, False, True], [80, 80], True, 0, 100]
+
+
+def test_turbo_runs_without_the_clock_and_hands_back_to_it():
+    """wb-takt 1.8 (kit 1.18.0, fast loading): tick(ts, done, paused, turbo) grants `turbo` frames beyond what is done
+    in every display frame, whatever the clock says; the first tick without it starts the clock anew - the permits go
+    back to what is done (allow(done)), then one game frame per 20 ms again."""
+    r = js("""(() => { const allowed = []; const t = T.create({ allow: (n) => allowed.push(n) }); let done = 0, ts = 1000; const out = [];
+        for (let i = 0; i < 3; i++) { const r = t.tick(ts, done, false); while (done < r.granted) { done++; t.stamp(done); } ts += 16.667; }
+        const before = done;
+        for (let i = 0; i < 4; i++) { const r = t.tick(ts, done, false, 12); out.push([r.granted - done, !!r.turbo]); done += 7; ts += 16.667; }   // the engine made 7 of the 12
+        const a0 = allowed.length;
+        const first = t.tick(ts, done, false, 0); const g1 = first.granted - done, back = allowed[a0];
+        for (let k = 0; k < 2; k++) { while (done < t.granted) { done++; t.stamp(done); } ts += 16.667; t.tick(ts, done, false); }
+        const paused = t.tick(ts, done, true, 12);
+        return { before, out, g1, back, turboAfter: !!first.turbo, lead: t.granted - done, pausedTurbo: !!paused.turbo, done }; })()""")
+    assert r['before'] == 3 and r['out'] == [[12, True]] * 4            # 12 beyond what is done, each display frame
+    assert r['back'] == 3 + 4 * 7 and not r['turboAfter']               # allow(done): the permits the game did not use are taken back
+    assert 1 <= r['g1'] <= 2 and 0 <= r['lead'] <= 2                    # ... and the clock grants a frame or two again
+    assert not r['pausedTurbo']                                         # a pause wins

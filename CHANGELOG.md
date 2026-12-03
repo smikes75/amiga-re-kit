@@ -7,6 +7,20 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.18.0 (2026-12-03)
+
+- Fast loading, for every game (the user's decision: loading is the one place where the original's time need not be
+  kept). `engine_fast_load(1)` / `--fast-load` / `HOST_FASTLOAD=1`: the drive of `-DHOST_FLOPPY=1` is at speed at
+  once, the head does not settle, and a DMA read gets its words at once through the drive's own state machine
+  (`hfl_fast`; the last 4 words by the clock, so DSKBLK comes ~450 colour clocks behind the DSKLEN write); a routine
+  replaced in C spends none of the original's time (`host_spend`). `engine_loading()` / `engine_disk_idle()` tell a
+  page when the game loads (the motor alone does not; `-DENGINE_LOADING=fn` for a project's own sign), and wb-takt
+  1.8 `tick(ts, done, paused, turbo)` runs those frames without the clock. Off by default: parity runs keep the
+  drive's time, and Tower Assault's boot has its old hash over 6 000 frames. Measured on that boot to its request
+  for disk 2: 3 059 -> 2 237 frames (the motor in 1 646 -> 824), the same 460 800 words, the same memory but the raw
+  track buffer, 8 bytes of counters and stack; unpaced in WebAssembly 10-12 times the game's speed in node.
+  docs/HOST.md "Fast loading". Also there: a page resets its scene behind `engine_load` (Tower Assault's page).
+
 ## 1.17.0 (2026-12-03)
 
 - The game's state as a block of bytes: `engine_save` / `engine_load` and `arek host engine --save-pc ADDR` (Alien

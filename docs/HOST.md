@@ -357,7 +357,10 @@ M._engine_allow(0); M._engine_run();                // engine_done() counts from
 What a page does behind a load: set its own settings again (`engine_picture`, `engine_dac`, the mixer, the CPU
 speed - they are state as they stood at the save), release the keys the visitor does not hold (a key held at the
 save is held in the game), and start its own frame bookkeeping anew (the frame numbers of `engine_done` restart;
-`engine_fr_frame` goes on). A request stays open until a save point comes: in a menu or a loader that never passes
+`engine_fr_frame` goes on). A page that draws through wb-scene calls `scene.reset()` (or makes a new Scene): the
+frames it holds are of another time, and a scene record's counters come back with the state - the map's atlas
+generation is the number the GPU copy already has, so without the reset the atlas is not sent again and the margins
+show tiles of the moment before the load (Tower Assault's page: black squares at the edges). A request stays open until a save point comes: in a menu or a loader that never passes
 one, `engine_saved()` stays 0 - give up with `engine_save_free()`.
 
 A project's own variables (its `--src` file, files its translation includes) are in the state without a line of
@@ -508,6 +511,46 @@ A game that reads the disk with its own loader (DSKLEN, DSKSYNC, its own MFM dec
 - limits: reading only, DF0 only, bytes read as 0 for 12 ms after a step; no IPF (flux timing, weak bits).
 
 Use it with `-DHOST_IPL_MODEL=1` (the E clock of the CIA accesses and the interrupt timing belong to the same measurement).
+
+### Fast loading (1.18.0)
+
+Loading is the one place where a rebuild does not keep the original's time (the user's decision of 2026-12-03: the
+wait for the drive is the annoying part of the machine). Everything above stays as it is for parity runs - fast
+loading is a switch on top, off by default:
+
+- `engine_fast_load(1)` (a page; from the next frame), `--fast-load` (the native check), `HOST_FASTLOAD=1` (the
+  environment of any native host program). With it the drive's motor is at speed at once, the head needs no time to
+  settle, and a DMA read gets its words **at once**: the bytes pass the head and the words go to memory through the
+  drive's own state machine - the sync word, the FIFO, the track's end with its index pulse - without waiting for
+  the byte clock and the disk's DMA slots (`hfl_fast`). The last 4 words (`HFL_FAST_TAIL`) are left to the clock, so
+  the block's end (DSKBLK) comes some 450 colour clocks behind the DSKLEN write: a loader that clears the request
+  after it started the read still finds it (the emulator's own turbo drive waits 512). The head ends where the read
+  left it. When nothing can come - no disk, the motor off, a track without the sync word - the read stays with the
+  drive's clock. A routine replaced in C spends none of the original's time (`host_spend` returns at once);
+- what stays is the game's own work on what it read (decoding the track, unpacking). A page runs that without the
+  clock: `takt.tick(ts, done, paused, turbo)` of wb-takt 1.8 grants `turbo` frames beyond what is done in every
+  display frame while the engine says it loads, with the picture off (`engine_picture(0)`) and the sound muted, and
+  shows the newest frame or a sign of its own; the first tick without `turbo` starts the clock anew and the page
+  resets its scene;
+- `engine_loading()`: bit 0 the drive's motor runs, 1 a disk read is under way, 2 a word came from the disk in the
+  last 50 frames, 3 a replaced routine spends the original's time, 4 the project says so (`-DENGINE_LOADING=fn`, a
+  function `int fn(void)` of the project's file: a level being set up behind the last read). The motor alone is no
+  sign of loading - games leave it running at a prompt: a page asks `engine_loading() & ~1`. `engine_disk_idle()`
+  gives the frames since the last word for a page with a threshold of its own.
+
+The picture, the sound and the frame numbers of a run with fast loading are not the original's; what the game has
+in memory when the load is over is. Measured on Tower Assault's boot (the project's sources, loader state and
+disks, read-only; the kit session's scratch builds; no input, to the game's request for disk 2): with the drive's
+time 3 059 frames, the motor running in 1 646 of them (949 of those a read under way, 275 the head settling, 63
+waiting for a sync word; the rest the loader's own decoding); with fast loading 2 237 frames, the motor in 824 - the
+same 460 800 words read, and of the 1 MB of memory 11 775 bytes differ: the track buffer (12.8 KB of raw MFM, read
+from another place of the track's turn), 8 bytes of counters and two stretches of stack. Unpaced in WebAssembly
+(node, the threaded build): 327 frames a second with the picture, 527 without, 599 with fast loading - 6.5, 10.5 and
+12 times the game's 50; a browser's thread computes a frame about three times slower. With the switch off the
+boot's 6 000 frames have the hash they had before the change.
+
+Not measured: a loader that needs the track's time itself (a copy protection that measures a track's length, a
+read by polling DSKBYTR - that one keeps the drive's clock); the original Shadow of the Beast III disks; a write.
 
 ## Input lines: by the frame number or as the emulator takes them
 

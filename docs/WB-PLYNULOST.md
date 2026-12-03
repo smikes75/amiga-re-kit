@@ -206,6 +206,10 @@ display's clock with the picture 30 ms behind and the camera and objects interpo
 Extracted from Alien Breed II (PACE, pump, loopIn) and Superfrog (main.js, worker.js); the page owns the engine and
 gives `allow(n)`, the module gives the permits, the times and the pairs:
 
+- `takt.tick(ts, done, paused, turbo)` (1.8, kit 1.18.0: fast loading) with `turbo > 0` grants that many frames
+  beyond `done` whatever the clock says and returns `turbo: true` - the page asks for it while `engine_loading() & ~1`,
+  shows the newest frame only, and resets its scene at the first tick without it, where the clock starts anew
+  (docs/HOST.md "Fast loading").
 - `takt.tick(ts, done, paused)` every display frame: measures the display (median of the last intervals), locks on
   a k x 50 Hz display (within 0.6 Hz: exactly one game frame per k display frames; `lock: 'auto' | 'on' | 'off'`),
   grants game frames up to now + one frame and at most `ahead` (2) beyond what the engine has done - the clock
