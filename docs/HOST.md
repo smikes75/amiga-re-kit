@@ -664,6 +664,12 @@ changes nothing and is not made). Tower Assault's sound handler clears AUD3VOL w
 $33FC (the prefetched next opcode) and 0 four colour clocks later; the host wrote one 0 and 75 frames of the scenario
 set's sound went apart. V02: 1573 of 1573 sound frames (1572 before). tests/data/clr_wo.s: clr.w / clr.b / st of
 AUD0VOL and clr.w COLOR00 give vAmiga's two writes ($303C, then 0 or $FFFF 4 colour clocks later). Translate again.
+In a CIA the read is made too (1.13.5, Shadow of the Beast III KIT-GAP G11): it is an access of its own with its own
+wait for the E clock, so `st (a5)` / `clr.b (a5)` on a CIA register take 16 clocks more than a `tst.b (a5)` (the write
+behind a read and a prefetch always waits 12) and the byte lands that much later. The game's loader deselects the
+drive with `st (a5)` on CIA-B's PRB; with the write 6 colour clocks early one byte of the disk less had passed under
+the head, and every read behind it ran 56 colour clocks late - DSKBLK a line off in a quarter of them. A read of the
+ICR by such an instruction clears it, as on the machine.
 
 The boot from the disks (1.7.5, the rest of ABTA KIT-GAP G7), measured on Tower Assault instruction by instruction
 against vAmiga from the loader's entry (frame 844) to the game:

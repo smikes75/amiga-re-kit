@@ -7,6 +7,19 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.13.5 (2026-12-03)
+
+- clr and Scc on a CIA register read before they write (Shadow of the Beast III, KIT-GAP G11). The 68000 reads the
+  operand, prefetches, then writes; the runtime made that read only in custom registers. In a CIA it is an access
+  with its own wait for the E clock: `st (a5)` on CIA-B's PRB is 34 clocks, the host's was 22 and its byte landed 6
+  colour clocks early. The game's loader takes the drive's select off with it - a byte of the disk passed under the
+  head before the original's write and not before the host's, every later word of a track came 56 colour clocks
+  late, and DSKBLK a line off in a quarter of the reads (the game a frame ahead from frame 4943 on). With the read:
+  the instructions around it at the original's clocks, all 44 reads of the boot with their first and last word in
+  the original's slot (24 before), and the 21 reads from the game's start with DSKLEN and the DSKBLK loop's exit at
+  the original's clock (3 a line off before). A read of the ICR by such an instruction clears it, as on the
+  machine. Translate again.
+
 ## 1.13.4 (2026-12-03)
 
 - A privileged instruction in user mode takes its exception (Shadow of the Beast III, KIT-GAP G10). The game's

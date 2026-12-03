@@ -492,10 +492,19 @@ static void wr32(uint32_t a, uint32_t v) { wr16(a, v >> 16); wr16(a + 2, v); }
 /* 1.7.4 (ABTA KIT-GAP G17): clr and Scc read their operand before they write it (Moira: readOp, prefetch, writeOp). In a
  * custom register that read has an effect - a write-only one takes the word on the bus (peekCustomFaulty16; Tower
  * Assault's clr.w AUD3VOL: $33FC, the prefetched next opcode, then 0 four colour clocks later): read there, as the
- * 68000 does. Elsewhere the read changes nothing and is not made. */
-static inline void rmw_read8(uint32_t a) { a = ADDR24(a); if (CUSTOM(a) || custom_mirror(a)) (void)rd8(a); }
-static inline void rmw_read16(uint32_t a) { a = ADDR24(a); if (CUSTOM(a) || custom_mirror(a)) (void)rd16(a); }
-static inline void rmw_read32(uint32_t a) { a = ADDR24(a); if (CUSTOM(a) || custom_mirror(a)) { (void)rd16(a); (void)rd16(a + 2); } }
+ * 68000 does. Elsewhere the read changes nothing and is not made.
+ * 1.13.5 (Shadow of the Beast III, KIT-GAP G11): in a CIA it is an access of its own with its own wait for the E clock -
+ * `st (a5)` on CIA-B's PRB (the game's loader takes the drive's select off with it) is 34 clocks, not 22, and the byte
+ * lands 6 colour clocks later: the drive was deselected a byte of the disk early, every later read came 56 colour
+ * clocks late and DSKBLK a line off in a quarter of them. A read of the ICR clears it, as on the machine. */
+#ifdef CIA_HOOK
+#define RMW_CIA(a) CIA(a)
+#else
+#define RMW_CIA(a) 0                   /* no CIA model: $BFxxxx is memory like any other */
+#endif
+static inline void rmw_read8(uint32_t a) { a = ADDR24(a); if (CUSTOM(a) || custom_mirror(a) || RMW_CIA(a)) (void)rd8(a); }
+static inline void rmw_read16(uint32_t a) { a = ADDR24(a); if (CUSTOM(a) || custom_mirror(a) || RMW_CIA(a)) (void)rd16(a); }
+static inline void rmw_read32(uint32_t a) { a = ADDR24(a); if (CUSTOM(a) || custom_mirror(a) || RMW_CIA(a)) { (void)rd16(a); (void)rd16(a + 2); } }
 
 /* Blitter v rezimu oblasti: A/B/C -> D podle minterm tabulky (BLTCON0 bity 7-0),
    posun A o ASH a B o BSH, prvni a posledni slovo radku maskovane AFWM/ALWM,
