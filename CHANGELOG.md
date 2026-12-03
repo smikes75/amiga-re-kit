@@ -7,6 +7,16 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.13.1 (2026-12-03)
+
+- A chain of `jmp (An)` resolved at run time runs in a loop (Shadow of the Beast III, KIT-GAP G7). A `jmp (An)`
+  at a `--dynamic` site was `call_addr(m, An); return;`. The game's unpacker reads its bits as a coroutine
+  (`lea back(pc),a4 ; jmp (a5)` and back with `jmp (a4)`): flat only where the C compiler makes a jump of the
+  call - clang -O2 for a native host does, WebAssembly does not, and the engine's page overflowed the browser's
+  stack five seconds into a world. A routine with such a jump is generated as a body and an entry: the body leaves
+  the target and returns, the entry runs the targets one after another; an entry reached from such a loop runs its
+  body only. The clocks, the bus rows and every other routine's text are as before. Translate again.
+
 ## 1.13.0 (2026-12-03)
 
 - The scene recorder follows a ring that moves sideways, and takes a hint for a ring the window does not show

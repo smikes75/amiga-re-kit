@@ -838,6 +838,20 @@ static void unknown_call(uint32_t a) { fprintf(stderr, "unknown routine %06x\n",
     if (RET_PC != NO_RET && RET_SP == m->a[7]) { if (RET_PC != (ret)) return; RET_PC = NO_RET; } \
     else { RET_PC = NO_RET; if (m->a[7] > (sp0)) return; if (m->a[7] == (sp0) - 4 && RD32_RAW((sp0) - 4) == (ret)) m->a[7] = (sp0); } } while (0)
 void call_addr(M68 *m, uint32_t a);
+/* 1.13.1 (Shadow of the Beast III, KIT-GAP G7): `jmp (An)` at a --dynamic site was `call_addr(m, An); return;` - a call
+   the C compiler may or may not turn into a jump. The game's unpacker reads its bits as a coroutine (lea back(pc),a4 ;
+   jmp (a5) ... jmp (a4)): clang -O2 for a native host makes tail calls of it and the chain stays flat; in WebAssembly
+   every hop is a frame, and a file's worth of bits overflowed the browser's stack. A routine with such a jump is two
+   functions now: its body, which leaves the target in JMP_T and returns (JMP_TO), and its entry, which runs the
+   targets one after another (JMP_RUN). An entry reached from such a loop - JMP_LOOP is its own address - runs its body
+   only and hands the next target back to the loop: the chain's depth is one loop, however long it is. */
+static uint32_t JMP_T = 0, JMP_LOOP = 0;
+static int JMP_PEND = 0;
+#define JMP_TO(t) do { JMP_T = (t); JMP_PEND = 1; return; } while (0)
+#define JMP_RUN(body, entry) do { \
+    if (JMP_LOOP == (entry)) { JMP_LOOP = 0; body(m); } \
+    else { body(m); \
+        while (JMP_PEND) { uint32_t t_ = ADDR24(JMP_T); JMP_PEND = 0; JMP_LOOP = t_; call_addr(m, t_); JMP_LOOP = 0; } } } while (0)
 /* 1.0.24: an rts that does not return to the C caller - the routine pushed a target (pea X / move.l X,-(a7)) or
    replaced its return address, and the 68000 jumps to the long at (a7). The target runs through call_addr; when it
    returns without having popped the routine's own return address (a7 still at or below e0), the chain goes on at the
@@ -1011,6 +1025,7 @@ class Gen:
         self.tab_insns = {}                              # pc -> Insn of every translated instruction
         self.smc_rows = {}                               # (pc, bytes) -> (site, Insn): the other contents of rewritten places (Flow.smc)
         self.profile = profile and not flow.lib          # the profile lives in the main runtime
+        self.jumps = False                               # 1.13.1: the routine being generated has a run-time jmp (jump_entry)
         self.cover = cover and not flow.lib              # so does the coverage bitmap
         self.cover_in_tick = cover_in_tick and timing    # the mark rides in TICK: no extra lines in the body
         self.cov_pcs = {}                                # entry -> [instruction addresses translated]
@@ -1392,7 +1407,9 @@ class Gen:
         order = sorted(ins)
         idx = {a: k for k, a in enumerate(order)}
         self.emit('/* vstup $%06x, %d instrukci z grafu toku */' % (entry, len(ins)))
+        head = len(self.out)
         self.emit('%s(M68 *m) {' % self.func_head(entry))
+        self.jumps = False
         self.routine_head(entry, [ins[a] for a in order])
         if order and order[0] != entry:
             self.emit('    goto L%06x;' % entry)
@@ -1416,6 +1433,7 @@ class Gen:
                     self.emit('    goto L%06x;' % i.end)
         self.emit('    return;')
         self.emit('}')
+        self.jump_entry(entry, head)
         self.emit()
 
     def _insns(self, start, end):
@@ -1427,7 +1445,9 @@ class Gen:
 
     def gen_func(self, start, end, entry):
         self.emit('/* $%06x - $%06x, vstup $%06x */' % (start, end, entry))
+        head = len(self.out)
         self.emit('%s(M68 *m) {' % self.func_head(entry))
+        self.jumps = False
         self.cur = entry
         self.routine_head(entry, self._insns(start, end))
         if entry != start:
@@ -1447,7 +1467,22 @@ class Gen:
             addr = ins.end
         self.emit('    return;')
         self.emit('}')
+        self.jump_entry(entry, head)
         self.emit()
+
+    def jump_entry(self, entry, head):
+        """1.13.1: the routine just generated has a `jmp (An)` resolved at run time (JMP_TO): what was generated is its
+        body, and its entry runs the chain of targets in a loop (JMP_RUN in the runtime) - no C frame a hop."""
+        if not self.jumps:
+            return
+        name = self.flow.fname(entry)
+        if self.profile:                                  # the profile's entry is there: the loop inside its count
+            k = next(k for k in range(head, len(self.out)) if self.out[k].startswith('void %s(M68 *m) { prof_enter(' % name))
+            self.out[k] = self.out[k].replace('%s_body(m);' % name, 'JMP_RUN(%s_body, 0x%xu);' % (name, entry))
+            return
+        k = next(k for k in range(head, len(self.out)) if self.out[k] == 'void %s(M68 *m) {' % name)
+        self.out[k] = 'static void %s_j(M68 *m) {' % name
+        self.emit('void %s(M68 *m) { JMP_RUN(%s_j, 0x%xu); }' % (name, name, entry))
 
     def insn(self, i, start, end, ins=None):
         """The lines of instruction i: its TICK and its body - at a rewritten place (Flow.smc) one block per content,
@@ -1862,7 +1897,8 @@ class Gen:
                 return L
             mode = getattr(i.ea, 'mode', None)
             if i.addr in self.flow.dynamic and mode not in FLOW_MODES:
-                L.append('call_addr(m, %s); return;' % i.ea.addr)
+                L.append('JMP_TO(%s);' % i.ea.addr)        # 1.13.1: the routine's entry goes on there (jump_entry), no call from here
+                self.jumps = True
                 return L
             if i.addr in self.flow.jtabs:
                 return L + self.jump_table(i, lambda t, pre='': pre + '%s(m); return;' % self.flow.fname(t),

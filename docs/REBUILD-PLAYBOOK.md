@@ -118,7 +118,9 @@ found every module of Turrican II (its `tools/modules.py`, 160 lines):
    immediates, `bra.w` slot tables); `arek recomp --auto-soft --refusals ref.json` drops the ones that lead into data.
 4. A refusal's frontiers decide the next try: `jmp $T(pc,dN)` with `bra.w` slots at T → `--jtab`; the same with inline
    code after the slots → `--indirect SITE=T,T+4,...` (one `--indirect` with all tables - a repeated switch replaced the
-   previous one); `jsr/jmp (aN)` or `(d,aN,dN)` → `--dynamic SITE`; a table whose slot 0 is unused (`jmp $T(pc,d0)` with
+   previous one); `jsr/jmp (aN)` or `(d,aN,dN)` → `--dynamic SITE` (1.13.1: a `jmp` there is run by a loop in
+   the routine's entry - a coroutine of such jumps, an unpacker's bit reader, needs no tail calls of the C compiler,
+   which WebAssembly does not make); a table whose slot 0 is unused (`jmp $T(pc,d0)` with
    d0 >= 4) → the slots from T + 4; a routine that still refuses → `bad`.
 5. The host is linked; an undefined `_f_XXXXXX` is a resident routine a module calls that the main translation lacks →
    a root of the main translation, rebuilt, linked again (a loop of at most a few rounds).
