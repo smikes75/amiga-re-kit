@@ -377,6 +377,13 @@ API uint16_t *engine_pix(void) { return &ARD_PIX[0][0]; }   /* 12-bit colours, A
 API int engine_pix_w(void) { return ARD_WIDTH; }
 API int engine_pix_h(void) { return ARD_LINES; }
 API int engine_led(void) { return H_LED_OFF < 0 ? -1 : !H_LED_OFF; }
+/* 1.16.3 (Shadow of the Beast III, KIT-GAP G18): a copy of chip RAM (len bytes from 0) made at the frame's end gets the Copper
+ * list's words back as the Copper read them in that frame (a word the CPU changed after its fetch is a frame early in the
+ * copy); returns how many words that were. In the engine's own thread at the frame's end - ENGINE_FRAME_RECORD - or while the
+ * engine is parked: the record is the running frame's. engine_cop_words: the words the Copper fetched (and those lost to a
+ * full record: more than ARD_COPSEEN). */
+API int engine_cop_seen(uint8_t *copy, int len) { return copy && len > 0 ? ard_cop_restore(copy, (uint32_t)len) : 0; }
+API int engine_cop_words(void) { return ARD_CS_N + (int)ARD_CS_LOST; }
 API double engine_frame_no(void) { return (double)(H_FRAME0 + H_FRAME); }
 API int engine_peek8(uint32_t a) { if (a < MEMSZ) return MEM[a];
 #if SLOWSZ

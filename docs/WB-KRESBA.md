@@ -116,6 +116,26 @@ game.terrain = (wy, x0, w, out) => {...};            // the ground; with layers 
   stays theirs); a per-row priority between a layer and the objects (the game's BPLCON2 by line) is the record's order -
   split a layer by rows if a game needs both.
 
+## The Copper's words of the frame (kit 1.16.3)
+
+A page that draws frame n from a copy of memory made at the END of frame n (the palette of every row, the sprite
+bands' positions - whatever it reads off the Copper list) runs the list as it stands then. A word the CPU changed
+AFTER the Copper had read it in that frame belongs to frame n + 1: Shadow of the Beast III rewrites three colour
+words of its list on line 145 that the Copper took on line 38, and its picture from the state showed a creature's
+new colours one frame before the engine's (389 pixels, 2 frames in 320; KIT-GAP G18). The display model keeps every
+word the Copper fetched in the frame with the value it read:
+
+```c
+int n = ard_cop_restore(copy, len);      // in ENGINE_FRAME_RECORD, after the copy of chip RAM was made: the list as the Copper saw it
+int k = ard_cop_seen(addr, val, max);    // or the list of (address, value read) of the words memory no longer holds
+```
+
+`engine_cop_seen(copy, len)` is the same from the page's side - only while the engine is parked or in a coroutine
+build (the record is the running frame's, the engine's thread resets it at the next frame's first fetch).
+`engine_cop_words()` says how many words the frame's Copper fetched (the record holds `ARD_COPSEEN` = 32 768). A word
+fetched more than once in a frame and changed between two fetches comes with its last value. The engine's own picture
+and the parity are not touched: the model only remembers what it read.
+
 ## Checks
 
 - `tests/test_wb_kresba.py`: at a whole camera, alpha 1 and whole device pixels the drawing is wb-scene's reference

@@ -7,6 +7,19 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.16.3 (2026-12-03)
+
+- The Copper's words as it read them in a frame (Shadow of the Beast III, KIT-GAP G18). A page that draws frame n
+  from a copy of memory made at the frame's end runs the Copper list as it stands then; a word the CPU changed after
+  the Copper's fetch is a frame early there. The game rewrites three colour words of its list on line 145 that the
+  Copper took on line 38: the picture from the state had a creature's new colours a frame before the engine's (389
+  and 33 pixels, the game's agent's measurement). The display model now keeps every word the Copper fetched in the
+  frame with its value: `ard_cop_restore(copy, len)` puts them back into such a copy, `ard_cop_seen()` lists the words
+  memory no longer holds, `engine_cop_seen` / `engine_cop_words` for a page. Measured on the game's walk over the
+  bridge (470 frames from its state, the kit's scratch host): 8 frames have such words - 11703 and 11727 with the
+  three words the agent named ($E8C, $E90, $E94), four more with the same three, two with ten (a zone's colours);
+  4 662 words fetched a frame. The picture and the parity are untouched.
+
 ## 1.16.2 (2026-12-03)
 
 - `objects[].ground` (wb-scene 2.21; Shadow of the Beast III, KIT-GAP G17, second half): an object that is with the

@@ -179,7 +179,47 @@ static void ard_reset(void) {
     memset(ARD_HR, 0, sizeof ARD_HR); ARD_NEXT = 0; ARD_LAST = 311; ARD_CDANG = -1; ARD_VFLOP = -1;
 }
 static int ard_dma(uint16_t bits);
+/* 1.16.3 (Shadow of the Beast III, KIT-GAP G18): the words the Copper fetched in this frame, in the order of the fetches,
+ * each with the value it read. A page that draws a frame from a copy of memory made at the frame's END runs the list
+ * as it stands then - a word the CPU (or the blitter) changed AFTER the Copper had read it is a frame early there: the
+ * game rewrites three colours of its list on line 145 that the Copper took on line 38, and the picture from the state
+ * showed the new colours one frame before the engine's (389 pixels). ard_cop_restore() puts the frame's own words back
+ * into such a copy; ard_cop_seen() lists them. Valid from the frame's end (h_frame_done_cb, ENGINE_FRAME_RECORD) to the
+ * next frame's first fetch. A word read more than once in a frame and changed between two reads has the value of its
+ * last read. */
+#ifndef ARD_COPSEEN
+#define ARD_COPSEEN 32768
+#endif
+static uint32_t ARD_CS_A[ARD_COPSEEN]; static uint16_t ARD_CS_V[ARD_COPSEEN]; static int ARD_CS_N = 0; static long ARD_CS_LOST = 0;
+static inline uint16_t ard_cop_rd(uint32_t a) {
+    uint16_t w = ard_rd(a);
+    if (ARD_CS_N < ARD_COPSEEN) { ARD_CS_A[ARD_CS_N] = a & 0x1ffffe; ARD_CS_V[ARD_CS_N++] = w; } else ARD_CS_LOST++;
+    return w;
+}
+/* the fetched words that memory no longer holds: up to max (address, the value the Copper read), a word once (its last
+ * read); returns how many there are (also when max is smaller) */
+static int ard_cop_seen(uint32_t *addr, uint16_t *val, int max) {
+    int n = 0;
+    for (int i = ARD_CS_N - 1; i >= 0; i--) {
+        uint32_t a = ARD_CS_A[i]; if (ard_rd(a) == ARD_CS_V[i]) continue;
+        int dup = 0; for (int j = i + 1; j < ARD_CS_N && !dup; j++) dup = ARD_CS_A[j] == a;   /* a later read of the word decides */
+        if (dup) continue;
+        if (n < max) { addr[n] = a; val[n] = ARD_CS_V[i]; }
+        n++;
+    }
+    return n;
+}
+/* a copy of chip RAM (len bytes from address 0) as this frame's Copper saw its list: the words it read are written over
+ * what the copy holds now; returns how many words that changed */
+static int ard_cop_restore(uint8_t *copy, uint32_t len) {
+    int n = 0;
+    for (int i = 0; i < ARD_CS_N; i++) { uint32_t a = ARD_CS_A[i]; if (a + 1 >= len) continue;
+        uint16_t cur = (uint16_t)((copy[a] << 8) | copy[a + 1]);
+        if (cur != ARD_CS_V[i]) { copy[a] = (uint8_t)(ARD_CS_V[i] >> 8); copy[a + 1] = (uint8_t)ARD_CS_V[i]; n++; } }
+    return n;
+}
 static void ard_frame_start(void) {
+    ARD_CS_N = 0; ARD_CS_LOST = 0;                     /* 1.16.3: a new frame's fetches */
     ARD_COP.pc = ARD_LC[0] & 0x1ffffe; ARD_COP.st = 1; ARD_COP.next = 2; ARD_COP.skip = 0; ARD_COP.skipcmd = 0;   /* COP_VBLANK: the fetch at cycle 2 */
     ARD_COP.act = ard_dma(0x0280); ARD_COP.list = 0;   /* 1.7.5: vAmiga's activeInThisFrame - Copper DMA at COP_VBLANK (a COP1LC written behind the frame's end does not move it) */
     ARD_NEXT = 0;                                      /* the sprites keep their state: Agnus forces VSTOP on line 25 */
@@ -218,11 +258,11 @@ static void ard_copper(int v, int c, int busy) {
     case 9: ARD_COP.st = 1; break;                     /* awake in a free even cycle: the fetch two cycles later */
     case 1:                                            /* FETCH: the first word */
         ARD_COP.act = 1;
-        ARD_COP.w1 = ard_rd(ARD_COP.pc); ARD_COP.pc += 2;
+        ARD_COP.w1 = ard_cop_rd(ARD_COP.pc); ARD_COP.pc += 2;
         if (ARD_COP.skipcmd) { ARD_COP.skip = ard_compare(v, c); ARD_COP.skipcmd = 0; }
         ARD_COP.st = (ARD_COP.w1 & 1) ? 3 : 2; break;
     case 2: {                                          /* MOVE: the second word, the write */
-        uint16_t w2 = ard_rd(ARD_COP.pc); ARD_COP.pc += 2; ARD_COP.st = 1;
+        uint16_t w2 = ard_cop_rd(ARD_COP.pc); ARD_COP.pc += 2; ARD_COP.st = 1;
         uint32_t off = ARD_COP.w1 & 0x1fe;
         if (off < 0x040 || (off < 0x080 && ARD_CDANG == 0)) { ARD_COP.st = 0; return; }   /* 1.0.47: an illegal MOVE stops the Copper for the frame (as the bus model) */
         if (ARD_COP.skip) { ARD_COP.skip = 0; break; }
@@ -230,7 +270,7 @@ static void ard_copper(int v, int c, int busy) {
         else ard_write(off, w2);
         break; }
     case 3: {                                          /* WAIT_OR_SKIP: the second word */
-        uint16_t w1 = ARD_COP.w1, w2 = ard_rd(ARD_COP.pc); ARD_COP.pc += 2;
+        uint16_t w1 = ARD_COP.w1, w2 = ard_cop_rd(ARD_COP.pc); ARD_COP.pc += 2;
         if (w1 == 0xffff && w2 == 0xfffe) { ARD_COP.st = 0; return; }
         ARD_COP.wv = w1 >> 8; ARD_COP.wh = w1 & 0xfe; ARD_COP.vm = ((w2 >> 8) & 0x7f) | 0x80; ARD_COP.hm = w2 & 0xfe;
         ARD_COP.st = (w2 & 1) ? 7 : 4; break; }
