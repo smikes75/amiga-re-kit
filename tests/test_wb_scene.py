@@ -24,7 +24,7 @@ def js(expr):
 
 
 def test_version_and_files():
-    assert js('S.VERSION') == '2.19' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
+    assert js('S.VERSION') == '2.20' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
 
 
 def test_view_camera_inside_the_limits():
@@ -780,3 +780,32 @@ def test_an_objects_lead_composes_it_nearer_to_now():
             out.push([x(a, 1) - x(b, 1), Math.abs(x(a, 2) - x(c, 2)) + Math.abs(y(a, 2) - y(c, 2)), x(c, 1) - x(b, 1)]); }
         return { lead: Math.max(...out.map((v) => Math.abs(v[0]))), other: Math.max(...out.map((v) => Math.abs(v[1]))), apart: Math.max(...out.map((v) => Math.abs(v[2]))) }; })()""" % RHYTHM)
     assert r['lead'] < 1e-9 and r['other'] < 1e-9 and r['apart'] > 1, r
+
+
+def test_layers_have_a_camera_of_their_own():
+    """2.20 (Shadow of the Beast III: sky bands of multiplexed sprites at 1/2 - 1/10 of the camera's speed, a floor in bands
+    faster than it): rec.layers - any number of layers, each composed as back is: its own camera between the frames (fractions
+    kept), the short way round a wrapped axis, no interpolation across a jump, the margins less; the record's order and flags
+    are kept; a layer the older frame does not have stands at the newer frame's place."""
+    body = """(() => { const a = mk(1, 0, [0, 0], 0), b = mk(2, 20, [8, 0], 0);
+        a.objects = []; b.objects = []; a.sprites = []; b.sprites = [];
+        a.layers = [{ id: 'clouds', cam: [10, -5], w: 64, h: 23, wrap: 'x' }, { id: 'hills', cam: [62.5, 0], w: 64, h: 29, wrap: 'x', band: [12, 20] },
+                    { id: 'far', cam: [0, 0] }];
+        b.layers = [{ id: 'hills', cam: [0.5, 0], w: 64, h: 29, wrap: 'x', band: [12, 20] }, { id: 'clouds', cam: [14, -5], w: 64, h: 23, wrap: 'x' },
+                    { id: 'floor', cam: [100, 7], band: [26, 32], over: true, cut: true }, { id: 'far', cam: [300, 0] }];
+        const c = S.compose([a, b], %s, { S: 2, extX: %s, extY: %s }, %s, null);
+        return { n: c.layers.length, ids: c.layers.map((l) => l.id), cams: c.layers.map((l) => l.cam), d: c.layers.map((l) => l.d), bands: c.layers.map((l) => l.band),
+                 over: c.layers.map((l) => l.over), cut: c.layers.map((l) => l.cut), wrap: c.layers.map((l) => l.wrap), same: c.layers[0].rec === b.layers[0],
+                 none: S.compose([mk(1, 0, [0, 0], 0)], 0, { S: 1 }, {}, null).layers, back: c.back }; })()"""
+    r = js(with_mk(body % (10, 0, 0, '{}')))                                             # half way between the frames
+    assert r['n'] == 4 and r['ids'] == ['hills', 'clouds', 'floor', 'far'] and r['same'] and r['none'] is None and r['back'] is None
+    # hills: 62.5 -> 0.5 is +2 the short way round 64 (not -62): half way 63.5; clouds 10 -> 14: 12; floor is new: at its place;
+    # far jumped 300 px: shown at the new place, not half way
+    assert r['cams'] == [[-0.5, 0], [12, -5], [100, 7], [300, 0]]
+    assert r['bands'] == [[12, 20], None, [26, 32], None] and r['over'] == [False, False, True, False] and r['cut'] == [False, False, True, False]
+    assert r['wrap'] == [[True, False], [True, False], [False, False], [False, False]]
+    assert r['d'] == [[-1, 0], [24, -10], [200, 14], [600, 0]]                           # whole device pixels (floor) for a page that wants them
+    r = js(with_mk(body % (20, 3, 2, '{}')))                                             # at frame B, margins 3 / 2: the layers' pixel at the VIEW's top-left
+    assert r['cams'] == [[-2.5, -2], [11, -7], [97, 5], [297, -2]]
+    r = js(with_mk(body % (0, 0, 0, '{}')))                                              # at frame A
+    assert r['cams'][1] == [10, -5] and r['cams'][0] == [-1.5, 0] and r['cams'][2] == [100, 7]

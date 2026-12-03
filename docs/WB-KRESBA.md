@@ -36,6 +36,7 @@ const game = {
                                    // the game builds at run time read from RAM); null = the composition's own pixels
   skip(ob), behind(ob), op(ob),    // not drawn / behind the foreground / 1 shadow, 2 flash (shadowColour, flashColour)
   after(ob, put),                  // extras after the object at its anchor (SWIV's rotor disc)
+  layer(L, ly, x0, w, out) {...},  // 1.3: the pixels of a layer with a camera of its own (see below)
   indices(tidx, v), ground(ctx, v), top(ctx, v),   // stage hooks: stamps into the terrain, water over it, overlays
 };
 const { pos, ms } = K.paint(ctx, scene.compose(ts, view), S, game, { blend: true, subpixel: true, soft: 1 });
@@ -75,11 +76,57 @@ presenter.present({ source: ctx.canvas, rect: [0, 0, W, H] });
 - Still approximate without `palScreen`: an object drawn off the game-row grid takes one palette row per image row (the
   reference splits it by device row) - SWIV draws so, no change.
 
+## 1.3 (kit 1.15.0): layers with a camera of their own
+
+Shadow of the Beast III (its `docs/VRSTVY.md`, measured by the game's agent) is the first game that is not one ground
+with objects: a dual playfield (the tile map in playfield 2 with the camera, the objects blitted into playfield 1), six
+bands of sprites the Copper multiplexes across the line at 1/2, 1/4, 1/6 and 1/10 of the camera's speed and fixed
+vertically, a COLOR00 gradient of 179 lines fixed on the screen, and in one world a floor of five bands of playfield 2
+that move 1 to 3.5 times the camera. `wb-scene` 2.20 takes `rec.layers` and gives each layer's camera at display time
+(`c.layers`); `wb-kresba` 1.3 draws them:
+
+```js
+rec.layers = [                                       // bottom up
+  { id: 'clouds', cam: [x, -0],  w: 176, h: 23, wrap: 'x', idx, origin: [0, 0] },   // a picture of its own that repeats; its row 0 on window row 0
+  { id: 'hills',  cam: [x, 0],   band: [82, 111] },                                  // pixels from game.layer on window rows 82-110
+  { id: 'floor3', cam: [x, y],   band: [159, 164], over: true, cut: true },          // above the ground, and instead of it on its rows
+];
+game.layer = (L, ly, x0, w, out) => {...};           // palette indices of layer L's row ly, columns x0 .. x0 + w - 1; 255 = nothing
+game.terrain = (wy, x0, w, out) => {...};            // the ground; with layers an index 255 is a HOLE
+```
+
+- **`cam`** is the layer's own pixel shown at the window's top-left in that frame. Give the fraction: a band at a quarter of
+  the camera's speed moves half a pixel a frame - whole positions (0, 0, 1, 1, 2 ...) interpolate as a hold and a jump, the
+  game's own counter with its remainder, or the camera times the ratio, as an even motion. `wrap` (+ `w`, `h`, the
+  period) makes the interpolation take the short way round; a jump (wb-scene's `jumpMax`) is not interpolated across.
+- **The order**, bottom up: colour 0 of every row (the Copper's background), the layers that are not `over` in the record's
+  order, the ground with its holes, `game.ground`, the layers that are `over`, the objects, the sprites, `game.top`.
+- **`band`** = window rows `[y0, y1)` the layer shows on, fixed on the screen. Without it the layer shows wherever it has
+  pixels (a picture that does not wrap vertically is its own band).
+- **`cut`**: the ground is not drawn on the layer's band - a floor band shows other columns of the map there, and through
+  ITS holes the layers under the ground, not the ground.
+- **The palette**: a layer's pixels take the palette row of the screen row they land on (with or without `palAnchor:
+  'screen'`); the ground and the objects as before.
+- **A fraction**: with `blend` a layer (and a ground with holes) at a fraction is the sum of its whole-pixel copies weighted
+  by the fraction, made in a canvas of its own before it goes over what is under - drawn one over the other, the first
+  copy would win wherever the second has a hole.
+- `opt.holes` makes the ground's 255 a hole without any layer (colour 0 of the row shows). Without layers and without
+  the option the drawing is 1.2's, call for call.
+- Not in 1.3: `WBSCENE.reference` and the GPU path do not draw `layers` (they are the chips' picture taken apart; `back`
+  stays theirs); a per-row priority between a layer and the objects (the game's BPLCON2 by line) is the record's order -
+  split a layer by rows if a game needs both.
+
 ## Checks
 
 - `tests/test_wb_kresba.py`: at a whole camera, alpha 1 and whole device pixels the drawing is wb-scene's reference
   picture pixel for pixel (Chromium), also with margins, two sprites (one on the screen) and the window layer (1.1), with `palAnchor: 'screen'` between two frames (1.2); the shadow and flash colours of the row, the cover, the extras with the object's
   rows, a fractional camera on y and on x (each device pixel the mean of its two rows / columns).
+- 1.3: `test_layers_with_a_camera_of_their_own` - three layers (a picture that repeats, pixels from `game.layer` on a band,
+  a floor band over the ground with `cut`) and a ground with holes against a composition worked out in the test from the
+  rules, every pixel: whole cameras with margins, without `blend`, with the screen's palette rows, half way between two
+  frames (a layer on half a game pixel); a layer at a quarter of a pixel and the view at a quarter on both axes as the
+  mean of the whole-pixel pictures (within 2 of 255). `tests/test_wb_scene.py`: the layers' cameras (the short way round,
+  a jump, a layer the older frame lacks, the margins).
 - SWIV (kit session, its page read-only): every 10th paint of its `sw_draw.js` painted again by `wb-kresba.js` with an
   adapter made of `sw_draw`'s own rules - the numbers are in the CHANGELOG of 1.0.87.
 

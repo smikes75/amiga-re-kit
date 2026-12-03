@@ -1,4 +1,4 @@
-// wb-scene.js 2.19 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
+// wb-scene.js 2.20 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
 // after Superfrog's switch - KIT-GAPS 40-43: screen-fixed sprites, the means over the interpolated camera, a layer of
 // drawings without identity, a guard for a pass that never changes, one timebase; 1.2 kit 0.9.2 - KIT-GAPS 44-46: no
 // interpolation across a jump, sprites[].id, camMean for both axes; 1.3 kit 0.9.3 - objects[].ox/oy, the drawing's offset
@@ -59,6 +59,9 @@
 // -2..+1 rows against the HUD as the view's camera moved against the window and the HUD shimmered): band row - the window's top
 // in the band (palScreen when given, else extY), clamped to the palette's rows - on both paths. The ground and everything
 // that moves with it keep the world row's palette.
+// 2.20 kit 1.15.0 - rec.layers (Shadow of the Beast III: sky bands of multiplexed sprites at 1/2 - 1/10 of the camera's speed, a
+// floor in bands faster than it, a dual playfield): any number of layers with a camera of their own, composed as back is (c.layers);
+// wb-kresba draws them. back, reference() and the GPU path are unchanged.
 // 2.14 kit 1.0.75 - objMean: an object's world position as the mean over its passes (SWIV: the game's own uneven steps)
 // 2.13 kit 1.0.68 - passTime and rec.next (SWIV: a pass computed every 2 frames and shown after 3, 1, 3, 1 frames - an object's even
 // steps came out as a double step and a stand): the objects' passes on the axis of the game's computation, and the pass the game
@@ -102,6 +105,18 @@
 //                                        index, with the window's palette rows; window.or (optional) = Uint8Array(w*h) of bits
 //                                        ORed onto what shows through a hole (stars ORed with the background: the index 0 when
 //                                        nothing shows), below window.over
+//     layers: [{ id, cam, w, h, wrap, band, over, cut, idx, origin }],   2.20, optional: any number of layers, each with a camera
+//                                        of its own (Shadow of the Beast III: sprite bands at 1/2 - 1/10 of the camera, a floor in
+//                                        bands faster than it). id = the layer's identity across the frames; cam = [x, y] ITS
+//                                        pixel shown at the window's top-left in this frame, fractions allowed (a game that keeps
+//                                        a fraction, or camera x ratio, gives it - whole steps every other frame interpolate as
+//                                        a hold and a jump); wrap + w, h as back's (the short way round a period); band = [y0, y1]
+//                                        window rows it shows on (fixed on the screen; default all); over = above the ground
+//                                        (default under it, in its holes); cut = the ground is not drawn on its band; idx + origin
+//                                        as back's picture, or no idx: the page's adapter gives the pixels (wb-kresba game.layer).
+//                                        compose() gives every layer's camera at display time (c.layers, as back's: the same pair
+//                                        and fraction or camMean's window, less the view's margins). They are DRAWN by wb-kresba
+//                                        (the drawing from the game's state); reference() and the GPU path draw back only
 //     map: { gen, atlas, nslots, dirty, cols, rows, cells, origin },   optional, for the margins: atlas = Uint8Array(nslots*256)
 //                                        16 x 16 tiles (32 per atlas row, 512 x 512 texture), gen changes when the atlas is
 //                                        rebuilt, dirty = Uint16Array of slots changed since the last frame (null = none),
@@ -190,7 +205,7 @@
 // Pure functions (Node too): lerp, clampCam, windowMean, pairById, fnv1a, x17, reference. No game data.
 'use strict';
 const WBSCENE = (() => {
-    const VERSION = '2.19';
+    const VERSION = '2.20';
     const lerp = (a, b, f) => a + (b - a) * f;
 
     /** The camera of a view extX / extY wider than the window, inside the game's limits: the game's camera minus the
@@ -392,6 +407,7 @@ const WBSCENE = (() => {
         });
         const sub = subOf(vcam, view.S || 1, o);
         return { A, B, f, OA, OB, of, cam: vcam, spriteCam, gcam, win, winAt: winOrigin(B), winRows: winRowsOf(B.window), map: B.map || null, limits: lim, objs, sprs, hud: B.hud || null, back: backOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped),
+                 layers: layersOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped),   // 2.20
                  W: win.w + 2 * ext.x, H: win.h + 2 * ext.y, S: view.S || 1, ext, fixed: o.fixedAxis || null, n: B.n, sub,
                  palScreen: o.palAnchor === 'screen' ? Math.round(gcam[1] - vcam[1]) : null };   // 2.3 (KIT-GAP 27): the band row of the game's screen row 0
     }
@@ -399,20 +415,29 @@ const WBSCENE = (() => {
      *  and fraction, or camMean's window), on a wrapped axis the short way round, less the view's margins - and in whole
      *  device pixels: floor(cam * S), or under subpixel round(cam * S - the playfield's fraction), since the picture it is
      *  drawn into is shifted by that fraction afterwards (the background within half a device pixel). */
-    function backOf(frames, A, B, f, tv, o, ext, S, sub, jumped) {
-        const bk = B.back; if (!bk) return null;
+    function backOf(frames, A, B, f, tv, o, ext, S, sub, jumped) { return layerAt((fr) => fr.back, frames, A, B, f, tv, o, ext, S, sub, jumped); }
+    /** 2.20: a layer with a camera of its own at display time; of(fr) = the layer's record in frame fr (back, or layers[] by id). */
+    function layerAt(of, frames, A, B, f, tv, o, ext, S, sub, jumped) {
+        const bk = of(B); if (!bk) return null;
         const wrap = wrapOf(bk.wrap);
-        const near = (fr, i) => { const v = fr.back ? fr.back.cam[i] : bk.cam[i]; if (!wrap[i]) return v; const per = i ? bk.h : bk.w, d = ((v - bk.cam[i]) % per + per) % per; return bk.cam[i] + (d > per / 2 ? d - per : d); };
+        const near = (fr, i) => { const l = of(fr), v = l ? l.cam[i] : bk.cam[i]; if (!wrap[i]) return v; const per = i ? bk.h : bk.w, d = ((v - bk.cam[i]) % per + per) % per; return bk.cam[i] + (d > per / 2 ? d - per : d); };
         let bc;
         if (o.camMean && o.camMean.tau > 0) {
             const sh = { shape: o.camMean.shape || 'box', step: o.camMean.step }, nb = (fr) => [near(fr, 0), near(fr, 1)];
-            const run = runOf(frames, B, (u, v) => jumped(u.cam, v.cam) || (!!u.back && !!v.back && jumped(nb(u), nb(v))));   // 2.6
+            const run = runOf(frames, B, (u, v) => jumped(u.cam, v.cam) || (!!of(u) && !!of(v) && jumped(nb(u), nb(v))));   // 2.6
             bc = [windowMean(run, tv, o.camMean.tau, (fr) => near(fr, 0), sh), windowMean(run, tv, o.camMean.tau, (fr) => near(fr, 1), sh)];
         }
-        else { const fa = A.back ? [near(A, 0), near(A, 1)] : null, from = fa && !jumped(fa, bk.cam) ? fa : bk.cam; bc = [lerp(from[0], bk.cam[0], f), lerp(from[1], bk.cam[1], f)]; }
+        else { const fa = of(A) ? [near(A, 0), near(A, 1)] : null, from = fa && !jumped(fa, bk.cam) ? fa : bk.cam; bc = [lerp(from[0], bk.cam[0], f), lerp(from[1], bk.cam[1], f)]; }
         bc = [bc[0] - ext.x, bc[1] - ext.y];
         const d = sub ? [Math.round(bc[0] * S - sub.w[0] / 256), Math.round(bc[1] * S - sub.w[1] / 256)] : [Math.floor(bc[0] * S), Math.floor(bc[1] * S)];
         return { rec: bk, cam: bc, d, origin: bk.origin || bk.cam, wrap };
+    }
+    /** 2.20 (Shadow of the Beast III): rec.layers - every layer of frame B at display time, in the record's order (the page
+     *  draws them bottom up): { id, rec, cam (its pixel at the view's top-left, fractions), d, origin, wrap, band, over, cut }. */
+    function layersOf(frames, A, B, f, tv, o, ext, S, sub, jumped) {
+        if (!B.layers || !B.layers.length) return null;
+        const pick = (id) => (fr) => { const ls = fr.layers; if (ls) for (let i = 0; i < ls.length; i++) if (ls[i].id === id) return ls[i]; return null; };
+        return B.layers.map((L) => Object.assign(layerAt(pick(L.id), frames, A, B, f, tv, o, ext, S, sub, jumped), { id: L.id, band: L.band || null, over: !!L.over, cut: !!L.cut }));
     }
     function wrapOf(wr) { return [wr === true || wr === 'x' || wr === 'xy', wr === true || wr === 'y' || wr === 'xy']; }
     /** The back layer's index at its game pixel (gx, gy), 255 outside a picture that does not wrap. */

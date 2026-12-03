@@ -7,6 +7,24 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.15.0 (2026-12-03)
+
+- Layers with a camera of their own for Enhanced (Shadow of the Beast III; the game's `docs/VRSTVY.md`). The scene
+  knew one ground and one background layer under it (Xenon 2's `back`); this game is a tile map in playfield 2,
+  objects in playfield 1, six bands of sprites the Copper multiplexes at 1/2 - 1/10 of the camera's speed, a COLOR00
+  gradient fixed on the screen and a floor in five bands faster than the camera. `wb-scene` 2.20: `rec.layers` - any
+  number of layers, each composed as `back` is (its camera between the frames with its fraction, the short way round
+  a period, not across a jump, less the margins) into `c.layers`. `wb-kresba` 1.3 draws them from the game's state:
+  colour 0 of every row, the layers under the ground bottom up, the ground with HOLES (index 255, a dual
+  playfield's colour 0), the layers that are `over`, then the objects; `band` = the window rows a layer shows on,
+  `cut` takes the ground off them; a layer's pixels from its record's picture or from `game.layer`; a fraction as
+  the weighted sum of whole-pixel copies. Without layers the drawing is 1.2's. Measured on the game's world 3 from
+  its state (the kit's copy, a scratch adapter: the ground from the map and the tiles, three layers from the sprite
+  data - a fixed one, the clouds at 1/2, the hills at 1/4 - the row's colour 0 from the Copper list), painted by the
+  module in Chromium against the original's picture: six frames standing and walking (camera 16 800 - 17 068), the
+  52 window rows of the layers, 14 976 pixels a frame - none differs at scale 1 and 2. Not in it: `reference()` and
+  the GPU path keep `back` only.
+
 ## 1.14.0 (2026-12-03)
 
 - The Reflections run-length stream that stands alone (Shadow of the Beast III, KIT-GAP G15). The game's file

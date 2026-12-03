@@ -65,7 +65,7 @@ def test_version_and_files():
         pytest.skip('no node')
     r = subprocess.run([node, '-e', "const K = require(%s); console.log(JSON.stringify([K.VERSION, typeof K.create, K.usedOf(new Uint8Array([1, 255, 3]))]))"
                         % json.dumps(str(WEB / 'wb-kresba.js'))], capture_output=True, text=True, check=True)
-    assert json.loads(r.stdout) == ['1.2', 'function', 10] and 'wb-kresba.js' in web.FILES
+    assert json.loads(r.stdout) == ['1.3', 'function', 10] and 'wb-kresba.js' in web.FILES
 
 
 def test_kresba_is_the_reference_and_its_colours_cover_and_blend():
@@ -215,3 +215,124 @@ def test_kresba_1_2_pal_anchor_screen_is_the_reference():
     assert s['blend'] == 0 and s['plain'] == 0, s                # screen rows: the terrain by device row, the objects and the sprite by the rows they are on
     assert out['world']['bad'] == 0 and out['world']['palScreen'] is None, out['world']   # world rows (1.1): the terrain unchanged
     assert out['differ'] > 0, out                                  # the two anchors really colour differently here
+
+
+PAGE13 = r"""
+(() => {
+  // 1.3 (Shadow of the Beast III): layers with a camera of their own under and over a ground with holes - against a composition
+  // worked out here pixel by pixel from the rules (not by the module): colour 0 of the row, the layers that are not `over` bottom
+  // up, the ground (not on a `cut` band), the layers that are `over`, each with the palette of its screen row
+  const W = 48, H = 32, CX = 20, CY = 100, S = 2, EX = 8, EY = 4;
+  let seed = 13; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+  const pal = new Uint8Array(H * 32 * 4);   // every row its own colours, colour 0 a gradient
+  for (let r = 0; r < H; r++) for (let c = 0; c < 32; c++) { const q = (r * 32 + c) * 4; pal[q] = (c * 8 + r * 3) & 255; pal[q + 1] = (r * 7 + c) & 255; pal[q + 2] = (c * 5 + 40 + r) & 255; pal[q + 3] = 255; }
+  const ground = (wx, wy) => { const x = wx - CX, y = wy - CY; if (x < 0 || x >= W || y < 0 || y >= H) return 255; return ((x >> 2) + (y >> 2)) % 3 === 0 ? 255 : 1 + ((x * 7 + y * 3) % 7); };   // holes in blocks of 4
+  const terrain = (wy, x0, w, out) => { let any = false; for (let i = 0; i < w; i++) { out[i] = ground(x0 + i, wy); if (out[i] !== 255) any = true; } return any; };
+  const clouds = new Uint8Array(16 * 6); for (let i = 0; i < clouds.length; i++) clouds[i] = rnd() < 0.4 ? 255 : 16 + Math.floor(rnd() * 8);
+  const hills = (x, y) => { const p = ((x % 8) + 8) % 8; return y < 12 || y >= 20 ? 255 : p < (y - 11) ? 24 + (p & 3) : 255; };   // a period of 8, rows 12-19 of the layer
+  const floor = (x, y) => ((x + y) % 5 === 0 ? 255 : 8 + (((x >> 1) + y) % 6));
+  const layerPix = (L, ly, x0, w, out) => { const f = L.id === 'hills' ? hills : L.id === 'floor' ? floor : null; if (!f) return false; for (let i = 0; i < w; i++) out[i] = f(x0 + i, ly); return true; };
+  const frame = (t, cam, lc) => ({ n: t + 1, t, cam, limits: { x0: -1000, x1: 1000, y0: 0, y1: 1000 }, window: { w: W, h: H, idx: new Uint8Array(W * H).fill(255), pal }, objects: [], sprites: [],
+    layers: [{ id: 'clouds', cam: [lc[0], -5], w: 16, h: 6, idx: clouds, origin: [0, 0], wrap: 'x' },           // its row 0 on window row 5
+             { id: 'hills', cam: [lc[1], 0], band: [12, 20] },
+             { id: 'floor', cam: [lc[2], 3], band: [26, 32], over: true, cut: true }] });
+  const K = WBKRESBA.create(document), cv = document.createElement('canvas');
+  const draw = (c, opt) => { cv.width = Math.round(c.W * S); cv.height = Math.round(c.H * S); const g = cv.getContext('2d'); K.paint(g, c, S, { terrain, layer: layerPix }, Object.assign({ subpixel: false }, opt)); return g.getImageData(0, 0, cv.width, cv.height).data; };
+  // the rules, for cameras on whole DEVICE pixels: a view's device pixel (dx, dy) -> [r, g, b]; a camera's game px at it = floor((d + cam * S) / S)
+  const want = (c, dx, dy) => { const wr = (dy >> 1) - EY, row = Math.min(Math.max(wr, 0), H - 1), col = (ix) => Array.from(pal.slice((row * 32 + ix) * 4, (row * 32 + ix) * 4 + 3));
+    const gp = (cam, d) => Math.floor((d + Math.round(cam * S)) / S);
+    const lay = (L) => { if (L.band && (wr < L.band[0] || wr >= L.band[1])) return 255; const x = gp(L.cam[0], dx), y = gp(L.cam[1], dy);
+      if (L.id === 'clouds') return y < 0 || y >= 6 ? 255 : clouds[y * 16 + (((x % 16) + 16) % 16)]; return L.id === 'hills' ? hills(x, y) : floor(x, y); };
+    let out = col(0);
+    for (const L of c.layers) if (!L.over) { const ix = lay(L); if (ix !== 255) out = col(ix); }
+    const cut = c.layers.some((L) => L.cut && wr >= L.band[0] && wr < L.band[1]);
+    if (!cut) { const ix = ground(gp(c.cam[0], dx), gp(c.cam[1], dy)); if (ix !== 255) out = col(ix); }
+    for (const L of c.layers) if (L.over) { const ix = lay(L); if (ix !== 255) out = col(ix); }
+    return out; };
+  const cmp = (c, px) => { let bad = 0, first = null; for (let dy = 0; dy < c.H * S; dy++) for (let dx = 0; dx < c.W * S; dx++) { const w = want(c, dx, dy), o = (dy * c.W * S + dx) * 4;
+      if (px[o] !== w[0] || px[o + 1] !== w[1] || px[o + 2] !== w[2] || px[o + 3] !== 255) { bad++; if (!first) first = [dx, dy, Array.from(px.slice(o, o + 4)), w]; } } return { bad, first, n: c.W * S * c.H * S }; };
+  const at = (px, c, dx, dy) => Array.from(px.slice((dy * c.W * S + dx) * 4, (dy * c.W * S + dx) * 4 + 3));
+  const out = {};
+  // 1. whole cameras, margins: every pixel by the rules
+  const c1 = WBSCENE.compose([frame(0, [CX, CY], [3, 5, 40])], 0, { S, extX: EX, extY: EY }, {}, null);
+  const p1 = draw(c1); out.whole = cmp(c1, p1); out.cams = c1.layers.map((L) => L.cam);
+  // what each part adds (the counts of view pixels that show it by the rules): all of them are there
+  const count = (f) => { let n = 0; for (let gy = 0; gy < c1.H; gy++) for (let gx = 0; gx < c1.W; gx++) if (f(gx, gy)) n++; return n; };
+  out.parts = { clouds: count((gx, gy) => gy - EY >= 5 && gy - EY < 11 && clouds[(gy - EY - 5) * 16 + ((((3 - EX + gx) % 16) + 16) % 16)] !== 255 && ground(c1.cam[0] + gx, c1.cam[1] + gy) === 255),
+                hills: count((gx, gy) => gy - EY >= 12 && gy - EY < 20 && hills(c1.layers[1].cam[0] + gx, c1.layers[1].cam[1] + gy) !== 255 && ground(c1.cam[0] + gx, c1.cam[1] + gy) === 255),
+                floor: count((gx, gy) => gy - EY >= 26 && floor(c1.layers[2].cam[0] + gx, c1.layers[2].cam[1] + gy) !== 255) };
+  // 2. the same without blend, and with the screen's palette rows (palAnchor 'screen')
+  out.noblend = cmp(c1, draw(c1, { blend: false })).bad;
+  const c2 = WBSCENE.compose([frame(0, [CX, CY], [3, 5, 40])], 0, { S, extX: EX, extY: EY }, { palAnchor: 'screen' }, null);
+  out.screen = cmp(c2, draw(c2)).bad; out.palScreen = c2.palScreen;
+  // 3. between two frames: the camera 4 px on, the clouds 2, the hills 1, the floor 6 - at half time each is half way: the hills
+  //    half a game px = one device px (S = 2), every camera on whole device pixels
+  const fa = frame(0, [CX, CY], [3, 5, 40]), fb = frame(20, [CX + 4, CY], [5, 6, 46]);
+  const c3 = WBSCENE.compose([fa, fb], 10, { S, extX: EX, extY: EY }, { palAnchor: 'screen' }, null);
+  out.half = { cam: c3.cam, cams: c3.layers.map((L) => L.cam), bad: cmp(c3, draw(c3)).bad };
+  // 4. a layer at a fraction: the hills a quarter of a game px on (half a device px) - a device pixel is half its own colour and
+  //    half its right neighbour's, each over what is under THEM (a hole in one copy lets the clouds / the row's colour 0 through)
+  const c4 = WBSCENE.compose([frame(0, [CX, CY], [3, 5.25, 40])], 0, { S, extX: EX, extY: EY }, {}, null);
+  const p4 = draw(c4), c4a = WBSCENE.compose([frame(0, [CX, CY], [3, 5, 40])], 0, { S, extX: EX, extY: EY }, {}, null);
+  let worst = 0, mixed = 0;
+  // the hills' camera 5.25 game px = 10.5 device px: a device pixel is the mean of the pictures with the hills at 10 and at 11
+  // device px (cameras 5 and 5.5), each whole picture by the rules
+  const c4h = WBSCENE.compose([frame(0, [CX, CY], [3, 5.5, 40])], 0, { S, extX: EX, extY: EY }, {}, null);
+  for (let dy = (EY + 12) * 2; dy < (EY + 20) * 2; dy++) for (let dx = 0; dx < c4.W * S; dx++) { const a0 = want(c4a, dx, dy), b0 = want(c4h, dx, dy), g0 = at(p4, c4, dx, dy);
+      for (let i = 0; i < 3; i++) worst = Math.max(worst, Math.abs(g0[i] - (a0[i] + b0[i]) / 2));
+      if (a0[0] !== b0[0] || a0[1] !== b0[1]) mixed++; }
+  out.frac = { worst, mixed, cam: c4.layers[1].cam };
+  // 6. the VIEW at a fraction on both axes (a quarter of a game px = half a device px each way) with the screen's palette rows: the
+  //    ground with its holes is the mean of its four whole-device-pixel copies, the layers stand (their cameras are whole)
+  const c6 = WBSCENE.compose([frame(0, [CX, CY], [3, 5, 40])], 0, { S, extX: EX, extY: EY }, { palAnchor: 'screen' }, null), base = c6.cam.slice();
+  const at6 = (ox, oy) => Object.assign({}, c6, { cam: [base[0] + ox, base[1] + oy] }), q6 = [at6(0, 0), at6(0.5, 0), at6(0, 0.5), at6(0.5, 0.5)];
+  c6.cam = [base[0] + 0.25, base[1] + 0.25]; const p6 = draw(c6); let worst6 = 0, mixed6 = 0;
+  for (let dy = 0; dy < c6.H * S; dy++) for (let dx = 0; dx < c6.W * S; dx++) { const ws = q6.map((q) => want(q, dx, dy)), g = at(p6, c6, dx, dy);
+      for (let i = 0; i < 3; i++) worst6 = Math.max(worst6, Math.abs(g[i] - (ws[0][i] + ws[1][i] + ws[2][i] + ws[3][i]) / 4));
+      if (ws.some((w) => w[0] !== ws[0][0] || w[1] !== ws[0][1])) mixed6++; }
+  out.view = { worst: worst6, mixed: mixed6 };
+  // 5. a ground with holes and no layers (opt.holes): colour 0 of the row in the holes; without the option the old picture (index 255 & 31)
+  const plain = { n: 1, t: 0, cam: [CX, CY], limits: { x0: -1000, x1: 1000, y0: 0, y1: 1000 }, window: { w: W, h: H, idx: new Uint8Array(W * H).fill(255), pal }, objects: [], sprites: [] };
+  const c5 = WBSCENE.compose([plain], 0, { S, extX: 0, extY: 0 }, {}, null);
+  cv.width = W * S; cv.height = H * S; const g5 = cv.getContext('2d');
+  K.paint(g5, c5, S, { terrain }, { subpixel: false, holes: true }); const h1 = at(g5.getImageData(0, 0, W * S, H * S).data, c5, 0, 0);
+  K.paint(g5, c5, S, { terrain }, { subpixel: false }); const h0 = at(g5.getImageData(0, 0, W * S, H * S).data, c5, 0, 0);
+  out.holes = [h1, Array.from(pal.slice(0, 3)), h0, Array.from(pal.slice(31 * 4, 31 * 4 + 3)), c5.layers];
+  return out;
+})()
+"""
+
+
+def test_layers_with_a_camera_of_their_own():
+    """1.3 (kit 1.15.0, Shadow of the Beast III): the layers of wb-scene 2.20 drawn from the game's state - under the ground's
+    holes and over it, on their bands of screen rows, a floor band that takes the ground off its rows, the Copper's colour 0
+    under everything; every pixel against the rules at whole cameras (also with margins, without blend, with the screen's
+    palette rows, half way between two frames), a layer at a fraction as the mean of its two whole-pixel copies, the view at a
+    fraction on both axes as the mean of the ground's four."""
+    pytest.importorskip('playwright')
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as pw:
+            b = pw.chromium.launch()
+            p = b.new_page()
+            errs = []
+            p.on('pageerror', lambda e: errs.append(str(e)))
+            p.set_content('<!doctype html><html><body></body></html>')
+            p.add_script_tag(path=str(WEB / 'wb-scene.js'))
+            p.add_script_tag(path=str(WEB / 'wb-kresba.js'))
+            out = p.evaluate(PAGE13)
+            b.close()
+    except Exception as e:
+        if 'Executable doesn' in str(e) or 'playwright install' in str(e):
+            pytest.skip('no chromium for playwright')
+        raise
+    assert not errs, errs
+    assert out['whole']['bad'] == 0 and out['whole']['n'] == (48 + 16) * 2 * (32 + 8) * 2, out['whole']
+    assert out['cams'] == [[3 - 8, -5 - 4], [5 - 8, 0 - 4], [40 - 8, 3 - 4]]                 # the layers' pixel at the view's top-left
+    assert min(out['parts'].values()) > 40, out['parts']                                     # every layer shows somewhere
+    assert out['noblend'] == 0 and out['screen'] == 0 and out['palScreen'] == 4, out
+    assert out['half']['cam'] == [20 + 2 - 8, 100 - 4] and out['half']['cams'] == [[4 - 8, -9], [5.5 - 8, -4], [43 - 8, -1]] and out['half']['bad'] == 0, out['half']
+    assert out['frac']['worst'] <= 1.5 and out['frac']['mixed'] > 100 and out['frac']['cam'] == [5.25 - 8, -4], out['frac']
+    assert out['view']['worst'] <= 2 and out['view']['mixed'] > 1000, out['view']
+    h1, c0, h0, c31, none = out['holes']
+    assert h1 == c0 and h0 == c31 and none is None, out['holes']

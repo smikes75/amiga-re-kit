@@ -719,6 +719,13 @@ elsewhere than the composition (its own rounding), objs() should give where it d
 
 An object's id must be what holds for its life: the game's node and the part, not a flag the game toggles.
 
+**2.22 (kit 1.15.0, Shadow of the Beast III): layers (wb-scene 2.20).** `back` was one layer under the window with a camera of its
+own (Xenon 2). The game after it has six sprite bands at four speeds, a floor in five more and two playfields:
+`rec.layers = [{ id, cam, w, h, wrap, band, over, cut, idx, origin }]` - any number, each composed as `back` is (the same
+pair of frames and fraction or camMean's window, the short way round a wrapped axis, not across a jump, less the view's
+margins) into `c.layers`, in the record's order. They are drawn by `wb-kresba` 1.3 (docs/WB-KRESBA.md): Enhanced draws
+from the game's state, and `reference()` / the GPU path - the chips' picture taken apart - keep `back` only.
+
 ## I. The scene recorder (`arek_scene.h` + `wb-scenerec.js`, kit 1.0.77) - one hint instead of a recorder per game
 
 Until 1.0.77 every game wrote its own scene record for G: SWIV's `src/swiv_scene.c` (307 lines: its buffers, its node list,

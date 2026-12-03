@@ -1,4 +1,4 @@
-// wb-kresba.js 1.2 (kit 1.0.101) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
+// wb-kresba.js 1.3 (kit 1.15.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
 // (decision 2026-11-17: Enhanced = the exact translated logic + a renderer of its own; SWIV's web/sw_draw.js made general, docs/WB-KRESBA.md).
 // 1.1 (Turrican II KIT-GAP, kit 1.0.100): the view starts at c.cam (compose() gives the view's top-left; 1.0 took ext off it again,
 // so with margins the whole picture was ext px off - SWIV has none); the hardware sprites c.sprs are drawn as WBSCENE.reference
@@ -9,12 +9,24 @@
 // colours it: every device row by the palette of its SCREEN row (floor(dy * H / Hd) - palScreen + palTop) - the terrain row by
 // device row (one game row can span two screen rows at a fractional camera), the objects and sprites by the screen rows they are
 // drawn on. Without palScreen nothing changes (world rows of frame B, as 1.1).
+// 1.3 (Shadow of the Beast III, kit 1.15.0): layers with a camera of their own (wb-scene 2.20, c.layers) - sky bands at a fraction
+// of the camera's speed, a floor in bands faster than it. With layers (or opt.holes) the ground's index 255 is a HOLE: under it the
+// layers that are not `over`, bottom up in the record's order, and under those colour 0 of the row (the Copper's background
+// gradient); a layer with `over` lies above the ground and under the objects; `cut` takes the ground off the layer's band (a floor
+// band shows other columns of the map there, not the ground with something over it). A layer's pixels come from its record's
+// picture (idx, w, h, origin, wrap - as wb-scene's back) or from game.layer; they take the palette of the SCREEN rows they land
+// on; its camera may be a fraction on both axes (blend: the whole-pixel copies weighted, summed before they go over what is under).
 //   const K = WBKRESBA.create(document);                 // or any object with createElement('canvas') (an OffscreenCanvas shim)
 //   const r = K.paint(ctx, c, S, game, opt);             // c = scene.compose(...) of wb-scene, S = device px per game px
 // game (the game's adapter; everything optional but terrain):
 //   terrain(wy, x0, w, out) -> bool   palette indices (0..31) of world row wy, world columns x0 .. x0 + w - 1, into out (Uint8Array w);
 //                                     false = nothing there (drawn black). The game's own buffer where it drew into the ground
-//                                     (craters), its map elsewhere - the adapter decides.
+//                                     (craters), its map elsewhere - the adapter decides. 1.3: with layers or opt.holes an index
+//                                     255 is a hole (a dual playfield's colour 0), and false = a row of holes
+//   layer(L, ly, x0, w, out) -> bool  1.3: the pixels of layer L (the record's layer object: its id tells which) on ITS row ly,
+//                                     its columns x0 .. x0 + w - 1: palette indices, 255 = nothing; false = nothing on that row.
+//                                     Any coordinates may be asked for: a layer that repeats wraps them itself. Not called for a
+//                                     layer whose record holds a picture (idx)
 //   cover(wy, x0, w, out) -> bool     1 where the foreground covers world row wy (objects that are behind it are hidden there)
 //   frame(ob) -> { pix, w, h, ox, oy, key, used? } | null    the object's picture by its identity (graphics from the disk, a frame
 //                                     built at run time from RAM ...): indices, 255 transparent; null = the composition's own ob.idx
@@ -34,14 +46,15 @@
 //      window (false) - 1.1: 'over' = c.win.over (what the game drew that the state does not explain: a safety net, a transition
 //      grid, a boss without a hook) over the terrain where it is not 255; 'all' = c.win.idx (at window.origin, its rows) and then
 //      c.win.over, as WBSCENE.reference's playfield; both after game.indices and below the objects, not interpolated (frame B);
-//      sprites (true) - 1.1: draw c.sprs. Not drawn: c.back, c.win.or, c.hud.
+//      sprites (true) - 1.1: draw c.sprs; holes (false) - 1.3: the ground's index 255 is a hole also without layers.
+//      Not drawn: c.back, c.win.or, c.hud.
 // Returns { pos, ms }: pos = [id, x, y] where each object was really drawn (world px, its logical anchor - websmooth's objs),
 // ms = the paint's time (WBLONGRUN.drawMs). Palette: c.win.pal rows (RGBA) from c.win.palTop; an object with the ground takes the
 // rows of the world rows it covers, an object fixed on the screen the rows of its screen rows (wb-scene 2.19). The view is
 // c.W x c.H game px from c.cam (compose() gives the view's top-left, the window at ext inside it); a camera fraction on x and y.
 'use strict';
 (function (root) {
-    const VERSION = '1.2';
+    const VERSION = '1.3';
     const fnv = (a) => { let h = 0x811c9dc5; for (let i = 0; i < a.length; i++) h = Math.imul(h ^ a[i], 16777619); return h >>> 0; };
     const usedOf = (pix) => { let u = 0; for (let i = 0; i < pix.length; i++) if (pix[i] !== 255) u |= 1 << (pix[i] & 31); return u >>> 0; };
     function create(doc) {
@@ -78,16 +91,68 @@
         const dcv = [null, null], dimg = [null, null];
         // 1.2: the terrain at device rows for palScreen: row r shows the world row floor((r + cd) * VH / Hd) (cd = the camera in device rows,
         // as the reference's camd) coloured by the palette row of its screen row pr(r); rows with the same pair are copied
-        function devLayer(i, cd, cols, rows, Hd, VH, top, p32, pr) {
+        function devLayer(i, cd, cols, rows, Hd, VH, top, p32, pr, holes) {
             if (!dcv[i] || dcv[i].width !== cols || dcv[i].height !== Hd) { dcv[i] = canvas(cols, Hd); dimg[i] = dcv[i].getContext('2d').createImageData(cols, Hd); }
             const d32 = new Uint32Array(dimg[i].data.buffer); let lt = -1, lp = -1;
             for (let r = 0; r < Hd; r++) {
                 const tr = Math.min(Math.max(Math.floor((r + cd) * VH / Hd) - top, 0), rows - 1), q = pr(r), o0 = r * cols;
                 if (tr === lt && q === lp) { d32.copyWithin(o0, o0 - cols, o0); continue; }
                 lt = tr; lp = q; const q32 = q * 32, t0 = tr * cols;
-                for (let x = 0; x < cols; x++) d32[o0 + x] = p32[q32 + (tidx[t0 + x] & 31)];
+                if (holes) for (let x = 0; x < cols; x++) { const ix = tidx[t0 + x]; d32[o0 + x] = ix === 255 ? 0 : p32[q32 + (ix & 31)]; }   // 1.3
+                else for (let x = 0; x < cols; x++) d32[o0 + x] = p32[q32 + (tidx[t0 + x] & 31)];
             }
             dcv[i].getContext('2d').putImageData(dimg[i], 0, 0); return dcv[i];
+        }
+        // 1.3: weighted copies of a picture with transparent pixels. Drawn one over the other the first copy would win wherever the
+        // second is transparent; they are summed ('lighter', premultiplied) in a canvas of their own and that goes over what is
+        // under. draws = [canvas, sx, sy, sw, sh, dx, dy, dw, dh, weight] in the band's own rows (hh of them, put at device row y0),
+        // the weights as they are (a copy that is all holes is left out and takes its share with it); cuts = [[r0, r1]] rows of
+        // the band cleared before it is put
+        let acc = null, bgcv = null, bgimg = null, lrow = null;
+        const lcv = [], limg = [];
+        function mix(ctx, Wd, y0, hh, draws, cuts) {
+            draws = draws.filter((d) => d[0] && d[9] > 0.002); if (!draws.length || hh <= 0) return;
+            ctx.globalAlpha = 1;
+            if (draws.length === 1 && draws[0][9] > 0.998 && !(cuts && cuts.length)) { const d = draws[0]; ctx.drawImage(d[0], d[1], d[2], d[3], d[4], d[5], d[6] + y0, d[7], d[8]); return; }
+            if (!acc || acc.width !== Wd || acc.height < hh) acc = canvas(Wd, Math.max(hh, acc && acc.width === Wd ? acc.height : 0));
+            const g = acc.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; g.clearRect(0, 0, Wd, hh);
+            g.imageSmoothingEnabled = false; g.globalCompositeOperation = 'lighter';
+            for (const d of draws) { g.globalAlpha = Math.min(d[9], 1); g.drawImage(d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]); }
+            g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+            if (cuts) for (const cu of cuts) g.clearRect(0, cu[0], Wd, cu[1] - cu[0]);
+            ctx.drawImage(acc, 0, 0, Wd, hh, 0, y0, Wd, hh);
+        }
+        // 1.3: one layer on the view's device rows r0 .. r1 - 1. Device row r shows the layer's row floor((r + cd) * VH / Hd) (cd = its
+        // camera in device rows) with the palette of its screen row pr(r); a fraction of a device row / column = the next copy weighted
+        function layerOn(ctx, L, G, o, S, VW, VH, Wd, Hd, r0, r1, p32, pr) {
+            const hh = r1 - r0; if (hh <= 0) return;
+            const rec = L.rec, cols = VW + 2, lcx = L.cam[0], lcy = L.cam[1], left = Math.floor(lcx), fx = (lcx - left) * S;
+            const lx = o.blend ? Math.floor(fx) : Math.round(fx), ax = o.blend ? fx - lx : 0, cy = o.blend ? Math.floor(lcy * S) : Math.round(lcy * S), ay = o.blend ? lcy * S - cy : 0;
+            const org = L.origin || rec.origin || rec.cam;
+            const pic = rec.idx ? { w: rec.w, h: rec.h, ox: org[0], oy: org[1], wx: !!(L.wrap && L.wrap[0]), wy: !!(L.wrap && L.wrap[1]) } : null;
+            if (!pic && !G.layer) return;
+            if (!lrow || lrow.length < cols) lrow = new Uint8Array(cols);
+            const got = new Map();                                             // the layer's rows, asked for once each
+            const rowOf = (ly) => { let a = got.get(ly); if (a !== undefined) return a;
+                const out = lrow.subarray(0, cols); let ok = true;
+                if (pic) { let y = ly - pic.oy; if (pic.wy) y = ((y % pic.h) + pic.h) % pic.h;
+                    if (y < 0 || y >= pic.h) ok = false;
+                    else for (let i = 0; i < cols; i++) { let x = left + i - pic.ox; if (pic.wx) x = ((x % pic.w) + pic.w) % pic.w; out[i] = x >= 0 && x < pic.w ? rec.idx[y * pic.w + x] : 255; } }
+                else { out.fill(255); ok = !!G.layer(rec, ly, left, cols, out); }
+                a = ok ? out.slice() : null; got.set(ly, a); return a; };
+            const strip = (i, cd) => {
+                if (!lcv[i] || lcv[i].width !== cols || lcv[i].height !== hh) { lcv[i] = canvas(cols, hh); limg[i] = lcv[i].getContext('2d').createImageData(cols, hh); }
+                const d32 = new Uint32Array(limg[i].data.buffer); let any = false;
+                for (let r = r0; r < r1; r++) { const a = rowOf(Math.floor((r + cd) * VH / Hd)), o0 = (r - r0) * cols, q32 = pr(r) * 32;
+                    if (!a) { d32.fill(0, o0, o0 + cols); continue; }
+                    for (let x = 0; x < cols; x++) { const ix = a[x]; if (ix === 255) d32[o0 + x] = 0; else { d32[o0 + x] = p32[q32 + (ix & 31)]; any = true; } } }
+                if (!any) return null;
+                lcv[i].getContext('2d').putImageData(limg[i], 0, 0); return lcv[i]; };
+            const S0 = strip(0, cy), S1 = ay > 0.002 ? strip(1, cy + 1) : null;
+            const at = (cv, dx, wgt) => [cv, 0, 0, cols, hh, dx, 0, cols * S, hh, wgt];
+            const draws = [at(S0, -lx, (1 - ax) * (1 - ay)), at(S1, -lx, (1 - ax) * ay)];
+            if (ax > 0.002) draws.push(at(S0, -lx - 1, ax * (1 - ay)), at(S1, -lx - 1, ax * ay));
+            mix(ctx, Wd, r0, hh, draws);
         }
         // 1.1: the game's window picture into the terrain's indices (top / left = the terrain's world row / column 0): idx at
         // window.origin (default frame B's cam) with its rows, then over at frame B's cam - the world raster of frame B, as the reference
@@ -100,7 +165,8 @@
         }
         function paint(ctx, c, S, game, opt) {
             const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
-            const o = Object.assign({ blend: true, subpixel: true, soft: 0, window: false, sprites: true }, opt || {}), G = game || {};
+            const o = Object.assign({ blend: true, subpixel: true, soft: 0, window: false, sprites: true, holes: false }, opt || {}), G = game || {};
+            const Ls = c.layers || [], holes = Ls.length > 0 || !!o.holes;     // 1.3: layers with a camera of their own; the ground's 255 = a hole
             const ext = c.ext || { x: 0, y: 0 }, VW = c.W, VH = c.H, Wd = Math.round(VW * S), Hd = Math.round(VH * S), k = Math.max(1, Math.floor(S));
             const win = c.win, pal = win.pal, prow = pal.length / 128, palTop = win.palTop | 0, winY = c.B.cam[1];
             const p32 = new Uint32Array(pal.buffer, pal.byteOffset, pal.length / 4);
@@ -115,17 +181,39 @@
             const left = Math.floor(vx), top = Math.floor(vy), cols = VW + 2, rows = VH + 2;
             // the terrain: whole world rows / columns, coloured by the palette of their world row
             if (!tcv || tcv.width !== cols || tcv.height !== rows) { tcv = canvas(cols, rows); timg = tcv.getContext('2d').createImageData(cols, rows); tidx = new Uint8Array(cols * rows); trow = new Uint8Array(cols); }
-            for (let y = 0; y < rows; y++) { if (G.terrain && G.terrain(top + y, left, cols, trow)) tidx.set(trow, y * cols); else tidx.fill(0, y * cols, (y + 1) * cols); }
-            const v = { S, k, top, left, rows, cols, vx, vy, ext, VW, VH, palRow, pal, p32, tidx, timg, c };
+            for (let y = 0; y < rows; y++) { if (G.terrain && G.terrain(top + y, left, cols, trow)) tidx.set(trow, y * cols); else tidx.fill(holes ? 255 : 0, y * cols, (y + 1) * cols); }
+            const v = { S, k, top, left, rows, cols, vx, vy, ext, VW, VH, palRow, pal, p32, tidx, timg, c, layers: Ls };
             if (G.indices) G.indices(tidx, v);
             if (o.window) windowInto(c, win, top, left, rows, cols, o.window === 'all');
             { const d32 = new Uint32Array(timg.data.buffer);
-                for (let y = 0; y < rows; y++) { const q = palRow(top + y) * 32; for (let x = y * cols, e = x + cols; x < e; x++) d32[x] = p32[q + (tidx[x] & 31)]; } }
+                if (holes) for (let y = 0; y < rows; y++) { const q = palRow(top + y) * 32; for (let x = y * cols, e = x + cols; x < e; x++) d32[x] = tidx[x] === 255 ? 0 : p32[q + (tidx[x] & 31)]; }   // 1.3
+                else for (let y = 0; y < rows; y++) { const q = palRow(top + y) * 32; for (let x = y * cols, e = x + cols; x < e; x++) d32[x] = p32[q + (tidx[x] & 31)]; } }
             tcv.getContext('2d').putImageData(timg, 0, 0);
             ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = false; ctx.globalAlpha = 1; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, Wd, Hd);
             const fx = (vx - left) * S, fy = (vy - top) * S;
             const tx0 = -Math.round(fx), ty0 = -Math.round(fy);              // where the terrain's column / row 0 lands (device px) for the masks
-            if (scrP !== null) {                                               // 1.2: the terrain at device rows, each with its screen row's palette
+            // 1.3: the screen's rows for the layers - the palette row of a device row by its screen row, a band of window rows in device rows
+            const scrRow = (r) => Math.min(Math.max(Math.floor(r * VH / Hd) - scr0 + palTop, 0), prow - 1);
+            const bandOf = (L) => L.band ? [Math.min(Math.max(Math.round((scr0 + L.band[0]) * S), 0), Hd), Math.min(Math.max(Math.round((scr0 + L.band[1]) * S), 0), Hd)] : [0, Hd];
+            if (holes) {                                                       // under the ground: colour 0 of every row, then the layers bottom up
+                if (!bgcv || bgcv.height !== Hd) { bgcv = canvas(1, Hd); bgimg = bgcv.getContext('2d').createImageData(1, Hd); }
+                const b32 = new Uint32Array(bgimg.data.buffer), vd = Math.round(vy * S);
+                for (let r = 0; r < Hd; r++) b32[r] = p32[(scrP !== null ? devRow(r) : palRow(Math.floor((vd + r) / S))) * 32];
+                bgcv.getContext('2d').putImageData(bgimg, 0, 0); ctx.drawImage(bgcv, 0, 0, 1, Hd, 0, 0, Wd, Hd);
+                for (const L of Ls) if (!L.over) { const b = bandOf(L); layerOn(ctx, L, G, o, S, VW, VH, Wd, Hd, b[0], b[1], p32, scrRow); }
+                const cuts = []; for (const L of Ls) if (L.cut) { const b = bandOf(L); if (b[1] > b[0]) cuts.push(b); }
+                const T = (cv, sw, sh, dx, dy, dw, dh, wgt) => [cv, 0, 0, sw, sh, dx, dy, dw, dh, wgt], draws = [];
+                if (scrP !== null) {                                           // the ground at device rows, each with its screen row's palette
+                    const lx = o.blend ? Math.floor(fx) : Math.round(fx), ax = o.blend ? fx - lx : 0, cy = o.blend ? Math.floor(vy * S) : Math.round(vy * S), ay = o.blend ? vy * S - cy : 0;
+                    const L0 = devLayer(0, cy, cols, rows, Hd, VH, top, p32, devRow, true), L1 = ay > 0.002 ? devLayer(1, cy + 1, cols, rows, Hd, VH, top, p32, devRow, true) : null;
+                    draws.push(T(L0, cols, Hd, -lx, 0, cols * S, Hd, (1 - ax) * (1 - ay)), T(L1, cols, Hd, -lx, 0, cols * S, Hd, (1 - ax) * ay));
+                    if (ax > 0.002) draws.push(T(L0, cols, Hd, -lx - 1, 0, cols * S, Hd, ax * (1 - ay)), T(L1, cols, Hd, -lx - 1, 0, cols * S, Hd, ax * ay));
+                } else if (o.blend) {
+                    const lx = Math.floor(fx), ly = Math.floor(fy), ax = fx - lx, ay = fy - ly;
+                    for (const q of [[0, 0, (1 - ax) * (1 - ay)], [0, 1, (1 - ax) * ay], [1, 0, ax * (1 - ay)], [1, 1, ax * ay]]) draws.push(T(tcv, cols, rows, -lx - q[0], -ly - q[1], cols * S, rows * S, q[2]));
+                } else draws.push(T(tcv, cols, rows, tx0, ty0, cols * S, rows * S, 1));
+                mix(ctx, Wd, 0, Hd, draws, cuts);
+            } else if (scrP !== null) {                                        // 1.2: the terrain at device rows, each with its screen row's palette
                 const lx = o.blend ? Math.floor(fx) : Math.round(fx), ax = o.blend ? fx - lx : 0, cy = o.blend ? Math.floor(vy * S) : Math.round(vy * S), ay = o.blend ? vy * S - cy : 0;
                 const L0 = devLayer(0, cy, cols, rows, Hd, VH, top, p32, devRow), L1 = ay > 0.002 ? devLayer(1, cy + 1, cols, rows, Hd, VH, top, p32, devRow) : null;
                 ctx.globalAlpha = 1; ctx.drawImage(L0, 0, 0, cols, Hd, -lx, 0, cols * S, Hd);
@@ -145,6 +233,8 @@
             } else ctx.drawImage(tcv, 0, 0, cols, rows, tx0, ty0, cols * S, rows * S);
             v.tx0 = tx0; v.ty0 = ty0;
             if (G.ground) G.ground(ctx, v);
+            for (const L of Ls) if (L.over) { const b = bandOf(L); layerOn(ctx, L, G, o, S, VW, VH, Wd, Hd, b[0], b[1], p32, scrRow); }   // 1.3: above the ground, under the objects
+            ctx.globalAlpha = 1; ctx.imageSmoothingEnabled = false;
             const pos = st.pos = [], sc = G.shadowColour === undefined ? 0 : G.shadowColour, flc = G.flashColour === undefined ? 9 : G.flashColour;
             for (const e of c.objs) {
                 const a = e.a === undefined ? 256 : e.a; if (a <= 0) continue; const ob = e.o;
