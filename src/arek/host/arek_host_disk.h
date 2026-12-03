@@ -39,10 +39,33 @@ static int ahd_set_file(int n, const char *path) {          /* natively: the ima
     if (b && len > 0 && (long)fread(b, 1, (size_t)len, f) == len) r = ahd_set(n, b, len);
     free(b); fclose(f); return r;
 }
+/* 1.16.0 (Shadow of the Beast III, KIT-GAP G16): an extended ADF (UAE-1ADF) - 12 bytes, then 12 bytes a track (2 reserved, 2 type:
+ * 0 AmigaDOS sectors, 1 raw MFM; 4 bytes stored; 4 bits used), then the tracks' data. arek.eadf is the Python side. */
+static int ahd_eadf(int disk) { return disk >= 0 && disk < AHD_DISKS && AHD_IMG[disk] && AHD_LEN[disk] >= 12 && !memcmp(AHD_IMG[disk], "UAE-1ADF", 8); }
+static long ahd_be(const uint8_t *p, int n) { long v = 0; for (int i = 0; i < n; i++) v = (v << 8) | p[i]; return v; }
+/* track `track` of the extended ADF in slot `disk`: its type, the bytes stored, the bits used, where its data stands; 0 = no such
+ * track in the image (or the image is cut off) */
+static int ahd_eadf_track(int disk, int track, int *type, long *stored, long *bits, const uint8_t **data) {
+    const uint8_t *im = AHD_IMG[disk]; long len = AHD_LEN[disk], n = ahd_be(im + 10, 2), at = 12 + 12 * n;
+    if (track < 0 || track >= n || at > len) return 0;
+    for (int i = 0; i < track; i++) at += ahd_be(im + 12 + 12 * i + 4, 4);
+    *type = (int)ahd_be(im + 12 + 12 * track + 2, 2); *stored = ahd_be(im + 12 + 12 * track + 4, 4); *bits = ahd_be(im + 12 + 12 * track + 8, 4);
+    *data = im + at;
+    return at >= 0 && *stored >= 0 && at + *stored <= len;
+}
+/* the 512 bytes of a sector: of an ADF, or of an extended ADF's track of sectors (a track of raw MFM has none to give) */
+static const uint8_t *ahd_sector(int disk, long sector) {
+    if (disk < 0 || disk >= AHD_DISKS || !AHD_IMG[disk] || sector < 0) return 0;
+    if (ahd_eadf(disk)) { int type; long stored, bits; const uint8_t *d;
+        if (!ahd_eadf_track(disk, (int)(sector / 11), &type, &stored, &bits, &d) || type != 0 || stored < 11 * AHD_SECTOR) return 0;
+        return d + (sector % 11) * AHD_SECTOR; }
+    return (sector + 1) * AHD_SECTOR <= AHD_LEN[disk] ? AHD_IMG[disk] + sector * AHD_SECTOR : 0;
+}
 static int ahd_read(int disk, long sector, int count, uint32_t dest) {
     AHD_READS++; AHD_LAST_DISK = disk; AHD_LAST_SEC = sector; AHD_LAST_N = count;
-    int ok = disk >= 0 && disk < AHD_DISKS && AHD_IMG[disk] && sector >= 0 && count >= 0 && (sector + count) * AHD_SECTOR <= AHD_LEN[disk];
-    if (ok) { const uint8_t *src = AHD_IMG[disk] + sector * AHD_SECTOR; for (long i = 0; i < (long)count * AHD_SECTOR; i++) wr8_raw(dest + (uint32_t)i, src[i]); }
+    int ok = disk >= 0 && disk < AHD_DISKS && AHD_IMG[disk] && sector >= 0 && count >= 0;
+    for (int s = 0; ok && s < count; s++) if (!ahd_sector(disk, sector + s)) ok = 0;
+    if (ok) for (int s = 0; s < count; s++) { const uint8_t *src = ahd_sector(disk, sector + s); for (int i = 0; i < AHD_SECTOR; i++) wr8_raw(dest + (uint32_t)(s * AHD_SECTOR + i), src[i]); }
     else AHD_FAIL++;
 #ifndef __EMSCRIPTEN__
     if (getenv("AHD_LOG")) fprintf(stderr, "disk %d sector %ld count %d -> %06x %s\n", disk, sector, count, dest, ok ? "ok" : "FAILED");

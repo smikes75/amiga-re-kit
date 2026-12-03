@@ -83,9 +83,13 @@ def kit_info() -> dict:
 @mcp.tool()
 def adf_info(path: str) -> dict:
     """Inventory of an ADF image: size, sha256, boot block (DOS type, checksum,
-    bootable), mean entropy, empty sector count."""
-    from . import adf
-    return adf.inventory(_bytes(path), Path(path).name)
+    bootable), mean entropy, empty sector count. 1.16.0: of an extended ADF (UAE-1ADF) its tracks by type (AmigaDOS
+    sectors, raw MFM) and length - the other adf tools need AmigaDOS sectors."""
+    from . import adf, eadf
+    data = _bytes(path)
+    if eadf.is_eadf(data):
+        return eadf.info(data, Path(path).name)
+    return adf.inventory(data, Path(path).name)
 
 
 @mcp.tool()

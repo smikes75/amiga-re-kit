@@ -14,6 +14,8 @@
  *   - the drive: CIA-B PRB /MTR (latched at the falling edge of /SEL0), /SEL0, /SIDE, DIR, /STEP (a rising edge while
  *     selected); CIA-A PRA /RDY (low at full speed: 380 ms after the motor was switched on), /TK0, /WPRO (high),
  *     /CHNG; a step holds the head for 12 ms (the bytes read as 0 meanwhile).
+ * 1.16.0 (Shadow of the Beast III, KIT-GAP G16): the image may be an extended ADF (UAE-1ADF) - a track of raw MFM is served
+ * as stored, bit for bit, with a length of its own (HFL_TLEN), a track of sectors is encoded as above (hfl_encode).
  * Reading only: a write to the disk is refused (the controller stays off). DF0 only. The image is AHD_IMG[0]
  * (arek_host_disk.h: engine_set_disk / ahd_set_file). 1.4.0 (ABTA G5): a new image in DF0 while the game runs (engine_set_disk(0,
  * ...) on a page, ahd_set / ahd_set_file natively; no image = the disk ejected) is a disk change: the head reads the new
@@ -30,7 +32,8 @@
 #ifndef AREK_HOST_FLOPPY_H
 #define AREK_HOST_FLOPPY_H
 
-#define HFL_TRACK 12668
+#define HFL_TRACK 12668                          /* a standard track's MFM bytes */
+#define HFL_TRACK_MAX 16000                      /* 1.16.0: a raw track of an extended ADF is shorter than this (128 000 bits: from there on the emulator takes the image for an HD disk and refuses it in a DD drive) */
 #define HFL_BYTE_M 442.05873065992264            /* master cycles a byte: 28 000 000 * 60 / 300 / 12 668 */
 #define HFL_START_CCK (380.0 * 28000.0 / 8.0)    /* the motor to full speed */
 #define HFL_STOP_CCK (80.0 * 28000.0 / 8.0)
@@ -42,11 +45,15 @@ typedef struct {
     int cyl, side, motor, dskchange; double sw_t, sw_speed, step_done, last_step; long off; uint8_t prb;
     int state; uint16_t dsklen, dsksync, datareg, incoming, adkcon, dmacon; int dregcnt, fifocnt; uint64_t fifo; uint32_t dskpt;
     double sync_t, acc, dma_done; long long next_m;
-    int tcyl, tside, tvalid; uint8_t trk[HFL_TRACK];
+    int tcyl, tside, tvalid;
     long words, syncs, bytes;
     unsigned gen; int gen_on;              /* 1.4.0: the AHD_GEN[0] the model last saw */
 } HFloppy;
 static HFloppy HFL;
+/* 1.16.0: the track under the head lies outside the drive's state (the copy the host runs ahead read the same bytes from
+ * its own copy of 12 668 bytes at every look) and has a length of its own: a standard track 12 668 bytes, a raw track
+ * of an extended ADF as many bytes as its bits fill */
+static uint8_t HFL_TRK[HFL_TRACK_MAX]; static long HFL_TLEN = HFL_TRACK;
 
 static void hfl_reset(void) {
     memset(&HFL, 0, sizeof HFL);
@@ -78,7 +85,7 @@ static long long hfl_next_on_grid(double t) {              /* the first colour c
  * byte clock follows the absolute time) */
 static void host_floppy_start(int cyl, long off, double to_next_byte) {
     (void)to_next_byte;
-    HFL.cyl = cyl; HFL.off = ((off % HFL_TRACK) + HFL_TRACK) % HFL_TRACK; HFL.tvalid = 0;
+    HFL.cyl = cyl; HFL.off = ((off % HFL_TRACK) + HFL_TRACK) % HFL_TRACK; HFL.tvalid = 0;   /* a longer raw track: the read takes an offset behind its end as 0 */
     HFL.next_m = hfl_next_on_grid(h_abs()); HFL.acc = 0;
 }
 
@@ -93,12 +100,28 @@ static uint8_t hfl_clock(uint8_t v, uint8_t prev) {
 }
 static int hfl_bit(const uint8_t *t, long bit) { bit = ((bit % (8L * HFL_TRACK)) + 8L * HFL_TRACK) % (8L * HFL_TRACK); return (t[bit >> 3] >> (7 - (bit & 7))) & 1; }
 static void hfl_encode(int cyl, int side) {
-    uint8_t *t = HFL.trk; int track = cyl * 2 + side;
+    uint8_t *t = HFL_TRK; int track = cyl * 2 + side;
+    const uint8_t *sec = 0; long seclen = 0;             /* the track's sectors: of the ADF, or of an extended ADF's track of sectors */
+    HFL.tcyl = cyl; HFL.tside = side; HFL.tvalid = 1; HFL_TLEN = HFL_TRACK;
+    if (ahd_eadf(0)) {
+        /* 1.16.0 (Shadow of the Beast III, KIT-GAP G16): a track of raw MFM is what the head reads, bit for bit (vAmiga's
+         * EADFFile / FloppyDisk::replaceTrack); a track of sectors is encoded like an ADF's; a track the image does not hold,
+         * or holds no bit of, reads as zeros (the emulator clears the disk to 0 before it puts the tracks in) */
+        int type = -1; long stored = 0, bits = 0; const uint8_t *d = 0;
+        int have = ahd_eadf_track(0, track, &type, &stored, &bits, &d);
+        if (have && type == 1 && bits > 0 && (bits + 7) / 8 <= stored && bits < 8L * HFL_TRACK_MAX) {
+            HFL_TLEN = (bits + 7) / 8; memcpy(t, d, (size_t)HFL_TLEN);
+            /* bits that do not fill the last byte: the head reads on into the track's first bits (measured on the emulator:
+             * its byte at a bit offset wraps round the track, and the next turn starts at bit 0 again) */
+            int r = (int)(bits & 7); if (r) t[HFL_TLEN - 1] = (uint8_t)((t[HFL_TLEN - 1] & (0xff << (8 - r))) | (t[0] >> r));
+            return; }
+        if (!(have && type == 0 && stored >= 11 * 512L)) { memset(t, 0, HFL_TRACK); return; }
+        sec = d; seclen = 11 * 512L;
+    } else if (AHD_IMG[0]) { long base = (long)track * 11 * 512; if (base < AHD_LEN[0]) { sec = AHD_IMG[0] + base; seclen = AHD_LEN[0] - base; } }
     memset(t, 0xaa, HFL_TRACK);
-    long base = (long)track * 11 * 512;
     for (int s = 0; s < 11; s++) {
         uint8_t *it = t + s * 1088, data[512], info[4] = { 0xff, (uint8_t)track, (uint8_t)s, (uint8_t)(11 - s) }, bc[4] = { 0, 0, 0, 0 }, dc[4] = { 0, 0, 0, 0 };
-        if (AHD_IMG[0] && base + (s + 1) * 512L <= AHD_LEN[0]) memcpy(data, AHD_IMG[0] + base + s * 512L, 512); else memset(data, 0, 512);
+        if (sec && (s + 1) * 512L <= seclen) memcpy(data, sec + s * 512L, 512); else memset(data, 0, 512);
         it[0] = it[1] = it[2] = it[3] = 0xaa; it[4] = 0x44; it[5] = 0x89; it[6] = 0x44; it[7] = 0x89;
         hfl_oddeven(it + 8, info, 4);
         for (int i = 16; i < 48; i++) it[i] = 0xaa;
@@ -114,7 +137,6 @@ static void hfl_encode(int cyl, int side) {
             t[ob >> 3] = (uint8_t)((t[ob >> 3] & ~(0x80 >> (ob & 7))) | (v ? (0x80 >> (ob & 7)) : 0));
         }
     }
-    HFL.tcyl = cyl; HFL.tside = side; HFL.tvalid = 1;
 }
 
 /* ---- the drive ---- */
@@ -173,8 +195,9 @@ static void hfl_byte(HFloppy *f, double t, int dry) {
         if (!AHD_IMG[0]) b = 0xff;
         else if (t < f->step_done) b = 0;
         else { if (!f->tvalid || f->tcyl != f->cyl || f->tside != f->side) { if (f == &HFL) hfl_encode(f->cyl, f->side); }
-               b = (f->tvalid && f->tcyl == f->cyl && f->tside == f->side) ? f->trk[f->off] : HFL.trk[f->off]; }
-        if (f->motor) { if (++f->off >= HFL_TRACK) { f->off = 0;
+               if (f->off >= HFL_TLEN) f->off = 0;       /* 1.16.0: the head came from a longer track */
+               b = HFL_TRK[f->off]; }
+        if (f->motor) { if (++f->off >= HFL_TLEN) { f->off = 0;
             if (!dry) { H_CIAB_ICR |= 0x10; h_irq_mark(); h_cia_raise(1); H_EVT_T = t; h_irq_mark(); } } }   /* the index pulse: CIA-B /FLG */
     }
     f->incoming = (uint16_t)(b | 0x8000); f->bytes++;

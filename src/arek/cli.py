@@ -106,6 +106,22 @@ def cmd_adf(a):
               (a.image, n, (n + 511) // 512, num(a.load), num(a.entry) if a.entry is not None else num(a.load)))
         return
     data = rd(a.image)
+    from . import eadf
+    if eadf.is_eadf(data):                                # 1.16.0 (SOTB3 KIT-GAP G16): an extended ADF - tracks as sectors or raw MFM
+        try:
+            if a.what == 'info':
+                rec = eadf.info(data, Path(a.image).name)
+                print(json.dumps(rec, indent=2) if getattr(a, 'json', False) else eadf.format_info(rec))
+            elif a.what == 'track':
+                wr(a.out, eadf.track(data, a.n))
+                t = eadf.tracks(data)[a.n]
+                print('track %d: %s, %d bits' % (a.n, 'AmigaDOS sectors' if t['type'] == 0 else 'raw MFM' if t['type'] == 1 else 'type %d' % t['type'], t['bits']), file=sys.stderr)
+            else:
+                sys.exit('arek adf %s: %s is an extended ADF (UAE-1ADF) - its tracks are not all AmigaDOS sectors; '
+                         '`arek adf info` lists them, `arek adf track N -o FILE` gives one as it is stored' % (a.what, a.image))
+        except eadf.EADFError as e:
+            sys.exit('arek adf: ' + str(e))
+        return
     if a.what == 'info':
         print(json.dumps(adf.inventory(data, Path(a.image).name), indent=2))
     elif a.what == 'map':

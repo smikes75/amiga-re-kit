@@ -36,8 +36,18 @@ _MOUSE_MOVE_OK = re.compile(r'^dx=-?\d+\s+dy=-?\d+$')
 _INSERT = re.compile(r'^\s*(df[0-3])\s+insert(?:\s+(.*?))?\s*$')
 
 
+def _is_eadf(path):
+    """1.16.0 (Shadow of the Beast III, KIT-GAP G16): an extended ADF (UAE-1ADF: tracks as sectors or as raw MFM) - the
+    emulator reads it by itself, whatever the file is called; its size is no ADF's."""
+    try:
+        with open(path, 'rb') as f:
+            return f.read(8) == b'UAE-1ADF'
+    except OSError:
+        return False
+
+
 def _disk_size_ok(path):
-    return not path.lower().endswith('.adf') or os.path.getsize(path) in (901120, 1802240)
+    return not path.lower().endswith('.adf') or os.path.getsize(path) in (901120, 1802240) or _is_eadf(path)
 
 
 def insert_event(cmd):
@@ -61,8 +71,8 @@ def insert_event(cmd):
             if '"' in path:
                 raise HeadlessError('%r: RetroShell cannot take a path with a double quote in it - use a link' % cmd)
             if not _disk_size_ok(path):
-                raise HeadlessError('%r: %s has %d bytes; an ADF has 901120 (DD) or 1802240 (HD)'
-                                    % (cmd, path, os.path.getsize(path)))
+                raise HeadlessError('%r: %s has %d bytes; an ADF has 901120 (DD) or 1802240 (HD), an extended ADF '
+                                    'starts with UAE-1ADF' % (cmd, path, os.path.getsize(path)))
             return '%s insert "%s"' % (m.group(1), path)
     raise HeadlessError('%r: no such disk image %s (RetroShell would say only "Unsupported file type" or "Too many '
                         'arguments" and stop the script)' % (cmd, tried[-1] or '(no path)'))
@@ -94,9 +104,9 @@ def check_disk(conf, adf):
         raise config.ConfigError('ADF does not exist: %s (relative paths in local.conf resolve against '
                                  'the directory of the conf file)' % adf)
     size = os.path.getsize(adf)
-    if adf.lower().endswith('.adf') and size not in (901120, 1802240):
-        raise config.ConfigError('%s has %d bytes; an ADF has 901120 (DD) or 1802240 (HD) - the emulator '
-                                 'would say only "Unsupported file type"' % (adf, size))
+    if not _disk_size_ok(adf):
+        raise config.ConfigError('%s has %d bytes; an ADF has 901120 (DD) or 1802240 (HD), an extended ADF starts '
+                                 'with UAE-1ADF - the emulator would say only "Unsupported file type"' % (adf, size))
     return adf
 
 

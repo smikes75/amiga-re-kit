@@ -7,6 +7,20 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.16.0 (2026-12-03)
+
+- Extended ADF (`UAE-1ADF`: tracks as AmigaDOS sectors or as the raw MFM the head reads; Shadow of the Beast III,
+  KIT-GAP G16 - the game's original, one sync word a track and a block of the whole track behind it, exists only in
+  this form). The emulator reads the format by itself, the kit's check before a run refused the file for its size:
+  `arek shot`, `arek trace run`, `arek bpstate`, `ADF1` and `dfN insert` take it now. The host's floppy model
+  (`-DHOST_FLOPPY=1`) serves a raw track bit for bit with a length of its own, a sector track as an ADF's;
+  `ahd_read()` reads sectors from sector tracks. New `arek.eadf` (what an image holds, a standard track's MFM, an ADF
+  wrapped into the format) and `arek adf info` / `track` for such an image. Measured against the emulator with a
+  loader that reads the words behind a track's one sync word, the track on a synthetic bootable disk: four tracks of
+  a format of their own (standard length, 9 000 and 15 000 bytes, bits not a multiple of 8) and eight raw tracks of
+  the game's original disks 1 and 2 - the host reads the same words; a wrapped ADF reads byte for byte and clock for
+  clock like the plain one. The original's intro boots in the emulator through `arek shot`. Not done: IPF.
+
 ## 1.15.1 (2026-12-03)
 
 - An attached pair of sprites is one sprite of the scene with four bits of colour (Alien Breed Tower Assault,

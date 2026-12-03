@@ -187,6 +187,14 @@ Other masters may need the three hunks transplanted by hand; they are small.
   `-m` prints emulator messages. Output is buffered — end scripts with
   `shutdown`, do not kill the process.
 
+**1.16.0: extended ADF.** A disk image may also be an extended ADF (`UAE-1ADF`: tracks as AmigaDOS sectors or as raw
+MFM with their own bit count - what an original with its own track format is kept as): the emulator reads it by
+itself, and the kit's check before the run lets a file with that header through whatever its size and name
+(`ADF1 = ...` in local.conf, `--adf`, `dfN insert`). `arek adf info IMAGE` lists its tracks by type and length, `arek adf
+track IMAGE -n N -o FILE` gives one as it is stored; the other `arek adf` commands need AmigaDOS sectors and say so.
+An image with a track of 128 000 bits or more is an HD disk to the emulator ("This disk is not compatible with the
+selected drive").
+
 ## A capture, step by step
 
 ```

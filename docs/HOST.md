@@ -408,7 +408,16 @@ A game that reads the disk with its own loader (DSKLEN, DSKSYNC, its own MFM dec
   no state (1.0.55): a byte is served when the absolute colour clock (frame x 71 051 + line x 227 + slot) is 1 modulo 56, in
   every run of the emulator - so state.txt's frame number must be the frame of the run you compare with (a capture and a
   trace are two runs and may reach the same instruction in different frames);
-- limits: reading only, DF0 only, AmigaDOS tracks made from an ADF (no raw MFM images), bytes read as 0 for 12 ms after a step.
+- **an extended ADF** (1.16.0, Shadow of the Beast III's original): the image may be a `UAE-1ADF` file - every track either
+  AmigaDOS sectors (encoded like an ADF's) or the raw MFM the head reads, with its own number of bits. A raw track is
+  served bit for bit; its turn is as long as the track (`HFL_TLEN` bytes, a byte every 56 colour clocks as ever), bits that
+  do not fill the last byte are followed by the track's first ones, a track the image holds no bit of reads as zeros, and
+  a track of 128 000 bits or more is not read (the emulator takes such an image for an HD disk and refuses it). Measured
+  against the emulator with a loader that reads the words behind a track's one sync word: four tracks of a format of
+  their own (the standard length, shorter, longer, bits not a multiple of 8) and eight raw tracks of the game's original
+  disks - the same words. `ahd_read()` gives the sectors of such an image's sector tracks only. Python: `arek.eadf`,
+  `arek adf info`;
+- limits: reading only, DF0 only, bytes read as 0 for 12 ms after a step; no IPF (flux timing, weak bits).
 
 Use it with `-DHOST_IPL_MODEL=1` (the E clock of the CIA accesses and the interrupt timing belong to the same measurement).
 

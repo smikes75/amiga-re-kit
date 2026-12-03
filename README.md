@@ -27,7 +27,7 @@ demo, [About](https://smikes75.github.io/amiga-re-kit/about.html),
 - **Superfrog** (Team17, 1993): the whole game playable at
   https://arek.fun/superfrog/ with your own four disks; Magic Woods 1–2
   verified against the original with a recorded run.
-- **The kit:** version 1.15.1 on PyPI, 3068 tests. Extracted from five game
+- **The kit:** version 1.16.0 on PyPI, 3072 tests. Extracted from five game
   rebuilds (S.W.I.V., Turrican II, Superfrog, Alien Breed, Alien Breed II)
   and made game-agnostic: one Python package (`arek`), one command line
   (`arek`), and an **MCP server** (`arek-mcp`) so an AI assistant can drive
@@ -47,7 +47,7 @@ stay on your machine, referenced from a git-ignored `local.conf`.
 
 ```sh
 pip install "amiga-re-kit[mcp,web]"  # from PyPI; or from a checkout: pip install -e ".[mcp,dev]"
-python -m pytest                    # 3068 tests: synthetic data + CPU timings measured on Moira
+python -m pytest                    # 3072 tests: synthetic data + CPU timings measured on Moira
 arek --help
 ```
 
@@ -62,7 +62,7 @@ for anything that runs the original (`arek shot`, `arek bpstate`) — see
 arek init myproject && cd myproject    # skeleton + local.conf (edit the paths)
 
 # 1. measure the disk
-arek adf info  disk.adf                # size, sha256, boot block, checksum
+arek adf info  disk.adf                # size, sha256, boot block, checksum; an extended ADF (UAE-1ADF): its tracks by type and length
 arek adf map   disk.adf                # entropy picture, one char per sector
 arek adf regions disk.adf              # where code / data / packed blocks sit
 arek scan      disk.adf                # packer signatures, verified Bytekiller blocks (formats B and BK)
