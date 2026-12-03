@@ -759,6 +759,12 @@ scene from what the game does to the hardware and asks the game for one thing it
 - **The page**: `WBSCENEREC.reader(Module).rec(n)`, `toScene(r, st, lut, { runOf })` - wb-scene's record (the clean window
   and its palettes, `over` = what the record does not explain, objects at their logical position with the drawing's
   offset, `group` per object and kind, the HUD object, the sprites) - and `nextOf(r, sc, st)` for `rec.next`.
+- **The sprites** (wb-scenerec 1.1, kit 1.15.1): the record lists every armed sprite line (number, place, the two words, the
+  attach bit). `toScene` makes one sprite of the scene of a sprite's lines at one place - also across up to 8 lines
+  without data, with an id of its number and its order among that sprite's runs - and ONE sprite of an attached pair:
+  16 + (the even sprite's bits | the odd one's << 2), the odd sprite's bits taken at the even one's place and the odd
+  sprite not drawn by itself, as `arek_display.h` does. Not checked against the emulator: a pair at two places, an
+  attached odd sprite without its even one (the display model and the scene treat them alike).
 - **The blitter's words in time** (1.13.0): the host stores a blit's D words when the blitter writes them (1.10.0), so at
   the return of the object's routine its last blit is still running. The recorder takes the words a blit leaves from the
   host's queue (`ARS_LEFT(k, w)`; a host of its own defines it), not from memory - until 1.12.0 a game whose routine

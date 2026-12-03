@@ -375,3 +375,45 @@ def test_the_web_side_turns_a_record_into_wb_scenes(tmp_path):
     assert v['objs'] >= 5 and v['hud'] == 1 and v['place'] == 0 and v['over'] == 0 and v['diff'] == 0
     assert v['groups'] == v['objs'] and v['runs'] == v['objs']
     assert 'wb-scenerec.js' in web.FILES
+
+
+NODE_ATTACHED = r"""
+const R = require(process.argv[2]);
+const W = 8, H = 4, blank = () => new Uint8Array(W * H).fill(255);
+const sl = (y, k, hs, att, da, db) => ({ y, k, hs, att, da, db });
+const r = { w: W, h: H, camx: 0, camy: 0, h0: 100, v0: 50, pal: new Uint16Array(H * 32), clean: blank(), raw: blank(), hud: blank(), pix: new Uint8Array(0), objs: [], nx: [],
+  sl: [sl(50, 0, 110, 0, 0x8000, 0x0000), sl(50, 1, 110, 1, 0x8000, 0x8000),          // the agent's example: 0:(1,0) 1:(1,1) -> 16 + 13
+       sl(51, 0, 110, 0, 0x4000, 0xc000), sl(51, 1, 110, 1, 0x2000, 0x0000),          // the next line of the pair: 2, 3 and the odd one alone 4
+       sl(50, 2, 130, 0, 0xc000, 0x4000), sl(50, 3, 130, 0, 0x8000, 0x8000),          // sprites 2 and 3 not attached: two sprites of two bits
+       sl(52, 5, 140, 1, 0xffff, 0xffff),                                              // an attached odd sprite without its even one: not drawn
+       sl(60, 6, 150, 0, 0x8000, 0), sl(61, 6, 150, 0, 0x4000, 0), sl(63, 6, 150, 0, 0x2000, 0),   // one figure: a line without data inside it
+       sl(80, 6, 150, 0, 0x1000, 0), sl(80, 6, 166, 0, 0x0800, 0)] };                              // far below: another use of the channel, and a copy beside it
+const sc = R.toScene(r, {}, null, {});
+console.log(JSON.stringify({ v: R.VERSION, sprites: sc.sprites.map((s) => ({ k: s.k, h: s.h, x: s.x, y: s.y, id: s.id, px: Array.from(s.idx).map((c, i) => c === 255 ? null : [i % 16, i >> 4, c]).filter((q) => q) })) }));
+"""
+
+
+def test_an_attached_pair_is_one_sprite_of_four_bits(tmp_path):
+    """wb-scenerec 1.1 (Alien Breed Tower Assault, KIT-GAP G25): the player is sprites 0-3 as two attached pairs; toScene
+    made a sprite of two bits of every one and the player was a grey shape in Enhanced while the engine's own picture was
+    right. A pair is one sprite of the scene: 16 + (the even sprite's bits | the odd one's << 2), the odd sprite is not a
+    sprite of its own (as arek_display.h draws it); sprites that are not attached stay two bits in their pair's colours."""
+    import shutil
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('no node')
+    from arek import web
+    (tmp_path / 'att.js').write_text(NODE_ATTACHED)
+    out = subprocess.run([node, str(tmp_path / 'att.js'), os.path.join(os.path.dirname(web.__file__), 'wb-scenerec.js')], capture_output=True, text=True, check=True).stdout
+    res = json.loads(out)
+    assert res['v'] == '1.1'
+    by = {s['k']: s for s in res['sprites']}
+    six = [s for s in res['sprites'] if s['k'] == 6]
+    by.pop(6)
+    assert sorted(by) == [0, 2, 3]                                       # sprite 1 went into sprite 0; sprite 5 has no pair to show in
+    assert [(s['x'], s['y'], s['h'], s['id']) for s in six] == [(50, 10, 4, 6001), (50, 30, 1, 6002), (66, 30, 1, 6003)]
+    assert six[0]['px'] == [[0, 0, 28 + 1], [1, 1, 28 + 1], [2, 3, 28 + 1]]   # the line without data is in the figure, transparent
+    assert by[0]['id'] == 1 and by[2]['id'] == 2001 and by[3]['id'] == 3001   # the id: the sprite's number and its order among its own runs
+    assert by[0]['h'] == 2 and (by[0]['x'], by[0]['y']) == (10, 0)
+    assert by[0]['px'] == [[0, 0, 16 + 13], [0, 1, 16 + 2], [1, 1, 16 + 3], [2, 1, 16 + 4]]
+    assert by[2]['px'] == [[0, 0, 16 + 4 + 1], [1, 0, 16 + 4 + 3]] and by[3]['px'] == [[0, 0, 16 + 4 + 3]]

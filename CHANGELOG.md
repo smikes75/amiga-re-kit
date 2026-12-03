@@ -7,6 +7,19 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.15.1 (2026-12-03)
+
+- An attached pair of sprites is one sprite of the scene with four bits of colour (Alien Breed Tower Assault,
+  KIT-GAP G25; `wb-scenerec.js` 1.1). `toScene` made a sprite of two bits of every hardware sprite and never looked
+  at the record's attach bit: the game's player - sprites 0-3 as two attached pairs of 32 x 32 - was a grey shape in
+  Enhanced while the engine's own picture was right. A pair is now one sprite, 16 + (the even sprite's bits | the
+  odd one's << 2), as the display draws it. With it, from the project's own workaround: a sprite's lines at one place
+  stay one sprite of the scene across up to 8 lines without data (a figure made of two uses of a sprite channel), and
+  its id is its number and its order among that sprite's own runs - split and numbered the old way, a part of the
+  player was paired with an older frame. Measured on the project's level 1 state (the kit's display lists the
+  sprite lines as the recorder does): the player is two sprites of the scene at 273 / 289, lines 156-187, all 389
+  pixels in the picture's colours (133 of 389 with 1.0).
+
 ## 1.15.0 (2026-12-03)
 
 - Layers with a camera of their own for Enhanced (Shadow of the Beast III; the game's `docs/VRSTVY.md`). The scene

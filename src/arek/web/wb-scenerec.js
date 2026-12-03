@@ -1,4 +1,4 @@
-// wb-scenerec.js 1.0 (kit 1.0.77) - the host's scene record (arek_scene.h) as wb-scene's record. Node and the page alike.
+// wb-scenerec.js 1.1 (kit 1.15.1; 1.0 kit 1.0.77) - the host's scene record (arek_scene.h) as wb-scene's record. Node and the page alike.
 //   const R = WBSCENEREC.reader(Module);            // Module of the engine built with arek_scene.h (ars_rec, ars_layout)
 //   const r = R.rec(n);                             // frame n's record (null if the ring has moved on), r.valid, r.reason
 //   const sc = WBSCENEREC.toScene(r, st, lut, opts) // { cam, limits, window, objects, sprites } for scene.frame(...)
@@ -12,9 +12,18 @@
 // logical position from the game's own fields (x, y) with the drawing's offset (ox, oy); the HUD (what lies above the playfield:
 // a fifth plane, lines outside its chain) is one object fixed on the screen; window.over is what the record does not explain
 // (a CPU's drawing into the buffer, a blit outside the routine) - drawn as the game had it, not interpolated.
+// 1.1 (Alien Breed Tower Assault, KIT-GAP G25): an attached pair of sprites (the odd sprite's CTL bit 7, the record's att) is ONE
+// sprite of the scene with four bits of colour, 16 + (the even sprite's two bits | the odd one's << 2), as the display draws it
+// (arek_display.h: the odd sprite gives the upper bits at the even one's place and is not drawn by itself). 1.0 made two sprites
+// of two bits each - the game's player, two attached pairs of 32 x 32, was a grey shape in Enhanced. A sprite's lines at one
+// place are ONE sprite of the scene also across up to RUN_GAP lines without data (a figure made of two uses of a sprite channel has
+// a line between them for the control words; split there, its parts changed from frame to frame with the animation and wb-scene
+// paired half a player with an older frame), and its id is its number and its order among that sprite's runs in the frame (1.0:
+// its order among ALL sprites' runs - another sprite coming or going renumbered it).
 'use strict';
 (function (root) {
-    const VERSION = '1.0';
+    const VERSION = '1.1';
+    const RUN_GAP = 8;                                 // lines without data that one sprite of the scene may span
     function reader(M) {
         const L = (i) => M._ars_layout(i), size = L(0), NR = L(9), OBJ = L(11), SL = L(12), NX = L(13);
         const off = { pal: L(1), raw: L(2), clean: L(3), hud: L(4), obj: L(5), pix: L(6), sl: L(7), nx: L(8) };
@@ -82,14 +91,22 @@
         for (let i = 0; i < W * H; i++) if (comp[i] !== r.raw[i]) { over[i] = r.raw[i]; if (owner[i] >= 0) objects[owner[i] >> 16].idx[owner[i] & 0xffff] = 255; }
         if (h0 >= 0) { const hh = h1 - h0 + 1, idx = new Uint8Array(W * hh).fill(255); idx.set(r.hud.subarray(h0 * W, (h1 + 1) * W));
             objects.push({ id: opts.hudId !== undefined ? opts.hudId : 0x7fff0000, w: W, h: hh, idx, x: camX, y: camY + h0, ox: 0, oy: 0, screen: true }); }
-        const sprites = [], runs = {};
-        for (const s of r.sl.slice().sort((a, b) => a.k - b.k || a.y - b.y)) {
-            let run = runs[s.k]; if (!run || run.y + run.rows.length !== s.y || run.hs !== s.hs) { run = runs[s.k] = { k: s.k, y: s.y, hs: s.hs, rows: [] }; sprites.push(run); }
+        const sprites = [], runs = new Map(), mates = new Map(), nth = {};   // 1.1: the odd, attached sprite of every line by y and its number
+        for (const s of r.sl) if ((s.k & 1) && s.att) { const key = s.y * 8 + s.k, m = mates.get(key); if (!m) mates.set(key, [s]); else m.push(s); }
+        const mateOf = (s) => { if (s.k & 1) return null; const m = mates.get(s.y * 8 + s.k + 1); if (!m) return null; for (const q of m) if (q.hs === s.hs) return q; return m[0]; };
+        for (const s of r.sl.slice().sort((a, b) => a.k - b.k || a.y - b.y || a.hs - b.hs)) {
+            if ((s.k & 1) && s.att) continue;                                // the upper two bits of its pair, not a sprite of its own
+            const key = s.k * 4096 + (s.hs & 4095); let run = runs.get(key);
+            if (!run || s.y < run.y + run.rows.length || s.y - (run.y + run.rows.length) > RUN_GAP) { run = { k: s.k, y: s.y, hs: s.hs, rows: [] }; runs.set(key, run); sprites.push(run); }
+            while (run.y + run.rows.length < s.y) run.rows.push(null);       // lines without data inside the figure: transparent
             run.rows.push(s);
         }
-        const spr = sprites.map((run, i) => { const h = run.rows.length, idx = new Uint8Array(16 * h).fill(255);
-            run.rows.forEach((s, yy) => { for (let b = 0; b < 16; b++) { const val = ((s.da >> (15 - b)) & 1) | (((s.db >> (15 - b)) & 1) << 1); if (val) idx[yy * 16 + b] = 16 + 4 * (s.k >> 1) + val; } });
-            return { k: run.k, h, w: 16, idx, x: run.hs - r.h0, y: run.y - r.v0, id: run.k * 1000 + i }; });
+        const spr = sprites.map((run) => { const h = run.rows.length, idx = new Uint8Array(16 * h).fill(255), seq = nth[run.k] = (nth[run.k] || 0) + 1;
+            run.rows.forEach((s, yy) => { if (!s) return; const m = mateOf(s);
+                for (let b = 0; b < 16; b++) { let val = ((s.da >> (15 - b)) & 1) | (((s.db >> (15 - b)) & 1) << 1);
+                    if (m) { val |= (((m.da >> (15 - b)) & 1) << 2) | (((m.db >> (15 - b)) & 1) << 3); if (val) idx[yy * 16 + b] = 16 + val; }
+                    else if (val) idx[yy * 16 + b] = 16 + 4 * (s.k >> 1) + val; } });
+            return { k: run.k, h, w: 16, idx, x: run.hs - r.h0, y: run.y - r.v0, id: run.k * 1000 + seq }; });
         return { cam: [camX, camY], limits: { x0: -1e9, x1: 1e9, y0: -1e9, y1: 1e9 }, window: { w: W, h: H, idx: r.clean, pal, over }, objects, sprites: spr };
     }
     // rec.next: the objects of the last shown pass at the positions the game's logic has given them since (the routine's object
