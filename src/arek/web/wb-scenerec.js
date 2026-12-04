@@ -1,4 +1,4 @@
-// wb-scenerec.js 1.1 (kit 1.15.1; 1.0 kit 1.0.77) - the host's scene record (arek_scene.h) as wb-scene's record. Node and the page alike.
+// wb-scenerec.js 1.2 (kit 1.20.0; 1.1 kit 1.15.1; 1.0 kit 1.0.77) - the host's scene record (arek_scene.h) as wb-scene's record. Node and the page alike.
 //   const R = WBSCENEREC.reader(Module);            // Module of the engine built with arek_scene.h (ars_rec, ars_layout)
 //   const r = R.rec(n);                             // frame n's record (null if the ring has moved on), r.valid, r.reason
 //   const sc = WBSCENEREC.toScene(r, st, lut, opts) // { cam, limits, window, objects, sprites } for scene.frame(...)
@@ -20,13 +20,24 @@
 // a line between them for the control words; split there, its parts changed from frame to frame with the animation and wb-scene
 // paired half a player with an older frame), and its id is its number and its order among that sprite's runs in the frame (1.0:
 // its order among ALL sprites' runs - another sprite coming or going renumbered it).
+// 1.2 (Alien Breed Tower Assault, KIT-GAP G27): an object writes the planes it writes. The record says for every pixel of an object
+// which planes its blits wrote (r.pm, arek_scene.h 1.20.0); the pixel on the screen is those planes of the object and the other
+// planes of what lies under it - the clean window and the objects drawn before. toScene composes it so and gives the object's idx
+// that whole colour where the object is in the window (outside it only the object's own planes are known), with objects[].planes =
+// all the planes the object wrote and objects[].pm = the planes per pixel. The game's dark levels keep a light in the fifth plane
+// that the objects' cookie-cuts do not touch: an object under the lamp had colours 0-15 in the record and 16-31 on the screen, and
+// every such pixel went to window.over (it stood while the object moved under it). An object that is ONLY such planes (the lamp
+// itself: one OR into plane 4, planes = 16) carries the colours of what was under it at its pass - a page that wants it with the
+// ground instead takes it out of objects by its planes. Without r.pm (an engine before 1.20.0) every pixel is all planes, as in 1.1.
+// And a pixel the record does not explain (window.over) is cut out of EVERY object that covers it, not only of the top one: over is
+// drawn under the objects, so the object below showed there instead of the game's pixel.
 'use strict';
 (function (root) {
-    const VERSION = '1.1';
+    const VERSION = '1.2';
     const RUN_GAP = 8;                                 // lines without data that one sprite of the scene may span
     function reader(M) {
         const L = (i) => M._ars_layout(i), size = L(0), NR = L(9), OBJ = L(11), SL = L(12), NX = L(13);
-        const off = { pal: L(1), raw: L(2), clean: L(3), hud: L(4), obj: L(5), pix: L(6), sl: L(7), nx: L(8) };
+        const off = { pal: L(1), raw: L(2), clean: L(3), hud: L(4), obj: L(5), pix: L(6), sl: L(7), nx: L(8), pm: L(14) };   // pm: 1.20.0 (-1 before)
         return {
             size,
             rec(n) {
@@ -43,6 +54,7 @@
                 if (!r.valid) return r;
                 const W = r.w, H = r.h;
                 r.raw = u8(off.raw, W * H); r.clean = u8(off.clean, W * H); r.hud = u8(off.hud, W * H); r.pix = u8(off.pix, r.pool);
+                if (off.pm > 0) r.pm = u8(off.pm, r.pool);
                 for (let i = 0; i < r.nobj; i++) { const q = off.obj + i * OBJ, J = (k) => v.getInt32(q + 4 * k, true);
                     r.objs.push({ node: v.getUint32(q, true), serial: J(1), k: J(2), kind: J(3), x: J(4), y: J(5), img: J(6) & 0xffff, pass: J(7), sx: J(8), sy: J(9), w: J(10), h: J(11), pix: J(12) }); }
                 for (let i = 0; i < r.nnx; i++) { const q = off.nx + i * NX;
@@ -65,12 +77,14 @@
         const W = r.w, H = r.h, camX = r.camx, camY = r.camy;
         const pal = new Uint8Array(H * 32 * 4);
         for (let y = 0; y < H; y++) for (let c = 0; c < 32; c++) { const k = r.pal[y * 32 + c], q = (y * 32 + c) * 4; pal[q] = lut[k * 3]; pal[q + 1] = lut[k * 3 + 1]; pal[q + 2] = lut[k * 3 + 2]; pal[q + 3] = 255; }
-        const comp = r.clean.slice(), owner = new Int32Array(W * H).fill(-1), objects = [];
+        const comp = r.clean.slice(), owner = new Int32Array(W * H).fill(-1), objects = [], at = [];
         const scr = st.scr || (st.scr = new Map()), seen = new Set(), camMoved = st.lastCam !== undefined && st.lastCam !== camY;
         if (st.lastCam !== camY) st.lastCam = camY;
         for (const o of r.objs) {
             const X = camX + o.sx, Y = camY + o.sy, lx = logical(st, 0, o.x, X), ly = logical(st, 1, o.y, Y);
             const ob = { id: (o.node * 8 + Math.min(o.k, 7)) * 2 + o.kind, w: o.w, h: o.h, idx: r.pix.slice(o.pix, o.pix + o.w * o.h), x: lx, y: ly, ox: X - lx, oy: Y - ly, img: o.img, node: o.node, kind: o.kind };
+            const pm = r.pm ? r.pm.slice(o.pix, o.pix + o.w * o.h) : null;
+            if (pm) { let all = 0; for (let i = 0; i < pm.length; i++) all |= pm[i]; ob.pm = pm; ob.planes = all; }
             ob.group = opts.groupOf ? opts.groupOf(ob) : o.node * 2 + o.kind;
             if (opts.runOf) ob.run = opts.runOf(o.img);
             if (!opts.noScreen) {                      // the camera moved: an object that kept its place on the screen is on the screen
@@ -80,15 +94,19 @@
                 if (scr.get(key).on) ob.screen = true;
             }
             for (let yy = 0; yy < o.h; yy++) { const sy = o.sy + yy; if (sy < 0 || sy >= H) continue;
-                for (let xx = 0; xx < o.w; xx++) { const sx = o.sx + xx, c = ob.idx[yy * o.w + xx]; if (c === 255 || sx < 0 || sx >= W) continue;
-                    comp[sy * W + sx] = c; owner[sy * W + sx] = objects.length * 65536 + yy * o.w + xx; } }
-            objects.push(ob);
+                for (let xx = 0; xx < o.w; xx++) { const sx = o.sx + xx, i = yy * o.w + xx, q = sy * W + sx; let c = ob.idx[i]; if (c === 255 || sx < 0 || sx >= W) continue;
+                    if (pm) { c = (comp[q] & ~pm[i]) | (c & pm[i]); ob.idx[i] = c; }   // 1.2: the planes it did not write are the picture's under it
+                    comp[q] = c; owner[q] = objects.length * 65536 + i; } }
+            objects.push(ob); at.push(o);
         }
         if (!opts.noScreen) for (const k of scr.keys()) if (!seen.has(k)) scr.delete(k);
         let h0 = -1, h1 = -1;
         for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (r.hud[y * W + x] !== 255) { if (h0 < 0) h0 = y; h1 = y; comp[y * W + x] = r.hud[y * W + x]; owner[y * W + x] = -1; }
-        const over = new Uint8Array(W * H).fill(255);
-        for (let i = 0; i < W * H; i++) if (comp[i] !== r.raw[i]) { over[i] = r.raw[i]; if (owner[i] >= 0) objects[owner[i] >> 16].idx[owner[i] & 0xffff] = 255; }
+        const over = new Uint8Array(W * H).fill(255); let cut = false;
+        for (let i = 0; i < W * H; i++) if (comp[i] !== r.raw[i]) { over[i] = r.raw[i]; if (owner[i] >= 0) { objects[owner[i] >> 16].idx[owner[i] & 0xffff] = 255; cut = true; } }
+        if (cut) objects.forEach((ob, k) => { const o = at[k];                 // 1.2: and of the objects under the top one there
+            for (let yy = Math.max(0, -o.sy); yy < o.h && o.sy + yy < H; yy++) for (let xx = Math.max(0, -o.sx); xx < o.w && o.sx + xx < W; xx++)
+                if (over[(o.sy + yy) * W + o.sx + xx] !== 255) ob.idx[yy * o.w + xx] = 255; });
         if (h0 >= 0) { const hh = h1 - h0 + 1, idx = new Uint8Array(W * hh).fill(255); idx.set(r.hud.subarray(h0 * W, (h1 + 1) * W));
             objects.push({ id: opts.hudId !== undefined ? opts.hudId : 0x7fff0000, w: W, h: hh, idx, x: camX, y: camY + h0, ox: 0, oy: 0, screen: true }); }
         const sprites = [], runs = new Map(), mates = new Map(), nth = {};   // 1.1: the odd, attached sprite of every line by y and its number

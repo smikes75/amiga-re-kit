@@ -785,6 +785,26 @@ scene from what the game does to the hardware and asks the game for one thing it
   16 + (the even sprite's bits | the odd one's << 2), the odd sprite's bits taken at the even one's place and the odd
   sprite not drawn by itself, as `arek_display.h` does. Not checked against the emulator: a pair at two places, an
   attached odd sprite without its even one (the display model and the scene treat them alike).
+- **The planes an object wrote** (1.20.0, wb-scenerec 1.2 - Alien Breed Tower Assault, KIT-GAP G27): a blit is an object's
+  part also when the destination is read through B instead of C (B = D, B not shifted, one value of A keeps B: the
+  game's `D = A | B`, BLTCON0 `$0DFC`, into the fifth plane of its dark levels, which is light and which no cookie-cut
+  touches - an object's own light and the player's lamp). Until 1.19.1 such a blit was a copy: the words of its
+  rectangle got a new generation, and the fifth plane was all background. And an object is the planes
+  it wrote: the record has them for every pixel of an object (`ArsRec.pm`, `ars_layout(14)`), `toScene` composes a
+  pixel from those planes and the other planes of what is under it (the clean window, the objects before), and gives
+  the object's `idx` that whole colour inside the window, `planes` (all it wrote) and `pm` (per pixel). An object under
+  the lamp is 16-31 as on the screen instead of 0-15 with every pixel in `over`. An object of such planes ONLY - the
+  lamp itself, `planes === 16` - carries the colours of the ground that was under it at its pass; a page that wants
+  the ground to stay the ground takes it out by `planes` and draws the light its own way. A pixel `over` shows is cut
+  out of every object that covers it (1.1: of the top one only - the one below showed above the game's pixel).
+  Measured by the game's agent on its page with the candidate (the scene from the kit's record alone, 48 samples a
+  level while walking and shooting, against the engine's picture): samples without a difference 22/48 -> 48/48 in
+  level 10, 15/31 -> 32/32 in level 7, 42/48 -> 48/48 in level 34; pixels left to `over` 372 a sample (1 037 at most)
+  -> 0; the levels without darkness 48/48 before and after. The lights as objects of the scene cost smoothness
+  there (`arek web smooth`: the objects' jitter 0.034 px against 0.004 with the lights left to the window), so the
+  game's page takes `planes === 16` out. The game also has a branch that ORs an object's mask into all five planes;
+  its agent did not see it run - that case (and a picture wholly under such a blit, which left the record until
+  1.19.1) is covered by the kit's synthetic game only.
 - **The blitter's words in time** (1.13.0): the host stores a blit's D words when the blitter writes them (1.10.0), so at
   the return of the object's routine its last blit is still running. The recorder takes the words a blit leaves from the
   host's queue (`ARS_LEFT(k, w)`; a host of its own defines it), not from memory - until 1.12.0 a game whose routine

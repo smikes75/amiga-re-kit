@@ -17,7 +17,11 @@
  *     are kept, and placed on the screen when a frame shows them (plane, row and column in the displayed ring - also the
  *     rows the window does not show, and the margin at a row's end, which is the next row's left edge); all parts of one
  *     call of the routine are one picture (the parts of a helicopter, the two pieces of a picture split by the ring's
- *     end) - kind 0 with B, kind 1 without (a shadow, a flash), in the order drawn;
+ *     end) - kind 0 with B, kind 1 without (a shadow, a flash), in the order drawn. 1.20.0: the destination may be read
+ *     through B as well (B = D, no shift of B, one value of A keeps B: minterm & $0F = $0C or & $F0 = $C0 - Alien Breed
+ *     Tower Assault's D = A | B, BLTCON0 $0DFC, into the light plane of its dark levels); C is then
+ *     the picture (kind 0 with C, kind 1 without). And an object need not write every plane: the record says for every
+ *     pixel of an object which planes it wrote (ArsRec.pm) - the others are the picture's under it;
  *   - the clean playfield: the word under the first object blit, kept until something else writes the word (a restore
  *     blit, a full copy), so the window shows the background under the objects without knowing the game's buffers;
  *   - which objects a frame shows: a call with a word in the shown ring that nothing but objects wrote since (every other
@@ -93,7 +97,7 @@
 typedef struct { uint32_t obj_pc; int obj_reg, obj_x, obj_y, obj_img; uint32_t pass_pc, logic_pc, cam_x, cam_y;
                  int ring_rows; uint32_t ring_base[4]; } ArsConf;   /* 1.13.0: the ring's rows and the buffers' starts (0: learnt from a wrap in the window) */
 typedef struct { uint32_t serial, node, w0, w1; int32_t pass, k; uint16_t x, y, img, pi; } ArsOcc;   /* pi: the node's place in this pass's list */
-typedef struct { uint32_t w; uint16_t m, v, g, k; } ArsWr;                 /* w: word index | ARS_SHADOW (no B: kind 1); g: the word's generation; k: its number in its blit */
+typedef struct { uint32_t w; uint16_t m, v, g, k; } ArsWr;                 /* w: word index | ARS_SHADOW (no picture channel: kind 1); g: the word's generation; k: its number in its blit */
 typedef struct { uint32_t node; int32_t serial, k, kind, x, y, img, pass, sx, sy, w, h, pix; } ArsObj;
 typedef struct { int16_t y, k, hs, att; uint16_t da, db; } ArsSl;
 typedef struct { uint32_t node; int16_t x, y, img, pad; } ArsNx;
@@ -108,6 +112,7 @@ typedef struct {
     uint8_t pix[ARS_POOL];                                               /* the objects' pictures, 255 = transparent */
     ArsSl sl[ARS_NSL];
     ArsNx nx[ARS_NN];
+    uint8_t pm[ARS_POOL];                                                /* 1.20.0: the planes an object wrote at each pixel of its picture (bit k = plane k; 0 where pix is 255) */
 } ArsRec;
 typedef struct { int stamp, n, nw, hr; int base[2]; uint32_t pt[6]; uint16_t con0, con2, diws, diwe; } ArsLine;
 
@@ -176,13 +181,19 @@ static void ars_blit(uint16_t size) {
     int usea = (con0 >> 11) & 1, useb = (con0 >> 10) & 1, usec = (con0 >> 9) & 1, used = (con0 >> 8) & 1, ash = con0 >> 12, desc = (con1 >> 1) & 1;
     uint32_t mask = MEMSZ - 1;
     uint32_t apt = ((uint32_t)ARS_CREG(0x050) << 16 | ARS_CREG(0x052)) & mask & ~1u, cpt = ((uint32_t)ARS_CREG(0x048) << 16 | ARS_CREG(0x04a)) & mask & ~1u,
-             dpt = ((uint32_t)ARS_CREG(0x054) << 16 | ARS_CREG(0x056)) & mask & ~1u;
-    int16_t amod = (int16_t)ARS_CREG(0x064), cmod = (int16_t)ARS_CREG(0x060), dmod = (int16_t)ARS_CREG(0x066);
+             dpt = ((uint32_t)ARS_CREG(0x054) << 16 | ARS_CREG(0x056)) & mask & ~1u, bpt = ((uint32_t)ARS_CREG(0x04c) << 16 | ARS_CREG(0x04e)) & mask & ~1u;
+    int16_t amod = (int16_t)ARS_CREG(0x064), cmod = (int16_t)ARS_CREG(0x060), dmod = (int16_t)ARS_CREG(0x066), bmod = (int16_t)ARS_CREG(0x062);
     if (!used) return;
     /* masked by A: one value of A keeps C (A = 0: minterm & $0F = $0A, D = A ? f(B, C) : C - a cookie-cut, an OR; A = 1: minterm
      * & $F0 = $A0, D = A ? C : f(B, C) - SWIV's shadow, D = A & C with the mask inverted); the other changes the bits */
-    int keep0 = (con0 & 0x0f) == 0x0a, keep1 = (con0 & 0xf0) == 0xa0, inv = keep1;
-    int masked = usec && (keep0 ^ keep1) && cpt == dpt && cmod == dmod && !(con1 & 0x1a);
+    int keep0 = (con0 & 0x0f) == 0x0a, keep1 = (con0 & 0xf0) == 0xa0;
+    int maskc = usec && (keep0 ^ keep1) && cpt == dpt && cmod == dmod && !(con1 & 0x1a);
+    /* 1.20.0: or the destination is read through B (B = D, B not shifted) and one value of A keeps B (A = 0: minterm & $0F =
+     * $0C, D = A ? f(B, C) : B; A = 1: minterm & $F0 = $C0) - Tower Assault's D = A | B ($0DFC). Until 1.19.1 such a blit was
+     * a copy: every word of its rectangle got a new generation and the objects drawn there before were gone from the record */
+    int keepb0 = (con0 & 0x0f) == 0x0c, keepb1 = (con0 & 0xf0) == 0xc0;
+    int maskb = !maskc && useb && (keepb0 ^ keepb1) && bpt == dpt && bmod == dmod && !(con1 & 0xf01a);
+    int masked = maskc || maskb, inv = maskc ? keep1 : keepb1, nopic = maskc ? !useb : !usec;   /* nopic: no picture channel - a shadow, a flash (kind 1) */
     int st = desc ? -2 : 2;
     ARS_LASTEV = 0;
     if (!masked) {                                 /* a copy, a fill, a clear: whatever was there is gone */
@@ -194,7 +205,7 @@ static void ars_blit(uint16_t size) {
     }
     int occ = 0;
     if (ARS_CUR && ARS_M && ARS_M->a[7] <= ARS_CUR_SP && ars_occ(ARS_CUR)) { occ = (int)ARS_CUR; ARS_CUR_NB++; }
-    ARS_PB.on = 1; ARS_PB.occ = occ; ARS_PB.shadow = !useb; ARS_PB.wr0 = ARS_WRN;
+    ARS_PB.on = 1; ARS_PB.occ = occ; ARS_PB.shadow = nopic; ARS_PB.wr0 = ARS_WRN;
     uint16_t aold = 0; uint32_t a = apt, d = dpt;
     for (int y = 0; y < h; y++) {
         for (int i = 0; i < wd; i++) {
@@ -207,7 +218,7 @@ static void ars_blit(uint16_t size) {
             uint32_t w = (d & mask) >> 1;
             if (m) {
                 if (occ && !ARS_SV[w]) { ARS_BG[w] = ars_mem(w); ARS_SV[w] = 1; ARS_MU[w] = 0; }
-                ArsWr *r = &ARS_WR[ARS_WRN & (ARS_NWR - 1)]; r->w = w | (useb ? 0 : ARS_SHADOW); r->m = m; r->v = 0; r->g = ARS_GEN[w]; r->k = (uint16_t)(y * wd + i); ARS_WRN++;
+                ArsWr *r = &ARS_WR[ARS_WRN & (ARS_NWR - 1)]; r->w = w | (nopic ? ARS_SHADOW : 0); r->m = m; r->v = 0; r->g = ARS_GEN[w]; r->k = (uint16_t)(y * wd + i); ARS_WRN++;
             }
             if (usea) a += (uint32_t)st;
             d += (uint32_t)st;
@@ -484,7 +495,8 @@ static void ars_record(int n) {
                         if (pass2 == 1) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (y < y0) y0 = y; if (y > y1) y1 = y; continue; }
                         uint8_t *p = R->pix + R->obj[no].pix + (y - y0) * (x1 - x0 + 1) + (xx - x0);
                         if (*p == 255) *p = 0;
-                        *p = (uint8_t)((*p & ~(1 << k)) | (((r->v >> (15 - b)) & 1) << k)); }
+                        *p = (uint8_t)((*p & ~(1 << k)) | (((r->v >> (15 - b)) & 1) << k));
+                        R->pm[p - R->pix] |= (uint8_t)(1 << k); }
                 }
                 if (pass2 == 1) {
                     int w = x1 - x0 + 1, hgt = y1 - y0 + 1;
@@ -492,7 +504,7 @@ static void ars_record(int n) {
                     ArsObj *ob = &R->obj[no]; ob->node = o->node; ob->serial = (int32_t)o->serial; ob->k = o->k; ob->kind = kind;
                     ob->x = (int16_t)o->x; ob->y = (int16_t)o->y; ob->img = (int16_t)o->img; ob->pass = o->pass;
                     ob->sx = x0; ob->sy = y0; ob->w = w; ob->h = hgt; ob->pix = pool;
-                    memset(R->pix + pool, 255, (size_t)(w * hgt));
+                    memset(R->pix + pool, 255, (size_t)(w * hgt)); memset(R->pm + pool, 0, (size_t)(w * hgt));
                 }
             }
             pool += R->obj[no].w * R->obj[no].h;
@@ -570,6 +582,7 @@ int ars_layout(int i) {                            /* the record's size and the 
     case 11: return (int)sizeof(ArsObj);
     case 12: return (int)sizeof(ArsSl);
     case 13: return (int)sizeof(ArsNx);
+    case 14: return (int)offsetof(ArsRec, pm);     /* 1.20.0 (an engine before it: -1 - every pixel of an object is all its planes) */
     }
     return -1;
 }

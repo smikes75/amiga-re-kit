@@ -7,6 +7,23 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.20.0 (2026-12-04)
+
+- The scene recorder: an object is the planes it wrote, also when B reads the destination (Alien Breed Tower Assault,
+  KIT-GAP G27; `arek_scene.h`, `wb-scenerec.js` 1.2). The game ORs into the picture with `D = A | B` (BLTCON0 `$0DFC`,
+  BLTBPT = BLTDPT, no C): an object's own light and the player's lamp into the fifth plane of its dark levels, which
+  no cookie-cut touches. The recorder knew a masked blit by C = D only, so these were copies - the fifth plane was all
+  background - and an object's pixel was a whole colour, so under the lamp the record had 0-15 where the screen has
+  16-31 and the page left those pixels standing in `over` while the object moved. Now such a blit is a part of its object (kind 0 with C as the
+  picture, kind 1 without), the record has the planes written for every pixel of an object (`ArsRec.pm`,
+  `ars_layout(14)`), and `toScene` composes a pixel from them and the other planes of what is under it; objects gain
+  `planes` and `pm`. A pixel the record does not explain is cut out of every object that covers it, not only of the
+  top one. The record is 196 608 bytes longer (`ARS_POOL`); the new page with an engine before 1.20.0 (no `pm`) takes
+  every pixel for a whole colour, as 1.1 did. On the game's page (its agent, a candidate before the upload; the scene
+  from the kit's record alone against the engine's picture): samples without a difference 22/48 -> 48/48, 15/31 ->
+  32/32 and 42/48 -> 48/48 in three dark levels, the pixels left to `over` 372 a sample -> 0, the other levels as
+  before. Its page leaves the lights (`planes === 16`) to the window: as objects they cost smoothness.
+
 ## 1.19.1 (2026-12-03)
 
 - The bus model drops a sprite's control word only on the line of the SPRxCTL write (Shadow of the Beast III,
