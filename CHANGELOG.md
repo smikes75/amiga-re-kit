@@ -7,6 +7,25 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.20.2 (2026-12-10)
+
+- A blit across the frame's end no longer makes the display draw the next frame at once (Turrican II on 1.20.1: the
+  grid drawn over a level's end - in 6 of 201 frames the display had the whole frame drawn before the cells of beam
+  lines 1 - 25, 51 of 5 760 cells; none now). The host closed the picture's frame and then let the bus model roll,
+  which first brings the blitter up to the old frame's end: a D word between the CPU's last bus cycle and the
+  frame's end reached the host with its line of the old frame (311, 312) and the display already at line 0 of the
+  new one - `ard_until` drew the whole new frame. The host brings the blitter up to the frame's end before it closes
+  the picture's frame; no instruction runs in between.
+- A DMACONR read carried over the frame's end (1.0.73: BBUSY from a copy of the model that plays the roll and the
+  carry) leaves the blit's words alone. The copy kept the host's `blit_wr` (1.10.0) and `blit_irq` (1.11.2): playing
+  it stored the words the blit had left for real, before their slots (the game's first 1 100 frames: 45 such reads,
+  48 717 words, up to line 252 of the next frame), and a blit that ended in the copy set the BLIT request's time.
+  The copy has no callbacks now.
+- On the game (a scratch build of its sources): the chip RAM after 1 500 and 3 000 frames is 1.20.1's with each fix.
+  Two tests with a picture (`tests/test_host_blit_time.py`): a blit started on line 305 that reaches the picture in
+  the next frame - 1.20.1 drew an empty picture, and with the BBUSY poll a full one; both now dark above the row
+  where the blit overtakes the beam.
+
 ## 1.20.1 (2026-12-10)
 
 - The native engine in a thread no longer ends in its stack's guard page (Turrican II, on its way from kit 1.1.0 to

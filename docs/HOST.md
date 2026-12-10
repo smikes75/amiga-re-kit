@@ -719,6 +719,23 @@ the stack page 8873 / 8873). Level 29: an object drawn by blits beside the fetch
 frame - equal. Not done: the CPU's own writes to a line the beam is in (drawn with the line's end, as before); a
 blit that reads a word it wrote a round before sees the new word (the hardware the old one).
 
+**A blit across the frame's end (1.20.2).** Two places took a blit's words out of their time there:
+
+- the frame's roll. The host closes the picture's frame (`ard_until(ARD_LINES)`, `ard_frame_start`) and then lets the
+  bus model roll (`arek_bus_frame`), which first brings the blitter up to the old frame's end. A D word between the
+  CPU's last bus cycle and the frame's end reached the host there - with its line of the old frame (311, 312) and
+  the display already in the new one: the display drew the whole new frame at that moment, and nothing the blitter
+  or the CPU did in that frame was in its picture. The host now brings the blitter up to the frame's end before it
+  closes the picture's frame (no instruction runs in between: the words reach memory at the same point of the
+  program);
+- a DMACONR read whose bus cycle is carried over the frame's end. BBUSY is taken from a copy of the model that plays
+  the roll and the carry (1.0.73). The copy kept the host's `blit_wr` and `blit_irq`: playing it stored the words the
+  blit had left for real - they were in memory at that read, lines before their slots - and could set the BLIT
+  request's time from the copy's slots. The copy has no callbacks now.
+
+Measured on Turrican II (the grid drawn over a level's end, 201 frames with 5 760 cells): in 6 frames the display had
+drawn the whole frame before the cells of beam lines 1 - 25 (51 cells) - none now.
+
 **Translate again** (the hooks are in the runtime); a translation made before 1.10.0 runs as before, every blit at once.
 
 ### A list rebuilt every frame: what asks for a new map (1.10.1)

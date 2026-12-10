@@ -190,6 +190,109 @@ def test_the_beam_keeps_the_words_it_fetched_before_the_blitter_wrote_them(tmp_p
     assert all(all(now[y][x0:x1 + 1]) for y in lit2)
 
 
+ACROSS = ('4df900dff000'         # 1000 lea $dff000,a6
+          '3d7c%s0096'           # 1006 move.w #DMA,$96(a6)          DMAEN, BPLEN, COPEN, BLTEN (and BLTPRI)
+          '2d7cffffffff0044'     # 100c move.l #$ffffffff,$44(a6)
+          '3d7c0fff0040'         # 1014 move.w #$0fff,$40(a6)        BLTCON0: A, B, C and D, D = 1 - four bus cycles a word
+          '3d7c00000042'         # 101a move.w #0,$42(a6)
+          '2d7c0002000000' '50'  # 1020 move.l #$20000,$50(a6)       BLTAPT
+          '2d7c0002000000' '4c'  # 1028 move.l #$20000,$4c(a6)       BLTBPT
+          '2d7c0002000000' '48'  # 1030 move.l #$20000,$48(a6)       BLTCPT
+          '2d7c0001000000' '54'  # 1038 move.l #$10000,$54(a6)       BLTDPT: 150 rows above the picture's first
+          '0c2e00ff0006'         # 1040 cmpi.b #$ff,$6(a6)           line 255 ...
+          '66f8'                 # 1046 bne.s $1040
+          '0c2e00310006'         # 1048 cmpi.b #$31,$6(a6)           ... then line 305
+          '66f8'                 # 104e bne.s $1048
+          '3d7c57940058')        # 1050 move.w #$5794,$58(a6)        BLTSIZE: 350 rows of 20 words - into the next frame
+SHIFTS = ('723f'                 # 1056 moveq #63,d1
+          'e3a8'                 # 1058 lsl.l d1,d0                  134 clocks without a bus cycle
+          '60fc')                # 105a bra.s $1058
+POLL = ('082e00060002'           # 1056 btst #6,$2(a6)               DMACONR: BBUSY
+        '66f8'                   # 105c bne.s $1056
+        '60fe')                  # 105e bra.s *
+
+
+def _across(tmp_path, name, code, env=None):
+    """The picture of the frame behind the one a blit started in on line 305: one bitplane whose first row is the blit's
+    row 150, so the blit - 350 rows from its row 0 - reaches the picture while the beam is already in it."""
+    cc = bus.compiler()
+    if not cc:
+        pytest.skip('no C compiler')
+    d = tmp_path / name
+    d.mkdir()
+    img = bytearray(0x2000)
+    img[0x1000:0x1000 + len(code) // 2] = bytes.fromhex(code)
+    img[0x1200:0x1202] = bytes.fromhex('4e73')
+    src, _, _ = recomp.generate(bytes(img), 0, auto=[0x1000, 0x1200], timing=True, bus_table=True)
+    (d / 'game.c').write_text(src)
+    exe = d / 'host_trace'
+    subprocess.run([cc, '-O1', '-w', '-I', BUS, '-I', HOST, '-I', str(d), '-DGAME_SRC="game.c"', '-DTICK_PC=0x1200u',
+                    '-DHOST_IPL_MODEL=1', '-DHOST_ENTRY=f_001000', '-DHOST_L3=f_001200', os.path.join(HOST, 'arek_host_trace.c'),
+                    os.path.join(BUS, 'arek_bus.c'), os.path.join(BUS, 'arek_bus_vamiga.c'), '-lm', '-o', str(exe)], check=True)
+    st = d / 'state'
+    st.mkdir()
+    ram = bytearray(0x80000)
+    ram[:len(img)] = img
+    first = 0x10000 + 150 * 40                                            # the picture's first row: the blit's row 150
+    ram[0x3000:0x3030] = bytes.fromhex('00e0%04x' % (first >> 16) + '00e2%04x' % (first & 0xffff) + '01001200' '01020000' '01080000'
+                                       '008e2c81' '00902cc1' '00920038' '009400d0' '01800000' '01820fff' 'fffffffe')
+    (st / 'chip.bin').write_bytes(ram)
+    (st / 'slow.bin').write_bytes(bytes(0x80000))
+    creg = bytearray(512)
+    creg[0x96:0x98] = struct.pack('>H', 0x0280)                           # DMAEN | COPEN
+    creg[0x80:0x84] = struct.pack('>HH', 0, 0x3000)
+    (st / 'creg.bin').write_bytes(creg)
+    (st / 'state.txt').write_text('0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 7f000\n2700 %d 0 1000\nfe 0 0 0 0 5500\n100\n' % (312 * 227 + 100))
+    r = subprocess.run([str(exe), str(st), str(d / 'a.vtr'), '3', '--shots', str(d / 's'), '101:102'],
+                       capture_output=True, text=True, timeout=60, env={**os.environ, **(env or {})})
+    assert r.returncode == 0, r.stderr
+    rows = []
+    for fr in (101, 102):
+        raw = (d / ('s_%06d.raw' % fr)).read_bytes()
+        assert len(raw) == 716 * 285 * 3
+        lit = [sum(1 for x in range(716) if raw[(y * 716 + x) * 3] > 128) for y in range(285)]
+        rows.append([(y - 18, n) for y, n in enumerate(lit) if n])       # (the picture's row - line 44 is row 0, bright pixels)
+    return rows
+
+
+def _with_the_beam(after):
+    """The blit reached the picture's first row when the beam was some rows into it: those rows are dark, the row of the
+    overtaking is bright from a word's edge on, every row below is bright as a whole."""
+    assert after and 2 < after[0][0] < 40, after[:3]
+    assert [r for r, _ in after] == list(range(after[0][0], 200))
+    assert 0 < after[0][1] < 640 and after[0][1] % 32 == 0, after[0]
+    assert all(n == 640 for _, n in after[1:])
+
+
+def test_a_blit_across_the_frames_end_is_drawn_with_the_beam(tmp_path):
+    """1.20.2 (Turrican II, the grid of a level's end): the blit's D words between the CPU's last bus cycle and the frame's
+    end were stored by the bus model's roll - after the display had begun the next frame - with their lines of the old
+    frame (312): the display drew the whole new frame at that moment and nothing the blit (or the CPU) did in that
+    frame was in its picture - here an empty picture, the blit reaches its first row only in that frame. The CPU
+    shifts for 134 clocks a turn, so words fall between its last bus cycle and the frame's end (three nops set the
+    loop's phase: without them its last bus cycle is behind the blit's last word of the frame and 1.20.1 drew it right)."""
+    code = ACROSS % '83c0' + '4e71' * 3 + SHIFTS
+    before, after = _across(tmp_path, 'a', code)
+    assert before == []                                                    # the blit starts below the picture
+    _with_the_beam(after)
+    assert after[0][0] == 7
+    # the whole blit at its BLTSIZE: every row
+    _, now = _across(tmp_path, 'n', code, {'HOST_BLIT_NOW': '1'})
+    assert now == [(r, 640) for r in range(200)]
+
+
+def test_a_dmaconr_read_carried_over_the_frames_end_leaves_the_blits_words(tmp_path):
+    """1.20.2: the same blit with BLTPRI, the CPU polling BBUSY behind it - its read finds no slot before the frame's end
+    and BBUSY is taken from a copy of the model that plays the roll and the carry (1.0.73). The copy kept the host's
+    blit_wr (1.10.0): playing it stored every word the blit had left at that read (6 512 here, slots up to line 125 of
+    the next frame), so that frame began with the whole blit in memory - every row bright. The copy tells nobody now:
+    the words come at their slots."""
+    before, after = _across(tmp_path, 'p', ACROSS % '87c0' + POLL)
+    assert before == []
+    _with_the_beam(after)
+    assert after[0][0] == 3
+
+
 HOOK = r"""
 #include "arek_bus_glue.h"
 #include "arek_host.h"

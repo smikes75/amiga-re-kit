@@ -142,6 +142,12 @@ static int arek_glue_bbusy_carried(void) {
     AREK_KEEP static ArekBus *tp = 0;                    /* 1.20.1: the model's copy too - 445 KB as a local (arek_host.h, h_premap_next) */
     if (!tp && !(tp = (ArekBus *)malloc(sizeof *tp))) return arek_bus_bbusy(b, AREK_GLUE.t);
     ArekBus *t = tp; *t = *b; memcpy(own2, b->own, n); memcpy(R2, b->regs, sizeof R2); t->own = own2; t->regs = R2; t->ahead = 0;
+    /* 1.20.2 (Turrican II): the copy's blitter tells nobody. It kept the host's callbacks (blit_wr, 1.10.0; blit_irq,
+     * 1.11.2), so playing the frame's roll on the copy took the blit's D words out of the host's queue for real - they
+     * were in memory at the DMACONR read, before their slots (the game's first 1 100 frames: 45 such reads, 48 717
+     * words, up to 19 252 at one read and up to line 252 of the next frame) - and a blit that ended in the copy set
+     * the BLIT request's time from the copy's slot */
+    t->blit_wr = 0; t->blit_irq = 0;
     double len = (double)b->lines * b->hpos, tt = AREK_GLUE.t > len ? AREK_GLUE.t - len : 0;
     arek_bus_frame(t, b->lines);
     tt = arek_bus_frame_carry(t, tt);

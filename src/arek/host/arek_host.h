@@ -998,6 +998,15 @@ static void host_events(void) {
         if (H_OWN_DUMP) { fwrite(&H_FRAME, sizeof H_FRAME, 1, H_OWN_DUMP); fwrite(OWN, 1, (size_t)H_LINES * HOST_HPOS, H_OWN_DUMP); }
         arek_paula_run(&H_PAULA, H_PAULA.frame_base + len - 1e-9);
         arek_paula_run(&H_VOICES, H_PAULA.frame_base + len - 1e-9);   /* 1.0.93 */
+        /* 1.20.2 (Turrican II): the blitter up to the frame's end HERE, while the display is still in that frame. The bus
+         * model does it at its roll (arek_bus_frame), which comes after ard_frame_start: a D word written between the
+         * CPU's last bus cycle and the frame's end reached h_blit_wr with its line of the old frame (311, 312) and the
+         * new frame's ARD_NEXT of 0 - ard_until drew the whole new frame at once, before the CPU did anything in it.
+         * The game's grid of a level's end is drawn by blits across the frame's end: in 6 of its 201 frames (913, 935,
+         * 938, 941, 952 and 955 ended so) the display had the frame drawn before the cells of beam lines 1-25 (51 of
+         * 5 760 cells). The map is the one arek_bus_frame would see (the sound's slots are in it); no instruction
+         * runs in between, so the words reach memory at the same point of the program as before */
+        { ArekBus *cb = arek_glue_bus(); if (cb->bl.on) arek_bus_blt_advance(cb, (uint32_t)(cb->lines * cb->hpos) - 1); }
         ard_until(ARD_LINES);
         { long fr = H_FRAME0 + H_FRAME;
           if (H_SHOT_PREFIX && fr >= H_SHOT_FIRST && fr <= H_SHOT_LAST) {
