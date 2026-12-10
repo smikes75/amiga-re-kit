@@ -264,6 +264,10 @@ With `--thread` the game runs in its own thread over shared memory (pthreads, no
 COOP / COEP) and waits in the same wait loops. Its first frame needs no permission: right after `engine_run()`
 the thread computes frame 0 and `engine_done()` is 1 before the page has allowed anything, so a page counts its
 inputs from the engine's start, not from `engine_done()` read after it (JUMP-amiga, 1.1.0).
+Natively (`--native --thread`, `--lib`) the game's thread is made with the stack of a main thread, 8 MB
+(`--define ENGINE_STACK=bytes` for another size; 1.20.1, Turrican II): a thread's default is 512 KB on macOS and
+iOS, and up to 1.20.0 the host itself put a 445 KB copy of the bus model on it - the engine ended in the stack's
+guard page (exit 138) where the same game ran without `--thread` and in WebAssembly (8 MB there).
 
 ```
 arek host state cap/s0 state0 && arek host pack state0 state0.bin      # the state as one file (engine_init)

@@ -56,7 +56,8 @@ the thread computes on without a permit under 15 ms of reserve. Without shared m
 
 Rules that are not options: a camera, object or sprite that jumps more than `jumpMax` (40 px) is shown at the new
 place, not crossed; a frame without a new pass for `passMax` (100 ms) counts as a pass; an older pass after a newer
-one is ignored; after a jump or a restart `takt.reset(done)`; the atlas `dirty` of a frame never drawn is still
+one is ignored; after a jump or a restart `takt.reset(done)` - with the engine in a thread only after the page has
+taken over every frame the thread has finished (WB-PLYNULOST.md: the timeline stays ahead otherwise); the atlas `dirty` of a frame never drawn is still
 uploaded; the view's camera is never left of the map's edge.
 
 ## The decisions a game makes (each behind a Debug switch until the author chooses)

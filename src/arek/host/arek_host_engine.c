@@ -395,6 +395,9 @@ static void g_game(void) {
 #endif
 }
 #ifdef ENGINE_THREAD
+#ifndef ENGINE_STACK
+#define ENGINE_STACK (8u << 20)
+#endif
 static void *g_thread(void *arg) {
     (void)arg;
     for (;;) {
@@ -410,8 +413,19 @@ static void *g_thread(void *arg) {
 API int engine_run(void) {
     if (G_RUN && !G_PARK) return -1;
     if (G_RUN) { __atomic_store_n(&G_GO, 1, __ATOMIC_SEQ_CST); g_wake_go(); return 0; }
-    G_RUN = 1; pthread_t t;
-    if (pthread_create(&t, 0, g_thread, 0)) { G_RUN = 0; return -2; }
+    G_RUN = 1; pthread_t t; pthread_attr_t *ap = 0;
+#ifndef __EMSCRIPTEN__
+    /* 1.20.1 (Turrican II): the game's thread gets the stack a main thread has. The default of a thread is 512 KB on
+     * macOS and iOS (8 MB on Linux, and DEFAULT_PTHREAD_STACK_SIZE of the WebAssembly build is 8 MB): a game with deep
+     * calls ran natively without --thread and not with it. -DENGINE_STACK=bytes for another size */
+    pthread_attr_t at; int have = !pthread_attr_init(&at);
+    if (have && !pthread_attr_setstacksize(&at, (size_t)(ENGINE_STACK))) ap = &at;
+#endif
+    int err = pthread_create(&t, ap, g_thread, 0);
+#ifndef __EMSCRIPTEN__
+    if (have) pthread_attr_destroy(&at);
+#endif
+    if (err) { G_RUN = 0; return -2; }
     pthread_detach(t); return 0;
 }
 API void engine_stop(void) { __atomic_store_n(&G_STOP, 1, __ATOMIC_SEQ_CST); g_wake_allow(); }

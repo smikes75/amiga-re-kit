@@ -945,14 +945,20 @@ static uint8_t OWN_NEXT[HOST_MAXLINES * HOST_HPOS];
 /* 1.7.5 (ABTA, the game's start on line 310: COP1LC, then DMACON $83D0): the write that asks for the map again is not
  * in the registers yet - the next frame was mapped with DMA still off, no Copper on line 0, and the instruction across
  * the frame's end took slot 0 (vAmiga: refresh and Copper up to clock 6, the CPU in 7; 7 colour clocks) */
+/* 1.20.1 (Turrican II): the copy of the model is malloc'ed, not a local. ArekBus has been 445 KB since 1.13.3 (the
+ * Copper's fetched and written words by address: 1.10.1, 1.13.3) and the compiler puts this function into its callers:
+ * host_events and h_bus_ahead each had a 445 KB frame, and a thread has 512 KB of stack on macOS and iOS - the native
+ * engine in a thread ended in the stack's guard page. Scratch, written whole before it is read: not state (AREK_KEEP) */
 static void h_premap_next(int off, uint16_t v) {
-    ArekBus *b = arek_glue_bus(); ArekBus t = *b; static uint16_t R2[0x100];
-    memcpy(R2, b->regs, sizeof R2); t.regs = R2; t.own = OWN_NEXT; t.lines = H_LINES;
-    t.cap_on = 0;                                         /* 1.11.1: the next frame's Copper starts at COP1LC, whatever the capture's stood at */
+    ArekBus *b = arek_glue_bus(); AREK_KEEP static ArekBus *tp = 0; static uint16_t R2[0x100];
+    if (!tp && !(tp = (ArekBus *)malloc(sizeof *tp))) return;   /* no memory: the next frame's first lines stay as the frame's roll maps them */
+    ArekBus *t = tp; *t = *b;
+    memcpy(R2, b->regs, sizeof R2); t->regs = R2; t->own = OWN_NEXT; t->lines = H_LINES;
+    t->cap_on = 0;                                        /* 1.11.1: the next frame's Copper starts at COP1LC, whatever the capture's stood at */
     if (off == 0x096) { if (v & 0x8000) R2[0x096 >> 1] |= v & 0x7fff; else R2[0x096 >> 1] &= (uint16_t)~v; }
     else if (off >= 0) R2[(off & 0x1fe) >> 1] = v;
-    memcpy(t.spr_ve0, b->spr_ve_end, sizeof t.spr_ve0);   /* 1.0.73: the next frame starts with the sprites' VSTOP of this one's end */
-    arek_bus_frame_map(&t);
+    memcpy(t->spr_ve0, b->spr_ve_end, sizeof t->spr_ve0); /* 1.0.73: the next frame starts with the sprites' VSTOP of this one's end */
+    arek_bus_frame_map(t);
     for (int k = 0; k < 2 * HOST_HPOS; k++) { uint32_t j = (uint32_t)H_LINES * HOST_HPOS + k;
         if (j >= (uint32_t)HOST_MAXLINES * HOST_HPOS) break;
         uint8_t o = b->own[j];                            /* 1.7.5: what an earlier premap put there goes (the CPU's, the disk's, audio and the blitter stay) */

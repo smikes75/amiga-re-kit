@@ -47,15 +47,26 @@ import os
 _REQUIRED = ('no C compiler', 'no node')
 
 
+def marks_of(src, name, module=''):
+    """(browser, timing) for a test by its source, its name and its module's name. 1.20.1: a browser test of a smoothness
+    module is a timing test too - four tests of test_web_smooth.py measure through the module's helper, so their own
+    source does not say `websmooth`: at a load of 9 a core (2026-12-10, three sessions' parity sets) two of them failed
+    without a second try, on a change that touches no page."""
+    browser = 'playwright' in src or 'websmooth' in src or 'webreplay' in src or 'webtest.run' in src
+    timing = 'websmooth' in src or 'smooth' in name or 'latency' in name or ('playwright' in src and 'smooth' in module)
+    return browser, timing
+
+
 def pytest_collection_modifyitems(config, items):
     for item in items:
         try:
             src = inspect.getsource(item.function)
         except (OSError, TypeError, AttributeError):
             continue
-        if 'playwright' in src or 'websmooth' in src or 'webreplay' in src or 'webtest.run' in src:
+        browser, timing = marks_of(src, item.name, getattr(item.module, '__name__', ''))
+        if browser:
             item.add_marker(pytest.mark.browser)
-        if 'websmooth' in src or 'smooth' in item.name or 'latency' in item.name:
+        if timing:
             item.add_marker(pytest.mark.timing)
 
 

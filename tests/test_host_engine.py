@@ -142,6 +142,65 @@ def test_threaded_engine_native_and_wasm(tmp_path):
     assert r.stdout.strip().splitlines()[-1] == want
 
 
+FRAME_LIMIT = 65536
+
+
+def test_no_engine_function_has_a_big_stack_frame(tmp_path):
+    """1.20.1 (Turrican II): ArekBus has been 445 KB since 1.13.3 (the Copper's fetched and written words by address) and
+    two functions copied it into a local: h_premap_next - which the compiler also puts into host_events and h_bus_ahead -
+    and arek_glue_bbusy_carried (in bus_bbusy_hook). A thread has 512 KB of stack on macOS and iOS: the game's native
+    engine in a thread ended in the stack's guard page once two of them were on it. The copies are malloc'ed now; the
+    compiler is asked to name every frame above 64 KB in the threaded engine and names none (1.20.0's sources: those
+    four, 445 264 - 445 312 bytes)."""
+    if not bus.compiler():
+        pytest.skip('no C compiler')
+    probe = tmp_path / 'probe.c'
+    probe.write_text('void g(char *); void f(void) { char big[4 * %d]; g(big); }\n' % FRAME_LIMIT)
+    flag = '-Wframe-larger-than=%d' % FRAME_LIMIT
+    r = subprocess.run([bus.compiler(), '-O2', flag, '-c', str(probe), '-o', str(tmp_path / 'probe.o')], capture_output=True, text=True)
+    if r.returncode or 'frame' not in r.stderr:
+        pytest.skip('the compiler does not report frame sizes')
+    build_state(tmp_path)
+    cmd = host.engine_command(str(tmp_path / 't'), str(tmp_path / 'game.c'), 'f_001100', 'f_001000', native=True, thread=True,
+                              src=str(tmp_path / 'externs.c'), defines=['HOST_L4=f_001180'], extra=[flag])
+    os.makedirs(tmp_path / 't')
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    assert 'frame' not in r.stderr, r.stderr
+
+
+def test_the_game_thread_has_a_main_threads_stack(tmp_path):
+    """1.20.1: the game's thread is made with a stack of ENGINE_STACK bytes, 8 MB unless defined - a thread's default is
+    512 KB on macOS and iOS, so a game with deep calls ran natively without --thread and not with it. A hook on the game's
+    thread (ENGINE_FRAME_RECORD) with 2 MB of locals runs; with -DENGINE_STACK=262144 the same build ends in the guard
+    page (the define reaches the thread, the hook runs on it), and the plain game runs on those 256 KB and prints the
+    line of the default build - with 1.20.0's copy of the model on the stack it could not."""
+    if not bus.compiler():
+        pytest.skip('no C compiler')
+    build_state(tmp_path)
+    args = [str(tmp_path / 'state.bin'), '30', '--disk', '0', str(tmp_path / 'disk.adf')]
+
+    def run(name, defines, src='externs.c'):
+        host.engine_build(str(tmp_path / name), str(tmp_path / 'game.c'), 'f_001100', 'f_001000', native=True, thread=True,
+                          src=str(tmp_path / src), defines=['HOST_L4=f_001180'] + defines)
+        return subprocess.run([str(tmp_path / name / 'arek_host_engine_mt')] + args, capture_output=True, text=True, timeout=60)
+    want = run('d', [])
+    assert want.returncode == 0 and want.stdout.startswith('frames 30 '), want.stderr
+    small = run('s', ['ENGINE_STACK=262144'])
+    assert small.returncode == 0 and small.stdout == want.stdout, small.stderr
+    (tmp_path / 'deep.c').write_text(EXTERNS + """
+static void my_record(int n) {                       /* on the game's thread: 2 MB of locals, touched from the top down a page at a time */
+    volatile char big[2 << 20];
+    for (long i = (long)sizeof big - 1; i >= 0; i -= 4096) big[i] = (char)n;
+    wr16_raw(0x4100, (uint16_t)(n + 1 + big[sizeof big - 1] - (char)n));
+}
+""")
+    deep = run('h', ['ENGINE_FRAME_RECORD=my_record'], src='deep.c')
+    assert deep.returncode == 0 and deep.stdout.startswith('frames 30 '), deep.stderr
+    over = run('o', ['ENGINE_FRAME_RECORD=my_record', 'ENGINE_STACK=262144'], src='deep.c')
+    assert over.returncode < 0, (over.returncode, over.stdout)       # killed by the signal of the guard page
+
+
 def test_threaded_engine_restart_starts_the_sound_count_again(tmp_path):
     """Xenon 2 KIT-GAP 16: the worklet turns the count of samples written into a place in the ring (count % n), so a restart
     (engine_stop, engine_init, engine_run) has to take the count back with the write position; the count read stays

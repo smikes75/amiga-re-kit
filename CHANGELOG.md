@@ -7,6 +7,23 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.20.1 (2026-12-10)
+
+- The native engine in a thread no longer ends in its stack's guard page (Turrican II, on its way from kit 1.1.0 to
+  1.20.0: `arek host engine --native --thread` exit 138 between frames 1 500 and 2 000, the same game fine without
+  the thread and in WebAssembly). `ArekBus` has been 445 KB since 1.13.3 (the Copper's fetched and written words by
+  address, 1.10.1 and 1.13.3) and two functions copied it into a local: `h_premap_next` (arek_host.h; the compiler
+  puts it into `host_events`, `h_bus_ahead` and `hw_write_hook`) and `arek_glue_bbusy_carried` (arek_bus_glue.h). A
+  thread's default stack is 512 KB on macOS and iOS. The copies are malloc'ed (scratch outside the saved state), and
+  the game's thread is made with 8 MB (`-DENGINE_STACK=bytes`; natively and in `--lib`, WebAssembly had 8 MB). No
+  model's behaviour changes. On the game (a scratch copy of its sources): 1 500 frames give the line and the chip RAM
+  of 1.20.0, 6 000 frames run - also with the thread left at 512 KB -, and the chip RAM after 3 000 frames equals
+  its WebAssembly engine's (the step of its check that could not run).
+- Docs: with the engine in a thread `takt.reset(done)` comes after the page has taken over every frame the thread
+  finished (WB-PLYNULOST.md, WB-RECIPE.md; Alien Breed SE92: a key reached the drawn camera after 177 ms instead of 29).
+- The suite: the browser tests of a smoothness module are timing tests whatever their names (tests/conftest.py) - four
+  of test_web_smooth.py had no second try on a loaded machine.
+
 ## 1.20.0 (2026-12-04)
 
 - The scene recorder: an object is the planes it wrote, also when B reads the destination (Alien Breed Tower Assault,

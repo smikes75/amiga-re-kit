@@ -139,11 +139,13 @@ static int arek_glue_bbusy_carried(void) {
     ArekBus *b = &AREK_GLUE.bus; AREK_KEEP static uint8_t *own2 = 0; AREK_KEEP static size_t own2n = 0; static uint16_t R2[0x100];   /* 1.17.0: the scratch copy is malloc'ed - not state */
     size_t n = (size_t)b->maxlines * (size_t)b->hpos;
     if (own2n < n) { uint8_t *q = (uint8_t *)realloc(own2, n); if (!q) return arek_bus_bbusy(b, AREK_GLUE.t); own2 = q; own2n = n; }
-    ArekBus t = *b; memcpy(own2, b->own, n); memcpy(R2, b->regs, sizeof R2); t.own = own2; t.regs = R2; t.ahead = 0;
+    AREK_KEEP static ArekBus *tp = 0;                    /* 1.20.1: the model's copy too - 445 KB as a local (arek_host.h, h_premap_next) */
+    if (!tp && !(tp = (ArekBus *)malloc(sizeof *tp))) return arek_bus_bbusy(b, AREK_GLUE.t);
+    ArekBus *t = tp; *t = *b; memcpy(own2, b->own, n); memcpy(R2, b->regs, sizeof R2); t->own = own2; t->regs = R2; t->ahead = 0;
     double len = (double)b->lines * b->hpos, tt = AREK_GLUE.t > len ? AREK_GLUE.t - len : 0;
-    arek_bus_frame(&t, b->lines);
-    tt = arek_bus_frame_carry(&t, tt);
-    return arek_bus_bbusy(&t, tt);
+    arek_bus_frame(t, b->lines);
+    tt = arek_bus_frame_carry(t, tt);
+    return arek_bus_bbusy(t, tt);
 }
 int bus_bbusy_hook(void) {
     if (!AREK_GLUE.ready) return 0;

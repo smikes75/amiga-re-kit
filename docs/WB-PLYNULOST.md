@@ -236,7 +236,11 @@ gives `allow(n)`, the module gives the permits, the times and the pairs:
 - `takt.reset(done)` for a restart, a jump or the end of frames allowed outside the clock (1.1, Alien Breed II: a
   jump to a level allows `done + 24`): it takes the permit back (`allow(done)`) and the page skips the frames it has
   not shown, otherwise they get times now + n frames and the timeline stays ahead for good (140-172 ms, the keys that
-  much later); `takt.stats()` for the hooks (`hz`, `k`, `fm`, `ahead`, `missing`);
+  much later). With the engine in a thread the page first takes over every frame the thread has finished and resets
+  with that count: a frame finished before the reset and taken after it is stamped without a permit - the time before
+  plus a frame - and the timeline is that many frames ahead from then on (Alien Breed SE92, 1.20.1: a key reached
+  the drawn camera after 177 ms instead of 29 at about every third start of a level; `stats().ahead` shows it);
+  `takt.stats()` for the hooks (`hz`, `k`, `fm`, `ahead`, `missing`);
 - `takt.late()` (1.7, kit 1.0.78, SWIV): `[median, max]` ms of how long after its time a frame reached `stamp()`, over the
   last 256 (also `stats().late`) - what the objects' latency has to cover (G 2.16); `create({ now })` gives the clock's
   time source (default `performance.now`; wb-pagesim passes its simulated time).
