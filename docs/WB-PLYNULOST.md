@@ -894,3 +894,17 @@ newest frame camMean is the window's mean carried on by the camera's slope (2.9)
 10 ms past the newest frame and 10 px at 40 ms (KIT-GAP G21; on the game's page up to 11 rows of black under the
 ground for a view or two after a landing). The mean is now kept inside the limits of the frames the window covers -
 the widest range of them where they differ, so a zone's border is carried as before.
+
+**2.25 (kit 1.21.0, Turrican II): a layer that is part of the map (wb-scene 2.23).** A layer's camera at display time
+was its own less the view's margins - for a layer drawn over the map (the game's waterfall: holes in the tiles and a
+layer under them, `cam` = the game's camera) that is the game's camera less the margins. The view's camera is that
+too until the map's edge, where `clampCam` stops it: there the layer stood off its tiles by as much as the view had
+stopped, 1 - 13 px at the lower edge of the game's first level. `layers[].ground: true` (and `back.ground`) says the
+layer is part of the map, one pixel of it one of the map's: it is composed at the view's camera plus its own offset
+from the game's camera (`cam - rec.cam` in every frame) - at the edge, under `camMean`, a fixed axis and `camView`
+alike - and its device pixel is the ground's plus the offset's. The offset is interpolated as a layer's camera is: the
+pair of frames and the fraction, or `camMean`'s window over the view's run of frames, the short way round a wrapped
+axis, not across a jump. The game's water flows 3 rows a pass - with the newer frame's offset alone (the first
+candidate) it stood and jumped: 606 of 738 views at 60 Hz moved 3 rows and 132 none. `c.layers[].ground` carries the
+flag. A layer without it is composed as before: a layer with a speed of its own goes on with the game's camera while
+the view stands at the edge.

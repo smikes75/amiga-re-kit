@@ -7,6 +7,17 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.21.0 (2026-12-15)
+
+- `wb-scene` 2.23: `layers[].ground` / `back.ground` - a layer that is part of the map is composed at the view's
+  camera (Turrican II on 1.20.2: a waterfall drawn as a layer over holes in the tiles stood 1 - 13 px off its tiles
+  at the map's lower edge). A layer's camera was its own less the margins, the view's stops at the map's edge
+  (`clampCam`); with `ground: true` the layer is the view's camera plus its offset from the game's camera
+  (`cam - rec.cam`) and goes with the view - the edge, `camMean`, a fixed axis, `camView` -, its device pixel the
+  ground's plus the offset's. The offset is interpolated between the frames as a layer's camera is (the water flows
+  3 rows a pass). Layers without the flag, `reference()` and the GPU path are composed as before; the record's new
+  field is optional. `docs/WB-PLYNULOST.md` 2.25, `docs/WB-KRESBA.md`.
+
 ## 1.20.2 (2026-12-10)
 
 - A blit across the frame's end no longer makes the display draw the next frame at once (Turrican II on 1.20.1: the

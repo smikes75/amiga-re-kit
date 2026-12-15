@@ -90,6 +90,7 @@ rec.layers = [                                       // bottom up
   { id: 'clouds', cam: [x, -0],  w: 176, h: 23, wrap: 'x', idx, origin: [0, 0] },   // a picture of its own that repeats; its row 0 on window row 0
   { id: 'hills',  cam: [x, 0],   band: [82, 111] },                                  // pixels from game.layer on window rows 82-110
   { id: 'floor3', cam: [x, y],   band: [159, 164], over: true, cut: true },          // above the ground, and instead of it on its rows
+  { id: 'water',  cam: rec.cam,  ground: true },                                      // part of the map: with the view's camera (2.23)
 ];
 game.layer = (L, ly, x0, w, out) => {...};           // palette indices of layer L's row ly, columns x0 .. x0 + w - 1; 255 = nothing
 game.terrain = (wy, x0, w, out) => {...};            // the ground; with layers an index 255 is a HOLE
@@ -99,6 +100,11 @@ game.terrain = (wy, x0, w, out) => {...};            // the ground; with layers 
   the camera's speed moves half a pixel a frame - whole positions (0, 0, 1, 1, 2 ...) interpolate as a hold and a jump, the
   game's own counter with its remainder, or the camera times the ratio, as an even motion. `wrap` (+ `w`, `h`, the
   period) makes the interpolation take the short way round; a jump (wb-scene's `jumpMax`) is not interpolated across.
+- **`ground: true`** (wb-scene 2.23) for a layer that is part of the map - `cam` = the game's camera (plus the layer's
+  own offset), one pixel of it one of the map's: it is composed at the view's camera, so it stays on its tiles where
+  the view stops at the map's edge (without it such a layer stands off them there by as much as the view stopped).
+  Its own motion over the map - water that flows a few rows a pass - is the offset `cam - rec.cam`, interpolated
+  between the frames as any layer's camera is.
 - **The order**, bottom up: colour 0 of every row (the Copper's background), the layers that are not `over` in the record's
   order, the ground with its holes, `game.ground`, the layers that are `over`, the objects, the sprites, `game.top`.
 - **`band`** = window rows `[y0, y1)` the layer shows on, fixed on the screen. Without it the layer shows wherever it has

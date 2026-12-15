@@ -1,4 +1,4 @@
-// wb-scene.js 2.21 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
+// wb-scene.js 2.23 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
 // after Superfrog's switch - KIT-GAPS 40-43: screen-fixed sprites, the means over the interpolated camera, a layer of
 // drawings without identity, a guard for a pass that never changes, one timebase; 1.2 kit 0.9.2 - KIT-GAPS 44-46: no
 // interpolation across a jump, sprites[].id, camMean for both axes; 1.3 kit 0.9.3 - objects[].ox/oy, the drawing's offset
@@ -59,6 +59,12 @@
 // -2..+1 rows against the HUD as the view's camera moved against the window and the HUD shimmered): band row - the window's top
 // in the band (palScreen when given, else extY), clamped to the palette's rows - on both paths. The ground and everything
 // that moves with it keep the world row's palette.
+// 2.23 kit 1.21.0 - layers[].ground / back.ground (Turrican II: a waterfall drawn as a layer over holes in the tiles): a layer that
+// is part of the map sits at the VIEW's camera. A layer's camera was its own less the margins - the game's camera less the margins -
+// while the view stops at the map's edge (clampCam): there the layer stood off its tiles by as much as the view had stopped, 1 - 13
+// px at the map's lower edge. With ground the layer is the view's camera plus its offset from the game's camera (cam - rec.cam per
+// frame), and the offset is interpolated as a layer's camera is - the water flows 3 rows a pass, evenly - so the layer goes wherever
+// the view goes: the edge, camMean, fixedAxis, camView. Other layers are composed as before.
 // 2.22 kit 1.19.0 - camMean carried past the newest frame stays inside rec.limits (Shadow of the Beast III, KIT-GAP G21: a camera
 // falling onto its lowest row was carried 2.5 - 10 px below it by its slope for a view or two - black under the ground).
 // 2.21 kit 1.16.2 - objects[].ground (Shadow of the Beast III, KIT-GAP G17): an object that is with the ground in every pair. The
@@ -122,7 +128,11 @@
 //                                        (default under it, in its holes); cut = the ground is not drawn on its band; idx + origin
 //                                        as back's picture, or no idx: the page's adapter gives the pixels (wb-kresba game.layer).
 //                                        compose() gives every layer's camera at display time (c.layers, as back's: the same pair
-//                                        and fraction or camMean's window, less the view's margins). They are DRAWN by wb-kresba
+//                                        and fraction or camMean's window, less the view's margins). ground (2.23, optional) =
+//                                        true: the layer is part of the map (one pixel of it = one of the map) - composed at
+//                                        the view's camera plus its own offset cam - rec.cam (interpolated between the frames as
+//                                        a layer's camera is), so it stays on its tiles where the view stops at the map's edge;
+//                                        back.ground likewise. They are DRAWN by wb-kresba
 //                                        (the drawing from the game's state); reference() and the GPU path draw back only
 //     map: { gen, atlas, nslots, dirty, cols, rows, cells, origin },   optional, for the margins: atlas = Uint8Array(nslots*256)
 //                                        16 x 16 tiles (32 per atlas row, 512 x 512 texture), gen changes when the atlas is
@@ -215,7 +225,7 @@
 // Pure functions (Node too): lerp, clampCam, windowMean, pairById, fnv1a, x17, reference. No game data.
 'use strict';
 const WBSCENE = (() => {
-    const VERSION = '2.22';
+    const VERSION = '2.23';
     const lerp = (a, b, f) => a + (b - a) * f;
 
     /** The camera of a view extX / extY wider than the window, inside the game's limits: the game's camera minus the
@@ -427,8 +437,8 @@ const WBSCENE = (() => {
             return { s: pr.to, x: from ? lerp(from[0], tw[0], pr.f) : tw[0], y: from ? lerp(from[1], tw[1], pr.f) : tw[1], sx, sy };
         });
         const sub = subOf(vcam, view.S || 1, o);
-        return { A, B, f, OA, OB, of, cam: vcam, spriteCam, gcam, win, winAt: winOrigin(B), winRows: winRowsOf(B.window), map: B.map || null, limits: lim, objs, sprs, hud: B.hud || null, back: backOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped),
-                 layers: layersOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped),   // 2.20
+        return { A, B, f, OA, OB, of, cam: vcam, spriteCam, gcam, win, winAt: winOrigin(B), winRows: winRowsOf(B.window), map: B.map || null, limits: lim, objs, sprs, hud: B.hud || null, back: backOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped, vcam),
+                 layers: layersOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped, vcam),   // 2.20
                  W: win.w + 2 * ext.x, H: win.h + 2 * ext.y, S: view.S || 1, ext, fixed: o.fixedAxis || null, n: B.n, sub,
                  palScreen: o.palAnchor === 'screen' ? Math.round(gcam[1] - vcam[1]) : null };   // 2.3 (KIT-GAP 27): the band row of the game's screen row 0
     }
@@ -436,11 +446,30 @@ const WBSCENE = (() => {
      *  and fraction, or camMean's window), on a wrapped axis the short way round, less the view's margins - and in whole
      *  device pixels: floor(cam * S), or under subpixel round(cam * S - the playfield's fraction), since the picture it is
      *  drawn into is shifted by that fraction afterwards (the background within half a device pixel). */
-    function backOf(frames, A, B, f, tv, o, ext, S, sub, jumped) { return layerAt((fr) => fr.back, frames, A, B, f, tv, o, ext, S, sub, jumped); }
-    /** 2.20: a layer with a camera of its own at display time; of(fr) = the layer's record in frame fr (back, or layers[] by id). */
-    function layerAt(of, frames, A, B, f, tv, o, ext, S, sub, jumped) {
+    function backOf(frames, A, B, f, tv, o, ext, S, sub, jumped, vcam) { return layerAt((fr) => fr.back, frames, A, B, f, tv, o, ext, S, sub, jumped, vcam); }
+    /** 2.20: a layer with a camera of its own at display time; of(fr) = the layer's record in frame fr (back, or layers[] by id).
+     *  2.23: a layer with ground is part of the map - the view's camera (vcam: clamped at the map's edge, its mean, a fixed axis)
+     *  plus the layer's OFFSET from the game's camera (cam - rec.cam per frame) at display time: the offset is interpolated as a
+     *  layer's camera is (the pair and fraction or camMean's window, the short way round, not across a jump) - a layer that
+     *  flows over the map (water, 3 rows a pass) moves evenly and stays on the map. */
+    function layerAt(of, frames, A, B, f, tv, o, ext, S, sub, jumped, vcam) {
         const bk = of(B); if (!bk) return null;
         const wrap = wrapOf(bk.wrap);
+        if (bk.ground && vcam) {
+            const ob = [bk.cam[0] - B.cam[0], bk.cam[1] - B.cam[1]];                // the newer frame's offset; the others the short way round from it
+            const offOf = (fr, i) => { const l = of(fr); if (!l) return ob[i]; const v = l.cam[i] - fr.cam[i]; if (!wrap[i]) return v; const per = i ? bk.h : bk.w, d = ((v - ob[i]) % per + per) % per; return ob[i] + (d > per / 2 ? d - per : d); };
+            let off;
+            if (o.camMean && o.camMean.tau > 0) {
+                const sh = { shape: o.camMean.shape || 'box', step: o.camMean.step }, nb = (fr) => [offOf(fr, 0), offOf(fr, 1)];
+                const run = runOf(frames, B, (u, v) => jumped(viewCam(u), viewCam(v)) || jumped(nb(u), nb(v)));   // the view's run, and not across a jump of the offset
+                const mx = windowMean(run, tv, o.camMean.tau, (fr) => offOf(fr, 0), sh), my = windowMean(run, tv, o.camMean.tau, (fr) => offOf(fr, 1), sh);
+                off = [mx === null ? ob[0] : mx, my === null ? ob[1] : my];
+            }
+            else { const fa = of(A) ? [offOf(A, 0), offOf(A, 1)] : null, from = fa && !jumped(fa, ob) ? fa : ob; off = [lerp(from[0], ob[0], f), lerp(from[1], ob[1], f)]; }
+            const bc = [vcam[0] + off[0], vcam[1] + off[1]];                        // a whole offset keeps the view camera's fraction
+            const g = sub ? sub.d : [Math.floor(vcam[0] * S), Math.floor(vcam[1] * S)];   // the ground's device pixel, and the offset's
+            return { rec: bk, cam: bc, d: [g[0] + Math.round(off[0] * S), g[1] + Math.round(off[1] * S)], origin: bk.origin || bk.cam, wrap };
+        }
         const near = (fr, i) => { const l = of(fr), v = l ? l.cam[i] : bk.cam[i]; if (!wrap[i]) return v; const per = i ? bk.h : bk.w, d = ((v - bk.cam[i]) % per + per) % per; return bk.cam[i] + (d > per / 2 ? d - per : d); };
         let bc;
         if (o.camMean && o.camMean.tau > 0) {
@@ -455,10 +484,10 @@ const WBSCENE = (() => {
     }
     /** 2.20 (Shadow of the Beast III): rec.layers - every layer of frame B at display time, in the record's order (the page
      *  draws them bottom up): { id, rec, cam (its pixel at the view's top-left, fractions), d, origin, wrap, band, over, cut }. */
-    function layersOf(frames, A, B, f, tv, o, ext, S, sub, jumped) {
+    function layersOf(frames, A, B, f, tv, o, ext, S, sub, jumped, vcam) {
         if (!B.layers || !B.layers.length) return null;
         const pick = (id) => (fr) => { const ls = fr.layers; if (ls) for (let i = 0; i < ls.length; i++) if (ls[i].id === id) return ls[i]; return null; };
-        return B.layers.map((L) => Object.assign(layerAt(pick(L.id), frames, A, B, f, tv, o, ext, S, sub, jumped), { id: L.id, band: L.band || null, over: !!L.over, cut: !!L.cut }));
+        return B.layers.map((L) => Object.assign(layerAt(pick(L.id), frames, A, B, f, tv, o, ext, S, sub, jumped, vcam), { id: L.id, band: L.band || null, over: !!L.over, cut: !!L.cut, ground: !!L.ground }));
     }
     function wrapOf(wr) { return [wr === true || wr === 'x' || wr === 'xy', wr === true || wr === 'y' || wr === 'xy']; }
     /** The back layer's index at its game pixel (gx, gy), 255 outside a picture that does not wrap. */

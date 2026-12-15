@@ -24,7 +24,7 @@ def js(expr):
 
 
 def test_version_and_files():
-    assert js('S.VERSION') == '2.22' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
+    assert js('S.VERSION') == '2.23' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
 
 
 def test_view_camera_inside_the_limits():
@@ -828,6 +828,70 @@ def test_layers_have_a_camera_of_their_own():
     assert r['cams'] == [[-2.5, -2], [11, -7], [97, 5], [297, -2]]
     r = js(with_mk(body % (0, 0, 0, '{}')))                                              # at frame A
     assert r['cams'][1] == [10, -5] and r['cams'][0] == [-1.5, 0] and r['cams'][2] == [100, 7]
+
+
+def test_a_layer_of_the_ground_stays_on_the_map_where_the_view_stops():
+    """wb-scene 2.23 (kit 1.21.0; Turrican II: a waterfall drawn as a layer over holes in the tiles). A layer's camera was
+    its own less the margins, the view's camera stops at the map's edge: a layer that is part of the map (cam = rec.cam,
+    one pixel of it = one of the map) stood off its tiles there by as much as the view had stopped. layers[].ground (and
+    back.ground): composed at the view's camera plus the layer's offset from the game's camera, the offset interpolated
+    between the frames as a layer's camera is (the candidate rc1 took the newer frame's: the game's water, 3 rows a pass,
+    stood and jumped). Other layers as before."""
+    r = js("""(() => { const win = { w: 288, h: 192, idx: new Uint8Array(288 * 192).fill(255), pal: new Uint8Array(96), palTop: 0 };
+        const L = { x0: 0, x1: 1000, y0: 0, y1: 832 };                              // the map: 1288 x 1024
+        const mk = (cams, o) => cams.map((cam, i) => Object.assign({ n: i + 1, t: 20 * i, cam, limits: L, window: win, objects: [], sprites: [],
+            layers: [{ id: 'water', cam: [cam[0] + 3, cam[1] - 2], ground: true }, { id: 'plain', cam: [cam[0] + 3, cam[1] - 2] }],
+            back: { cam: cam.slice(), ground: true, w: 8, h: 8, idx: new Uint8Array(64) } }, o ? o(cam, i) : {}));
+        const at = (frames, tv, opt, S) => { const c = S_.compose(frames, tv, { S: S || 1, extX: 16, extY: 16 }, opt || {}, null);
+            const w = c.layers[0], p = c.layers[1];
+            const r9 = (x) => Math.round(x * 1e9) / 1e9;
+            return { cam: c.cam, water: [r9(w.cam[0] - c.cam[0]), r9(w.cam[1] - c.cam[1])], plain: [r9(p.cam[0] - c.cam[0]), r9(p.cam[1] - c.cam[1])],
+                     back: [r9(c.back.cam[0] - c.cam[0]), r9(c.back.cam[1] - c.cam[1])], flags: [w.ground, p.ground], d: w.d, sub: c.sub ? c.sub.d : null }; };
+        const S_ = S;
+        const edge = mk([[500, 820], [500, 825], [500, 832]]), mid = mk([[500, 400], [504, 405], [508, 410]]);
+        const view = mk([[500, 820], [500, 825], [500, 832]], (cam) => ({ camView: [cam[0] + 0.5, cam[1] - 6] }));
+        return { edge: [20, 30, 40].map((t) => at(edge, t)), mid: [0, 10, 20, 30].map((t) => at(mid, t)),
+                 mean: [30, 40, 55].map((t) => at(edge, t, { camMean: { tau: 40, step: 1 } })), meanMid: at(mid, 30, { camMean: { tau: 40, step: 1 } }),
+                 fixed: at(edge, 40, { fixedAxis: { axis: 'y', value: 777 } }), view: at(view, 40),
+                 dev: at(mid, 30, {}, 3), devSub: at(mid, 30, { subpixel: true }, 3) }; })()""")
+    # at the map's lower edge the view (224 rows) stops at row 800, the game's camera less the margin is 9 and 16 rows lower:
+    # the layer of the ground keeps its offset (+3, -2) from the view's camera, the plain one goes on with the game's camera
+    assert [e['cam'] for e in r['edge']] == [[484, 800], [484, 800], [484, 800]]
+    assert [e['water'] for e in r['edge']] == [[3, -2]] * 3 and [e['back'] for e in r['edge']] == [[0, 0]] * 3
+    assert [e['plain'] for e in r['edge']] == [[3, 7], [3, 10.5], [3, 14]]
+    assert r['edge'][0]['flags'] == [True, False]
+    # inside the map nothing changes: both layers at the same place, between the frames too
+    assert all(e['water'] == [3, -2] and e['plain'] == [3, -2] and e['back'] == [0, 0] for e in r['mid'])
+    assert [e['cam'] for e in r['mid']] == [[484, 384], [486, 386.5], [488, 389], [490, 391.5]]
+    # the camera's mean: the layer of the ground goes with the view's camera exactly - at the edge and inside
+    assert all(e['water'] == [3, -2] and e['back'] == [0, 0] for e in r['mean']) and r['meanMid']['water'] == [3, -2]
+    assert r['fixed']['cam'][1] == 777 and r['fixed']['water'] == [3, -2]              # an axis the page fixes
+    assert r['view']['cam'] == [484.5, 800] and r['view']['water'] == [3, -2]          # camView: the view's camera, the offset from the GAME's camera
+    # device pixels: with the ground's - floor of the camera, or under subpixel the snapped camera - plus the offset
+    assert r['dev']['d'] == [(490 + 3) * 3, int((391.5 - 2) * 3)] and r['devSub']['sub'] == [1470, 1174]
+    assert r['devSub']['d'] == [r['devSub']['sub'][0] + 9, r['devSub']['sub'][1] - 6]
+    # the layer's own motion over the map - water that flows 3 rows a pass - is its OFFSET from the game's camera, interpolated
+    # as a layer's camera is: half way between two frames half a step, under camMean the window's mean, the short way round a
+    # period, not across a jump; at the map's edge all the same
+    r = js("""(() => { const win = { w: 288, h: 192, idx: new Uint8Array(288 * 192).fill(255), pal: new Uint8Array(96), palTop: 0 };
+        const L = { x0: 0, x1: 1000, y0: 0, y1: 832 };
+        const mk = (cams, offs, more) => cams.map((cam, i) => ({ n: i + 1, t: 20 * i, cam, limits: L, window: win, objects: [], sprites: [],
+            layers: [Object.assign({ id: 'water', cam: [cam[0], cam[1] + offs[i]], ground: true }, more || {})] }));
+        const r9 = (x) => Math.round(x * 1e9) / 1e9;
+        const at = (frames, tv, opt) => { const c = S.compose(frames, tv, { S: 2, extX: 16, extY: 16 }, opt || {}, null), w = c.layers[0];
+            return [r9(w.cam[1] - c.cam[1]), w.d[1] - Math.floor(c.cam[1] * 2)]; };
+        const cams = (y) => [0, 1, 2, 3, 4, 5].map(() => [500, y]), flow = [0, -3, -6, -9, -12, -15], M = { camMean: { tau: 20, step: 1 } };
+        const mid = mk(cams(400), flow), edge = mk(cams(832), flow), ring = mk(cams(400), [-39, -42, -45, 0, -3, -6], { wrap: 'y', w: 16, h: 48 });
+        const leap = mk(cams(400), [0, -3, -6, -200, -203, -206]);
+        return { lerp: [40, 50, 60, 65].map((t) => at(mid, t)), edge: [40, 50, 60, 65].map((t) => at(edge, t)), mean: [50, 60, 70].map((t) => at(mid, t, M)),
+                 meanEdge: [50, 60, 70].map((t) => at(edge, t, M)), ring: [50, 60, 70].map((t) => at(ring, t)), leap: [50, 60, 70].map((t) => at(leap, t)),
+                 gone: at(mk(cams(400), flow).map((f, i) => (i === 2 ? Object.assign(f, { layers: [] }) : f)), 50) }; })()""")
+    assert r['lerp'] == [[-6, -12], [-7.5, -15], [-9, -18], [-9.75, -19]]              # between the frames; device rows = the ground's + the offset's (to half a device row)
+    assert r['edge'] == r['lerp'] and r['meanEdge'] == r['mean']                       # at the map's edge the same flow
+    assert r['mean'] == [[-7.5, -15], [-9, -18], [-10.5, -21]]                         # the window's mean of an even flow = the flow
+    assert [e[0] for e in r['ring']] == [1.5, 0, -1.5]                                 # -45 -> 0 is -3 the short way round the period of 48: 3 -> 0, not 45 rows back
+    assert [e[0] for e in r['leap']] == [-200, -200, -201.5]                           # a jump of the offset is shown, not crossed
+    assert r['gone'][0] == -9                                                          # the older frame has no such layer: the newer frame's offset
 
 
 def test_the_carried_camera_mean_stays_inside_the_limits():
