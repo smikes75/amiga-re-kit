@@ -234,6 +234,10 @@ an event at f runs after frame f is done, before frame f + 1). Rules the rebuild
 
 ## The scene record (M9): what the engine gives wb-scene
 
+Start from a measurement (1.22.0): `arek scene analyse` reads one run of the trace host (`--displog`) and reports the layers with
+their speeds, the panels, the regions of objects, the Copper's colours and the camera's memory cells, with a draft of the
+adapter - `docs/SCENE-ANALYSE.md`. What follows is what it cannot see.
+
 `-DENGINE_FRAME_RECORD=game_record` (HOST.md): once per finished frame, before it is published. What Turrican II had to
 find in RAM, and where the lessons are:
 

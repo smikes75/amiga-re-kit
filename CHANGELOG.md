@@ -7,6 +7,46 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.22.0 (2026-12-19)
+
+- `arek scene analyse PREFIX` (`arek.scene`, MCP `scene_analyse`, `docs/SCENE-ANALYSE.md`): what a game's picture is
+  made of, measured from ONE run of its trace host with no hint from the game. Until now every game's session found
+  it by hand (the Copper list, the scroll routine, screenshots). The report: the rows that move as one layer and each
+  layer's speed against the main band - the display's own step where bitplane pointers and BPLCON1 scroll the band
+  and its pictures bear that out (every band the Copper gives pointers of its own by itself), the measured shift of
+  the rows otherwise -, panels, regions of objects, sprite channels that move as layers; what a band is made of
+  (planes, bytes a row, a ring of rows, two buffers shown in turn, objects drawn into it, a part that moves inside it
+  by itself or at another speed); the colours written in mid-frame and whether their rows stand, move with the main
+  band or their values scroll at a ratio of it; the memory cells that go with every layer (the camera: units per
+  pixel and the error over the run, fine counters that wrap, counters of tiles, frames ahead of the picture, breaks,
+  and a warning when the run went at one pace and a frame counter fits as well). `--json`, `--out`, and `--adapter
+  FILE.js`: a draft of the page's scene adapter (window, camera cells, the table of layers for `wb-scene`'s
+  `rec.layers`). It needs numpy - the new extra `amiga-re-kit[scene]`; the kit itself still installs nothing.
+- `host_trace --displog PREFIX` (`arek_displog.h`): the display model's log of a run - every display register write
+  with its line and cycle and whether the Copper made it, every line's fetch (planes, pointers, BPLCON0-2, modulos,
+  DDF, DIW), and per pixel the playfield's index before sprites and priorities plus the bits of each sprite channel
+  (3 bytes a pixel, 428 KB a frame). Three hooks in `arek_display.h` carry it (`ard_wr_cb`, `ARD_SRC_I` /
+  `ARD_SRC_S`); without the option nothing is allocated and the picture is drawn as before (the six self-tests and
+  the cross-game check are unchanged). `docs/HOST.md`.
+- Measured on scratch builds of four games, against their own notes: Shadow of the Beast III (five worlds and a run
+  of random play: the tile map as the main band, the floor strips of world 3 at 3/2, 2, 5/2 and 7/2, the sprite
+  bands at their ratios, the fixed sky gradient, the camera words `$2C2` and `$2C4` / `$25C` with an error of
+  0.00 px; the screen buffer of blitted objects is not taken for a scrolled layer), SWIV (a ring of 320 rows
+  scrolled by the display, two buffers, the panel's fifth plane, the scroll counters - and the warning about a frame
+  counter in the run without a pause), Turrican II (levels 1-1, 3-1, 3-3: the motion of the scrolled bitmap within
+  1 % of the camera's - 10 232 px against 10 234 in 3-3 -, the waterfall as a part that moves 3 px a frame inside
+  it, the fine counters of both axes with an error of 0.00 px and the counter of tiles, the sky's colours at half
+  the camera's speed), Tower Assault (the playfield with its ring and two buffers, both panels, the camera words).
+  Not seen: a layer drawn into the main band's own bitmap is named only as a part that moves inside it
+  (`docs/SCENE-ANALYSE.md`, Limits).
+- Tests (`tests/test_scene_analyse.py`, 13): a synthetic game in the trace host with `--displog` - a playfield the
+  display scrolls both ways, a band with pointers of its own at half the speed, a panel, a sprite at a quarter of
+  the speed and one that stands, a sky the Copper colours on five rows, the camera in two words and a counter for
+  each slower layer: the log's records, the window, every layer with its speed, the colours, the cells (the camera
+  first, 1 per px, error 0), the report's text, the adapter's draft, the CLI and the MCP tool; without a host:
+  counters that wrap, a counter of tiles, a cell a frame ahead, a jump of the game, a new value, a clock that is no
+  camera, what is no display log, a trace without memory.
+
 ## 1.21.0 (2026-12-15)
 
 - `wb-scene` 2.23: `layers[].ground` / `back.ground` - a layer that is part of the map is composed at the view's

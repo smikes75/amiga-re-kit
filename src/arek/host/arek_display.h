@@ -77,6 +77,10 @@ static void (*ard_spri_cb)(int v, const ArdSpriteLine *sl, int n) = 0;
 /* 1.0.77: a line's bitplane fetch - n planes from the addresses pt[k] (before the line's modulo), nw words each (words[k][i]
  * as fetched), the first pixel of planes 0, 2, 4 at ARD_PIX column base[0] and of planes 1, 3, 5 at base[1]; hr = hires */
 static void (*ard_fetch_cb)(int v, int n, const uint32_t *pt, int nw, const int *base, int hr, uint16_t (*words)[64]) = 0;
+static void (*ard_wr_cb)(uint32_t off, uint16_t v) = 0;   /* 1.22.0: every display register write as it takes effect - the Copper's (ARD_WR_V >= 0: its line, ARD_WR_C its cycle) and the ones from outside (ARD_WR_V -1: the next line to draw, ARD_NEXT) */
+/* 1.22.0 (arek_displog.h, arek scene analyse): when set, the sources of every lowres pixel drawn, [line * ARD_WIDTH + column] - the playfield's index before sprites
+ * and priorities (253 no bitplane data, 255 outside the window) and every sprite's two bits, covered or not (channel k at bits 2k). The one who reads them clears them. */
+static uint8_t *ARD_SRC_I = 0; static uint16_t *ARD_SRC_S = 0; static int ARD_SRC_i = 0, ARD_SRC_s = 0;
 static int ARD_OVL_ON = 0; static const uint8_t *ARD_OVL = 0; static uint32_t ARD_OVL_LO = 0, ARD_OVL_HI = 0;
 
 static void ard_pal_init(void) {                       /* vAmiga's monitor: YUV matrix, gamma 2.8 in / 2.2 out */
@@ -141,6 +145,7 @@ static inline uint16_t ard_rd_at(uint32_t a, int v, int h) {
 static void ard_overlay(uint32_t lo, uint32_t hi, const uint8_t *bytes, int on) { ARD_OVL_LO = lo; ARD_OVL_HI = hi; ARD_OVL = bytes; ARD_OVL_ON = on && bytes; }
 static void ard_write(uint32_t off, uint16_t v) {
     off &= 0x1fe;
+    if (ard_wr_cb) ard_wr_cb(off, v);
     if (off == 0x096) { ARD_DMACON_WRITE(v); return; }   /* the Copper's DMACON write: set / clear */
     ARD_R[off >> 1] = v;
     if (off >= 0x0e0 && off <= 0x0f6) {
@@ -312,10 +317,16 @@ static uint16_t ard_pixel(int h, uint16_t words[6][64], int nw, const int base[2
     int pf1 = 0, pf2 = 0, idx = 0;
     int diwstrt = ARD_R[0x08e >> 1] ? ARD_R[0x08e >> 1] : 0x2c81, diwstop = ARD_R[0x090 >> 1] ? ARD_R[0x090 >> 1] : 0x2cc1;
     int inwin = vwin && (diwstrt & 0xff) <= h && h < ((diwstop & 0xff) | 0x100);
+    if (ARD_SRC_I) { ARD_SRC_i = 255; ARD_SRC_s = 0; }
     if (!inwin) { if (ham && n == 6 && (con0 & 0x0800)) *ham = ARD_R[0x180 >> 1] & 0xfff; return ARD_R[0x180 >> 1] & 0xfff; }
     if (nw) {
         for (int k = 0; k < n; k++) { int i = h - base[k & 1]; if (sub >= 0) i = 2 * i + sub; if (i >= 0 && i < nw * 16) idx |= ((words[k][i >> 4] >> (15 - (i & 15))) & 1) << k; }
         if (dual) { pf1 = (idx & 1) | (idx >> 1 & 2) | (idx >> 2 & 4); pf2 = (idx >> 1 & 1) | (idx >> 2 & 2) | (idx >> 3 & 4); }
+    }
+    if (ARD_SRC_I) {                                   /* 1.22.0: the pixel's sources for the display log */
+        int sv = 0;
+        for (int j = 0; j < ns; j++) { const ArdSpriteLine *x = &sl[j]; if (x->hs <= h && h < x->hs + 16) { int b = 15 - (h - x->hs); sv |= (((x->da >> b) & 1) | (((x->db >> b) & 1) << 1)) << (2 * x->k); } }
+        ARD_SRC_i = nw ? idx : 253; ARD_SRC_s = sv;
     }
     int spc = -1, spair = 4;
     for (int j = 0; j < ns; j++) {
@@ -479,6 +490,7 @@ static void ard_line(int v) {
             } else {
                 /* 1.0.40: sprites show from the line's first bitplane word on (BPL1DAT): none on a line without a fetch */
                 ARD_PIX[v][h] = ard_pixel(h, words, fetch == 1 ? nw : 0, base, nplanes, sl, fetch == 1 ? ns : 0, -1, &ham, vwin);
+                if (ARD_SRC_I) { ARD_SRC_I[v * ARD_WIDTH + h] = (uint8_t)ARD_SRC_i; ARD_SRC_S[v * ARD_WIDTH + h] = (uint16_t)ARD_SRC_s; }
                 if (ARD_HR[v]) ARD_PIXH[v][2 * h] = ARD_PIXH[v][2 * h + 1] = ARD_PIX[v][h];
             }
         }

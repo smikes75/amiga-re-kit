@@ -5,6 +5,7 @@
  *      arek_host_trace.c arek_bus.c arek_bus_vamiga.c -lm -o host_trace
  *   host_trace STATE_DIR OUT.vtr FRAMES [INPUTS.txt] [--full] [--skip-stack N] [--range START:LEN[h] ...] [--own FILE]
  *              [--pclog FILE PCS.txt] [--reglog FILE] [--reglog-regs SPEC] [--audlog FILE] [--shots PREFIX FIRST:LAST]
+ *              [--displog PREFIX]
  * A record at every pass of TICK_PC outside an interrupt (the game's tick) and, with HOST_L3_PC, at every entry of the
  * level-3 handler; ranges 0:MEMSZ and SLOWBASE:SLOWSZ as FNV-1a 64 hashes (like --range ...h), with --full the bytes.
  * --inputs-pc PC[,PC...] (1.6.0): with --inputs-v, the line goes at the first pass of any of these pcs in the window (the
@@ -22,7 +23,8 @@
  * stacks at the top of slow RAM: 0:80000h c00000:7f000h c7f000:1000. --own: the slot map of every
  * frame (bus_compare). --pclog: the time of every pass of the listed pcs (per-instruction timing against the original's
  * breakpoints). --reglog / --audlog: the host's register writes and samples in the VAHL_REGLOG / VAHL_AUDLOG layouts
- * (arek parity). --shots: the picture of frames FIRST..LAST as PREFIX_frame.raw (716 x 285 RGB24). No game data. */
+ * (arek parity). --shots: the picture of frames FIRST..LAST as PREFIX_frame.raw (716 x 285 RGB24). --displog (1.22.0): the display log
+ * PREFIX.dl + PREFIX.px of every frame (arek_displog.h) for `arek scene analyse`. No game data. */
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +40,7 @@
 #error "define HOST_L3 (the translated level-3 handler)"
 #endif
 #include "arek_host.h"
+#include "arek_displog.h"                         /* 1.22.0: --displog */
 #ifndef TICK_PC
 #error "define TICK_PC (the pc of the game's tick, e.g. 0xc01c72u)"
 #endif
@@ -220,7 +223,7 @@ static void rdfile(const char *dir, const char *n, void *buf, size_t len) {
     FILE *f = fopen(p, "rb"); if (!f || fread(buf, 1, len, f) != len) { fprintf(stderr, "read %s\n", p); exit(1); } fclose(f);
 }
 int main(int argc, char **argv) {
-    if (argc < 4) { fprintf(stderr, "host_trace STATE_DIR OUT.vtr FRAMES [INPUTS.txt] [--inputs-first FRAME] [--inputs-v LO:HI] [--full] [--skip-stack N] [--range START:LEN[h] ...] [--own F] [--pclog F PCS] [--reglog F] [--reglog-regs SPEC] [--audlog F] [--shots P A:B]\n"); return 1; }
+    if (argc < 4) { fprintf(stderr, "host_trace STATE_DIR OUT.vtr FRAMES [INPUTS.txt] [--inputs-first FRAME] [--inputs-v LO:HI] [--full] [--skip-stack N] [--range START:LEN[h] ...] [--own F] [--pclog F PCS] [--reglog F] [--reglog-regs SPEC] [--audlog F] [--shots P A:B] [--displog PREFIX]\n"); return 1; }
     MAXFRAMES = atol(argv[3]);
     for (int i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "--full")) { FULL = 1; continue; }
@@ -249,6 +252,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--reglog") && i + 1 < argc) { R_REG = fopen(argv[++i], "wb"); h_wr_cb = r_reg; continue; }
         if (!strcmp(argv[i], "--reglog-regs") && i + 1 < argc) { if (!r_regs_parse(argv[++i])) { fprintf(stderr, "--reglog-regs: hex offsets and ranges, e.g. 040-076,09c\n"); return 1; } continue; }
         if (!strcmp(argv[i], "--audlog") && i + 1 < argc) { R_AUD = fopen(argv[++i], "wb"); h_sample_cb = r_aud; continue; }
+        if (!strcmp(argv[i], "--displog") && i + 1 < argc) { if (!ardl_open(argv[++i])) { fprintf(stderr, "--displog: cannot write %s.dl / .px\n", argv[i]); return 1; } continue; }   /* 1.22.0 */
         if (!strcmp(argv[i], "--shots") && i + 2 < argc) { H_SHOT_PREFIX = argv[++i]; sscanf(argv[++i], "%ld:%ld", &H_SHOT_FIRST, &H_SHOT_LAST); continue; }
         FILE *f = fopen(argv[i], "r"); if (!f) { perror(argv[i]); return 1; }
         static char line[64]; long cap = 0;
@@ -312,6 +316,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "the entry routine returned (the level ended?)\n");
     }
     fclose(OUTF);
+    ardl_close();
     if (R_PCLOG) fclose(R_PCLOG);
     if (R_REG) fclose(R_REG);
     if (R_AUD) fclose(R_AUD);

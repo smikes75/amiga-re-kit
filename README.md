@@ -27,7 +27,7 @@ demo, [About](https://smikes75.github.io/amiga-re-kit/about.html),
 - **Superfrog** (Team17, 1993): the whole game playable at
   https://arek.fun/superfrog/ with your own four disks; Magic Woods 1–2
   verified against the original with a recorded run.
-- **The kit:** version 1.21.0 on PyPI, 3099 tests. Extracted from five game
+- **The kit:** version 1.22.0 on PyPI, 3112 tests. Extracted from five game
   rebuilds (S.W.I.V., Turrican II, Superfrog, Alien Breed, Alien Breed II)
   and made game-agnostic: one Python package (`arek`), one command line
   (`arek`), and an **MCP server** (`arek-mcp`) so an AI assistant can drive
@@ -182,6 +182,8 @@ arek recomp  main.bin --base c00000 --auto-file roots.txt --auto-soft --out game
 arek selftest bus                                      # the model against this VAHeadless's bus log (synthetic program, BLTPRI blits)
 arek selftest audio                                    # the Paula model (audio DMA slots, output bytes) against this VAHeadless's logs
 arek host copy lib && arek host state cap/s0 state0   # the host of a translation (docs/HOST.md) and the state a run starts from
+arek scene analyse build/scene/run --adapter build/scene/adapter.js   # 1.22.0: what the picture is made of, from one run of host_trace --displog:
+#    layers and their speeds, panels, objects, the Copper's colours, the camera's memory cells, a draft of the scene adapter (docs/SCENE-ANALYSE.md)
 arek host pack state0 state0.bin && arek host engine web/eng --game game.c --l3 f_c13e1c --entry f_c01c72 --run   # the web engine (ASYNCIFY)
 arek host engine web/eng --game game.c --l3 f_c13e1c --entry f_c01c72 --thread --run   # ... in its own thread over shared memory (no ASYNCIFY; the page needs COOP/COEP)
 arek --version                                         # version + decoder/recompiler hashes
@@ -214,6 +216,7 @@ asks for (see `examples/profile.example.json`).
 | `arek.kb` (`arek kb`, MCP `kb_search` / `kb_get` / `kb_add`) | the knowledge base of the rebuilds: records of what was measured and learned (symptom, cause, check, resolution, evidence), searched by the words of the log an agent sees; the base is a folder of the user's (`AREK_KB`), the kit only reads, searches and proposes | all the rebuilds |
 | `docs/REBUILD-PLAYBOOK.md`, `host/arek_host_engine_node.js` | the method of the whole-game rebuilds (milestones, the start from the disks without a Kickstart, module discovery, the page's events at exact frames, the scene record, the public build checklist) and the Node harness that drives the wasm engine for a project's measurements | Alien Breed II, Superfrog, Turrican II |
 | `host/` (`arek host copy`) | the host of a translation: time from the bus model, the beam, interrupts 1-6, CIA-A with the E clock, Paula, the picture line by line in C (`arek_display.h`, 0 px against the emulator), the trace driver (`arek_host_trace.c`), `arek host state` from a capture, disk images at run time (`arek_host_disk.h`), a data disk the game writes (`arek_host_datadisk.h`), the web engine (`arek_host_engine.c`, Emscripten ASYNCIFY, `arek host engine`, held against its native build by `arek_host_engine_check.js`) (`docs/HOST.md`) | Alien Breed II |
+| `arek.scene` (`arek scene analyse`, MCP `scene_analyse`), `host/arek_displog.h` | the structure of a game's picture from one run of its trace host, with no hint from the game: rows that move as one layer and their speed against the main band, panels, regions of objects, sprite layers, rings and double buffers, the colours the Copper sets, the memory cells of the camera and of every layer, and a draft of the page's scene adapter (`docs/SCENE-ANALYSE.md`; needs numpy, `pip install "amiga-re-kit[scene]"`) | Shadow of the Beast III, Turrican II, S.W.I.V., Tower Assault |
 | `bus/arek_bus_paula.h` | Paula's audio DMA for the bus model: the channels' slots and output bytes, exact against the emulator (`arek selftest audio`) | Alien Breed II |
 | `web/wb-nastaveni.js`, `web/wb-zvuk.js` | the shared Display / Sound menu of the rebuilds (same ids, ranges, defaults per mode, storage, optional zoom snapping to the whole-device-pixel zooms with buttons and 'auto' - the largest exact zoom that fits, following the window; the game adds its items and texts) and the sound contract 1.1: one stereo-width rule, 20 ms gain ramps, the Amiga 500's filters from the schematic in prescribed digital forms, test hooks for `arek web test` §6 | Alien Breed, Superfrog |
 | `web/wb-menu.js`, `web/wb.css` | the Workbench 1.3 bar of a rebuild's page (Project / Display / Game / Sound / ?): an open menu or requester suspends the game, Esc and the arrow keys, a notice line; the markup is the page's (docs/WB-RECIPE.md) | Alien Breed II, Superfrog |

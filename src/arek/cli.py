@@ -719,6 +719,26 @@ def cmd_fuzz(a):
         print('\n'.join(lines))
 
 
+def cmd_scene(a):
+    """1.22.0: arek scene analyse PREFIX - the layers, objects, colours and camera cells of a run (host_trace --displog)."""
+    from . import identity, scene
+    say = None if a.quiet else (lambda t: print('.. ' + t, file=sys.stderr, flush=True))
+    r = scene.analyse(a.prefix, trace=a.trace, memory=not a.no_memory, progress=say)
+    r['kit'] = identity()['version']
+    text = json.dumps(r, indent=1) if a.json else scene.format_report(r)
+    if a.out:
+        with open(a.out, 'w') as f:
+            f.write(text + '\n')
+        print(a.out)
+    else:
+        print(text)
+    if a.adapter:
+        with open(a.adapter, 'w') as f:
+            f.write(scene.adapter_js(r, r['kit']))
+        print(a.adapter, file=sys.stderr if not a.out else sys.stdout)
+    return 0
+
+
 def cmd_parity(a):
     from . import parity
     rows = parity.suite(a.suite, a.base, not a.no_run)
@@ -1539,6 +1559,17 @@ def build_parser():
     s.add_argument('--keys', default='RLUDFS', help='keys allowed')
     s.add_argument('--out', help='write the file (default: print)')
     s.set_defaults(fn=cmd_fuzz)
+    s = sp.add_parser('scene', help="the structure of a game's picture from one run of its host: layers, objects, colours, camera cells (docs/SCENE-ANALYSE.md)")
+    s.add_argument('what', choices=['analyse'])
+    s.add_argument('prefix', help='the display log PREFIX (PREFIX.dl + PREFIX.px) of host_trace ... --displog PREFIX')
+    s.add_argument('--trace', help='the trace of the same run with the whole RAM per frame (host_trace OUT.vtr ... --range 0:80000[,c00000:80000]); '
+                   'default PREFIX.vtr when it exists')
+    s.add_argument('--no-memory', action='store_true', help='do not look for memory cells')
+    s.add_argument('--json', action='store_true', help='the report as JSON')
+    s.add_argument('--out', help='write the report here instead of printing it')
+    s.add_argument('--adapter', help="also write a draft of the page's scene adapter here (JavaScript: window, camera cells, layers)")
+    s.add_argument('--quiet', action='store_true', help='no progress lines on stderr')
+    s.set_defaults(fn=cmd_scene)
     s = sp.add_parser('parity', help='a suite of scenarios against the original: state, picture, sound per tick')
     s.add_argument('suite', help='SUITE.json (see arek.parity.suite)')
     s.add_argument('--base', default='.', help='paths in the suite are relative to this folder')

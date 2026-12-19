@@ -481,6 +481,26 @@ def trace_compare(original: str, rebuild: str, ranges: list = None, ignore: list
 
 
 @mcp.tool()
+def scene_analyse(prefix: str, trace: str = None, memory: bool = True, adapter: str = None) -> dict:
+    """The structure of a game's picture from ONE run of its host, with no hint from the game (1.22.0,
+    docs/SCENE-ANALYSE.md). ``prefix``: the display log PREFIX.dl + PREFIX.px written by the game's trace host
+    (``host_trace STATE OUT.vtr FRAMES INPUTS --range 0:80000 --displog PREFIX``; a run in which the camera moves
+    both ways and stops). ``trace``: that run's trace with the whole RAM per frame (default PREFIX.vtr).
+    Returns the layers (rows that move as one piece: speed against the main band, planes or sprites, scrolled by
+    the display or drawn anew, a ring, two buffers, what moves inside), the regions of objects, the colours
+    written in mid-frame, the memory cells that go with every layer (the camera) - as data, and as the text
+    ``arek scene analyse`` prints (``text``). ``adapter``: also write a draft of the page's scene adapter there.
+    Every line is a measurement of that run: a layer the run never moved cannot be told from a fixed one."""
+    from . import identity, scene
+    r = scene.analyse(prefix, trace=trace, memory=memory)
+    r['kit'] = identity()['version']
+    if adapter:
+        with open(adapter, 'w') as f:
+            f.write(scene.adapter_js(r, r['kit']))
+    return dict(r, text=scene.format_report(r))
+
+
+@mcp.tool()
 def recomp_profile(path: str, by: str = 'clocks', top: int = 20, frame: int = None) -> list:
     """The routines that matter most in a profile a translation wrote (recomp profile=True,
     AREK_PROFILE / prof_dump): per routine calls, 68000 clocks, bytes written, its share of

@@ -899,6 +899,20 @@ trace next to the capture folder. `HOST_INPUTS_DEBUG=1` prints where host_trace 
 `h` = a hash, as `arek trace run --range`; several after one `--range` or comma-separated; chip and slow RAM, else 0):
 Tower Assault's stacks at the top of slow RAM are left out with `0:80000h c00000:7f000h c7f000:1000`.
 
+### The display's log of a run: `host_trace --displog` (1.22.0)
+
+`host_trace STATE OUT.vtr FRAMES ... --displog PREFIX` writes what the display model did in every frame of the run
+(`arek_displog.h`): `PREFIX.dl` - a header (`ARDL`, version 1, 313 lines, 456 columns), then per frame every display
+register write (`W`: line, cycle or `$ffff` from outside the Copper, register with bit 15 set when the Copper made
+it, value), every line's bitplane fetch (`L`: line, planes, hires, words, the two playfields' first columns,
+BPLCON0-2, BPL1MOD, BPL2MOD, DDFSTRT, DDFSTOP, DIWSTRT, DIWSTOP, the six pointers) and the frame's end (`E`: its
+number); `PREFIX.px` - per frame and line 456 bytes of the playfield's colour index **before** sprites and priorities
+(253 no bitplane data, 254 not drawn, 255 outside the window) and 456 words of the sprites' bits (channel k at bits
+2k), covered or not. 3 bytes a pixel, 428 KB a frame. Lowres lines only. The log hangs on three hooks the model has
+from 1.22.0 - `ard_wr_cb` (every write as it takes effect), `ARD_SRC_I` / `ARD_SRC_S` (the pixel's sources, filled
+only when the pointers are set) and the frame's end; without `--displog` nothing is allocated and the picture, the
+trace and the self-tests are what they were. `arek scene analyse PREFIX` reads it (`docs/SCENE-ANALYSE.md`).
+
 ### Reads of unmapped memory: the floating bus (`recomp --oob bus`, 1.5.0)
 
 On an A500 nothing answers at $200000-$BFFFFF (outside chip, slow RAM, the CIAs and the custom chips); vAmiga gives
