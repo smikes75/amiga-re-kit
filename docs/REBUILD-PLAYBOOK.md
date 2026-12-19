@@ -296,7 +296,8 @@ The public bundle and the test bundle come from one commit; the script FAILS on 
 3. `manifest.json` next to the page (what `arek web check` needs: the files, their hashes, the sealed engine) and
    `arek web check` 0 problems; the engine only sealed (`arek web seal --set DISK1,DISK2 --gzip`), never an unsealed wasm
    on the web; `_headers` with COOP / COEP and no-cache;
-4. `arek web test --quick`, `arek web replay`, `arek web smooth --gpu` and the scene check as one command with
+4. `arek web test --quick`, `arek web replay`, `arek web fidelity` (1.23.0: the game's speed on every kind of display, the page's own
+   drawing against the Original by layers), `arek web smooth --gpu` and the scene check as one command with
    thresholds (`tools/check.sh`), run before every deployment; a measurement script without a threshold is not a check;
 5. the test area first (password), the public page only after the owner played it; game files never on a host where they
    could become public, not even for ten minutes.

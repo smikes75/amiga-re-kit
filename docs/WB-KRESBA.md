@@ -146,6 +146,23 @@ build (the record is the running frame's, the engine's thread resets it at the n
 fetched more than once in a frame and changed between two fetches comes with its last value. The engine's own picture
 and the parity are not touched: the model only remembers what it read.
 
+## 1.4 (kit 1.23.0): the stages of a paint, for `arek web fidelity`
+
+`opt.stage(name)` is called after every stage of `paint()`: `back` (colour 0 of the rows, under the layers; only with
+layers or `holes`), `layer ID` after each layer (under the ground and over it), `ground` (the terrain, the window layer
+and `game.ground`), `objects`, `sprites`, `top` (`game.top`). `WBKRESBA.stages(ctx, w, h)` is a recorder for it: it
+reads the canvas at every stage and keeps, for every pixel, the stage that last changed it; `result()` gives `{ pixels,
+owner, layers }`. With `WBSCENE.still(rec)` - one record alone, the window's size, scale 1 - that is a page's
+`WBLONGRUN.picture()`: its own drawing of a game frame at the Original's view and the layer of every pixel, which
+`arek web fidelity` compares with the Original's picture and counts by layer (docs/WB-PLYNULOST.md, J):
+
+    const st = WBSCENE.still(rec, { palAnchor: 'screen' }), sr = WBKRESBA.stages(g, W, H);
+    K.paint(g, st.composition, 1, game, { subpixel: false, blend: false, stage: sr.stage });
+    const e = sr.result();        // { n, w: W, h: H, original, enhanced: e.pixels, owner: e.owner, layers: e.layers }
+
+A stage that leaves a pixel as it was does not own it (black drawn over black stays with what was under it). Without
+`opt.stage` nothing is read and nothing changes.
+
 ## Checks
 
 - `tests/test_wb_kresba.py`: at a whole camera, alpha 1 and whole device pixels the drawing is wb-scene's reference
@@ -157,6 +174,8 @@ and the parity are not touched: the model only remembers what it read.
   frames (a layer on half a game pixel); a layer at a quarter of a pixel and the view at a quarter on both axes as the
   mean of the whole-pixel pictures (within 2 of 255). `tests/test_wb_scene.py`: the layers' cameras (the short way round,
   a jump, a layer the older frame lacks, the margins).
+- `tests/test_web_fidelity.py` (1.4): the stages in order, the stage of an object's, a sprite's, the ground's and
+  `game.top`'s pixel, the count of every stage's pixels, the recorder's picture = the canvas = wb-scene's still picture.
 - SWIV (kit session, its page read-only): every 10th paint of its `sw_draw.js` painted again by `wb-kresba.js` with an
   adapter made of `sw_draw`'s own rules - the numbers are in the CHANGELOG of 1.0.87.
 

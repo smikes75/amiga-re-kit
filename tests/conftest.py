@@ -52,8 +52,8 @@ def marks_of(src, name, module=''):
     module is a timing test too - four tests of test_web_smooth.py measure through the module's helper, so their own
     source does not say `websmooth`: at a load of 9 a core (2026-12-10, three sessions' parity sets) two of them failed
     without a second try, on a change that touches no page."""
-    browser = 'playwright' in src or 'websmooth' in src or 'webreplay' in src or 'webtest.run' in src
-    timing = 'websmooth' in src or 'smooth' in name or 'latency' in name or ('playwright' in src and 'smooth' in module)
+    browser = 'playwright' in src or 'websmooth' in src or 'webreplay' in src or 'webtest.run' in src or '_fidelity(' in src   # 1.23.0: test_web_fidelity's helper
+    timing = 'websmooth' in src or 'smooth' in name or 'latency' in name or 'real_time' in name or ('playwright' in src and 'smooth' in module)
     return browser, timing
 
 

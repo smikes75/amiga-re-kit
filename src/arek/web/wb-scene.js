@@ -1,4 +1,4 @@
-// wb-scene.js 2.23 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
+// wb-scene.js 2.24 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
 // after Superfrog's switch - KIT-GAPS 40-43: screen-fixed sprites, the means over the interpolated camera, a layer of
 // drawings without identity, a guard for a pass that never changes, one timebase; 1.2 kit 0.9.2 - KIT-GAPS 44-46: no
 // interpolation across a jump, sprites[].id, camMean for both axes; 1.3 kit 0.9.3 - objects[].ox/oy, the drawing's offset
@@ -59,6 +59,9 @@
 // -2..+1 rows against the HUD as the view's camera moved against the window and the HUD shimmered): band row - the window's top
 // in the band (palScreen when given, else extY), clamped to the palette's rows - on both paths. The ground and everything
 // that moves with it keep the world row's palette.
+// 2.24 kit 1.23.0 - still(rec): one record as the game showed it (the record alone at its own time, the window's size at scale 1,
+// no margins, no interpolation) drawn by the reference, with the part of the model every pixel came from (OWNERS; reference(c,
+// { owner }) fills it) - what a page's WBLONGRUN.picture() hands to `arek web fidelity` as its own drawing of a game frame.
 // 2.23 kit 1.21.0 - layers[].ground / back.ground (Turrican II: a waterfall drawn as a layer over holes in the tiles): a layer that
 // is part of the map sits at the VIEW's camera. A layer's camera was its own less the margins - the game's camera less the margins -
 // while the view stops at the map's edge (clampCam): there the layer stood off its tiles by as much as the view had stopped, 1 - 13
@@ -225,7 +228,8 @@
 // Pure functions (Node too): lerp, clampCam, windowMean, pairById, fnv1a, x17, reference. No game data.
 'use strict';
 const WBSCENE = (() => {
-    const VERSION = '2.23';
+    const VERSION = '2.24';
+    const OWNERS = ['none', 'window', 'map', 'back', 'or', 'over', 'objects', 'sprites'];   // 2.24: reference()'s owner map
     const lerp = (a, b, f) => a + (b - a) * f;
 
     /** The camera of a view extX / extY wider than the window, inside the game's limits: the game's camera minus the
@@ -602,8 +606,9 @@ const WBSCENE = (() => {
      *  round((x - cam) * S) (255 transparent, the palette row of the window row under it), then the sprites, lower k on top.
      *  With c.sub (1.5) the playfield is drawn one device pixel wider and taller at the snapped camera and blended by the
      *  weights; the objects and sprites go on top at the view's camera as before. */
-    function reference(c) {
+    function reference(c, opt) {
         const S = c.S, Wd = Math.round(c.W * S), Hd = Math.round(c.H * S);
+        const own = opt && opt.owner && !c.sub ? opt.owner : null; let tag = 6;   // 2.24: the part of the model a pixel came from (OWNERS), not under subpixel
         const obXY = (ob) => { const an = obAnchor(ob); return [ob.x + (ob.o.ox || 0) - an[0], ob.y + (ob.o.oy || 0) - an[1]]; };   // 1.3: the drawing's offset from the logical position; 2.10: less the anchor
         let out;
         const camd = c.sub ? c.sub.d : [Math.floor(c.cam[0] * S), Math.floor(c.cam[1] * S)];   // 2.0.1 (G59): the camera in whole device pixels - the only camera the sampling sees
@@ -611,27 +616,38 @@ const WBSCENE = (() => {
             const Wm = Wd + 1, Hm = Hd + 1, mid = playfield(c, camd, Wm, Hm), b = blitter(c, mid, c.sub.cam, camd, Wm, Hm);
             for (const ob of c.objs) if (!ob.o.steady && !ob.screen) b(ob.o.idx, ob.o.w, ob.o.h, ...obXY(ob), undefined, undefined, undefined, ob.a, obQuad(ob, S));   // 2.7: not the ones fixed on the screen
             out = subBlend(mid, Wd, Hd, c.sub.w);
-        } else out = playfield(c, camd, Wd, Hd);
-        const blit = blitter(c, out, c.cam, camd, Wd, Hd);
+        } else out = playfield(c, camd, Wd, Hd, own);
+        const blit = blitter(c, out, c.cam, camd, Wd, Hd, own ? (p) => { own[p] = tag; } : null);
         for (const ob of c.objs) if (ob.o.steady || ob.screen || !c.sub) blit(ob.o.idx, ob.o.w, ob.o.h, 0, 0, 0, 0, objDev(c, ob, camd), ob.a, obQuad(ob, S), ob.screen);   // 2.3 / 2.4 / 2.7: the anchor per axis from compose(); 2.19: screen rows
-        const sprs = c.sprs.slice().sort((p, q) => q.s.k - p.s.k);
+        const sprs = c.sprs.slice().sort((p, q) => q.s.k - p.s.k); tag = 7;
         for (const sp of sprs) { const dx = sp.screen ? 0 : c.cam[0] - c.spriteCam[0], dy = sp.screen ? 0 : c.cam[1] - c.spriteCam[1];   // on the screen: at the sprites' camera; with the ground: at the view's
             blit(sp.s.idx, 16, sp.s.h, sp.sx ? sp.x + dx : sp.x, sp.sy ? sp.y + dy : sp.y, sp.sx, sp.sy, undefined, undefined, undefined, sp.screen); }
         return out;
+    }
+    /** 2.24 (kit 1.23.0, arek web fidelity): one record as the game showed it - the composition of the record alone at its own
+     *  time (no pair, no interpolation, no camera mean: opts only when the page needs one, e.g. palAnchor), the window's size
+     *  at scale 1 without margins - drawn by the reference, and for every pixel the part of the model it came from (an index
+     *  into OWNERS). A page's WBLONGRUN.picture() gives pixels / owner / layers as its enhanced / owner / layers; a page that
+     *  draws with a renderer of its own paints st.composition with it instead (wb-kresba: paint(ctx, st.composition, 1, ...)). */
+    function still(rec, opts) {
+        const c = compose([rec], rec.t, { S: 1, extX: 0, extY: 0 }, opts || {}, null);
+        if (!c) return null;
+        const owner = new Uint8Array(c.W * c.H), pixels = reference(c, { owner });
+        return { n: rec.n, w: c.W, h: c.H, pixels, owner, layers: OWNERS.slice(), composition: c };
     }
     /** blit(idx, w, h, x, y) into out (Wd x Hd at camera cam): the image at round((x - cam) * S) (255 transparent), the
      *  palette row of the window row under the device row - as the shader's mode 1; sx / sy (2.4, per axis): true = on the
      *  screen at round((x - cam) * S), false = with the ground at round(x * S) - camd, the device pixels the playfield moves by;
      *  undefined = on the screen when cam is given. */
-    function blitter(c, out, cam, camd, Wd, Hd) {
+    function blitter(c, out, cam, camd, Wd, Hd, mark) {
         const S = c.S, win = c.win, winY = c.B.cam[1], bandH = c.H, bandHd = Math.round(c.H * S);
         const gameY = (dy) => Math.floor((dy + camd[1]) * bandH / bandHd);           // 2.0.1 (G59): whole numbers only, as the shader
         const palTop = win.palTop | 0, palRows = win.palTop == null ? win.h : Math.max(1, (win.pal.length / 128) | 0);   // 2.2 (KIT-GAP 24): the margins' own rows
         const scr = c.palScreen == null ? null : c.palScreen;                      // 2.3 (KIT-GAP 27): the band row minus the screen's offset
         const palRow = (wy, dy) => Math.min(Math.max((scr === null ? wy - winY : Math.floor(dy * bandH / bandHd) - scr) + palTop, 0), palRows - 1);
-        const put = (dx, dy, idx, row) => { const p = (dy * Wd + dx) * 4, q = (row * 32 + idx) * 4; out[p] = win.pal[q]; out[p + 1] = win.pal[q + 1]; out[p + 2] = win.pal[q + 2]; out[p + 3] = 255; };
+        const put = (dx, dy, idx, row) => { const p = (dy * Wd + dx) * 4, q = (row * 32 + idx) * 4; out[p] = win.pal[q]; out[p + 1] = win.pal[q + 1]; out[p + 2] = win.pal[q + 2]; out[p + 3] = 255; if (mark) mark(dy * Wd + dx); };
         const mix = (dx, dy, idx, row, a) => { const p = (dy * Wd + dx) * 4, q = (row * 32 + idx) * 4;   // 2.8: (below * (256 - a) + colour * a + 128) >> 8
-            for (let k = 0; k < 3; k++) out[p + k] = (out[p + k] * (256 - a) + win.pal[q + k] * a + 128) >> 8; out[p + 3] = 255; };
+            for (let k = 0; k < 3; k++) out[p + k] = (out[p + k] * (256 - a) + win.pal[q + k] * a + 128) >> 8; out[p + 3] = 255; if (mark) mark(dy * Wd + dx); };
         const scrOff = scr !== null ? scr : (c.ext ? c.ext.y : 0) | 0;               // 2.19 (SWIV): the window's top in band rows, for things fixed on the screen
         const screenRow = (dy) => Math.min(Math.max(Math.floor(dy * bandH / bandHd) - scrOff + palTop, 0), palRows - 1);
         return (idx, w, h, x, y, sx, sy, dev, a, qs, onScreen) => {                  // 1.8: the quad round(w * S) x round(h * S); its device pixel (i, j) shows image pixel (i * w) div qw
@@ -706,7 +722,7 @@ const WBSCENE = (() => {
         return out;
     }
     /** The playfield alone (the window's clean picture, the map, black outside) at camera cam, Wd x Hd device pixels. */
-    function playfield(c, camd, Wd, Hd) {
+    function playfield(c, camd, Wd, Hd, own) {
         const S = c.S, out = new Uint8Array(Wd * Hd * 4), bandWd = Math.round(c.W * S), bandHd = Math.round(c.H * S), bandH = c.H;
         const win = c.win, winX = c.B.cam[0], winY = c.B.cam[1], map = c.map, back = c.back, ix = c.winAt[0], iy = c.winAt[1], irows = c.winRows;
         const fixed = c.fixed, lim = c.limits;
@@ -720,23 +736,24 @@ const WBSCENE = (() => {
         const put = (dx, dy, idx, row) => { const p = (dy * Wd + dx) * 4, q = (row * 32 + idx) * 4; out[p] = win.pal[q]; out[p + 1] = win.pal[q + 1]; out[p + 2] = win.pal[q + 2]; out[p + 3] = 255; };
         for (let dy = 0; dy < Hd; dy++) for (let dx = 0; dx < Wd; dx++) {
             const wx = gameX(dx), wy = gameY(dy);
-            let idx = -1;
+            let idx = -1, src = 0;                                                  // 2.24: src = the OWNERS index of what gave the pixel
             if (fixed && (fixed.axis === 'y' ? (wy < lim.y0 || wy >= lim.y1 + win.h) : (wx < lim.x0 || wx >= lim.x1 + win.w))) idx = -1;
             else {
                 const bx = wx - winX, by = wy - winY;
                 const inWin = bx >= 0 && bx < win.w && by >= 0 && by < win.h, qx = wx - ix, qy = wy - iy;   // 2.18: idx from window.origin, irows rows
-                if (qx >= 0 && qx < win.w && qy >= 0 && qy < irows) { const v = win.idx[qy * win.w + qx]; if (v !== 255) idx = v; }
+                if (qx >= 0 && qx < win.w && qy >= 0 && qy < irows) { const v = win.idx[qy * win.w + qx]; if (v !== 255) { idx = v; src = 1; } }
                 if (idx < 0 && map) {
                     const cx = Math.floor((wx - map.origin[0]) / 16), cy = Math.floor((wy - map.origin[1]) / 16);
                     if (cx >= 0 && cy >= 0 && cx < map.cols && cy < map.rows) { const sl = map.cells[cy * map.cols + cx];
-                        if (sl !== 0xffff) idx = map.atlas[sl * 256 + ((wy - map.origin[1]) & 15) * 16 + ((wx - map.origin[0]) & 15)]; }
+                        if (sl !== 0xffff) { idx = map.atlas[sl * 256 + ((wy - map.origin[1]) & 15) * 16 + ((wx - map.origin[0]) & 15)]; src = 2; } }
                 }
                 const hole = idx < 0;
-                if (hole && back) { const v = backIdx(back, Math.floor((dx + back.d[0]) * c.W / bandWd), Math.floor((dy + back.d[1]) * c.H / bandHd)); if (v !== 255) idx = v; }   // 2.5: the back layer
-                if (hole && inWin && win.or) { const v = win.or[by * win.w + bx]; if (v) idx = (idx < 0 ? 0 : idx) | v; }
-                if (inWin && win.over) { const v = win.over[by * win.w + bx]; if (v !== 255) idx = v; }   // 1.1: the game's own drawings over the window
+                if (hole && back) { const v = backIdx(back, Math.floor((dx + back.d[0]) * c.W / bandWd), Math.floor((dy + back.d[1]) * c.H / bandHd)); if (v !== 255) { idx = v; src = 3; } }   // 2.5: the back layer
+                if (hole && inWin && win.or) { const v = win.or[by * win.w + bx]; if (v) { idx = (idx < 0 ? 0 : idx) | v; src = 4; } }
+                if (inWin && win.over) { const v = win.over[by * win.w + bx]; if (v !== 255) { idx = v; src = 5; } }   // 1.1: the game's own drawings over the window
             }
             if (idx >= 0) put(dx, dy, idx, palRow(wy, dy)); else { const p = (dy * Wd + dx) * 4; out[p + 3] = 255; }
+            if (own) own[dy * Wd + dx] = idx >= 0 ? src : 0;
         }
         return out;
     }
@@ -1020,7 +1037,7 @@ const WBSCENE = (() => {
             return { pixels: out, w, h, composition: c };
         }
     }
-    return { VERSION, lerp, clampCam, valueAt, windowMean, runOf, objDev, passAxis, pairById, pairOf, fnv1a, x17, widenColumns, compose, reference, unexplained, quadOf, backIdx, Scene };
+    return { VERSION, lerp, clampCam, valueAt, windowMean, runOf, objDev, passAxis, pairById, pairOf, fnv1a, x17, widenColumns, compose, reference, unexplained, quadOf, backIdx, Scene, still, OWNERS };
 })();
 if (typeof globalThis !== 'undefined') globalThis.WBSCENE = WBSCENE;
 if (typeof module !== 'undefined') module.exports = WBSCENE;

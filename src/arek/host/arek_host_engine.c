@@ -444,7 +444,10 @@ API void engine_stop(void) {}
 API int engine_parked(void) { return 0; }
 API int engine_threaded(void) { return 0; }
 #endif
-API int engine_waiting(void) { return G_WAIT; }
+/* 1.23.0: waiting = asleep with nothing allowed. The flag alone stays set between engine_allow() and the thread's waking, so a
+ * page that asked right after its permit (WBLONGRUN.done() of a replay: release, then wait until the engine waits) took the
+ * frame count from before the permit - `arek web fidelity` then counted a game slower than it was */
+API int engine_waiting(void) { return G_WAIT && (G_ERR || G_END || G_DONE >= __atomic_load_n(&G_ALLOW, __ATOMIC_SEQ_CST)); }
 API int engine_ended(void) { return G_END; }
 API uint32_t engine_error(void) { return G_ERR; }
 API int engine_done(void) { return __atomic_load_n(&G_DONE, __ATOMIC_SEQ_CST); }

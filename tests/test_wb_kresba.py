@@ -65,7 +65,7 @@ def test_version_and_files():
         pytest.skip('no node')
     r = subprocess.run([node, '-e', "const K = require(%s); console.log(JSON.stringify([K.VERSION, typeof K.create, K.usedOf(new Uint8Array([1, 255, 3]))]))"
                         % json.dumps(str(WEB / 'wb-kresba.js'))], capture_output=True, text=True, check=True)
-    assert json.loads(r.stdout) == ['1.3', 'function', 10] and 'wb-kresba.js' in web.FILES
+    assert json.loads(r.stdout) == ['1.4', 'function', 10] and 'wb-kresba.js' in web.FILES
 
 
 def test_kresba_is_the_reference_and_its_colours_cover_and_blend():

@@ -7,6 +7,46 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.23.0 (2026-12-19)
+
+- `arek web fidelity URL` (`arek.webfidelity`, `docs/WB-PLYNULOST.md` module J): the two questions `arek web replay`
+  and `arek web smooth` leave open, as one check with one verdict. PACE - after the same time, has the game made the
+  frames an Amiga would have? The page runs under the replay's virtual clock on 13 display schedules (30, 50, 59.94,
+  60, 75, 100, 120, 144, 165 and 240 Hz, a rate that walks between 48 and 144 Hz, random delays of 25-400 ms, a rate
+  that changes while the game runs) and once in real time, and the game's frames are counted against the time that
+  passed. The rule: fps frames a second, or the lock's rate while the display sits within 0.6 Hz of k x fps; a display
+  interval of up to two game frames is owed in full (real time on every display of 25 Hz and faster), over a longer
+  delay the game may stand; never ahead of the clock; two frames of tolerance, one more a change of the lock.
+  PICTURE - is the page's own renderer the Original's picture at the Original's view? The page hands over both
+  pictures of a game frame and the layer of every pixel of its own (`WBLONGRUN.picture()`), the check plays a route
+  and counts the pixels that differ by layer and by rows, keeps the worst frame as `original.png`, `enhanced.png`,
+  `diff.png`, `layers.png` (`--out`), and passes with 0 - only when the picture moved and every frame was compared.
+  `--only pace|picture`, `--schedules`, `--seconds`, `--fps`, `--frames`, `--every`, `--skip`, `--route`, `--init`,
+  `--json`.
+- The page's side of the picture: `WBSCENE.still(rec)` (wb-scene 2.24: one record alone at its own time, the window's
+  size at scale 1, drawn by the reference, with the part of the model every pixel came from - `reference(c, { owner })`,
+  `WBSCENE.OWNERS`) and `WBKRESBA.stages(ctx, w, h)` (wb-kresba 1.4: a recorder for `paint()`'s new `opt.stage` - back,
+  every layer by its id, ground, objects, sprites, top). The kit's scene page carries the hooks (`fps`, `picture()`, the
+  game's own picture written apart from wb-scene, `?ahead=N`, three faults to plant with `?bug=obj|spr|pal`).
+- Fixed, found by the pace on its first game: `engine_waiting()` was the thread's flag alone and stayed set between
+  `engine_allow()` and the thread's waking, so a page asked for its frame count right after a permit (`WBLONGRUN.done()`
+  under a virtual clock) answered with the count from before it - Shadow of the Beast III counted at 71 % at 50 Hz.
+  It now means asleep with nothing allowed. A native driver asking after every permit: 400 stale answers of 400 with
+  the engine of 1.22.0, 0 now. Pages with an engine built earlier are measured right without a rebuild (the tool reads
+  the count until two reads half a millisecond apart agree); a rebuild takes the fix into `arek web replay` as well.
+- `arek web replay --hz` takes any rate (59.94 was refused as not a whole number); the virtual clock keeps the real
+  one reachable (`__wbClock.real`).
+- Measured. The kit's scene page: with one frame a display frame (`ahead: 1`, as it was since 0.9.0) 60 % of the
+  game's speed at 30 Hz - a phone or a laptop saving power -, with two everything within the rule; 0 of 19 136 000
+  pixels differ in 299 frames, the three planted faults found on their layers. Shadow of the Beast III (a scratch copy
+  of its debug build with the hook, world 3): every steady rate 500-501 frames in 10 s, the delays stood through,
+  510 on the walking rate with four changes of the lock (half a per cent fast: the lock's price on a display at its
+  edge, reported, not changed); 844 of 33 177 600 pixels differ in 4 of 600 frames, all on the hardware sprites, 0 on
+  its 16 other layers. Alien Breed: Tower Assault (its debug page as it stands): the pace within the rule on all 14
+  schedules, 500-501 frames in 10 s at every steady rate.
+- 3124 tests (12 new: the schedules and the rule, wb-scene's still picture against a picture written apart, the
+  engine's waiting, the scene page and a bare page in Chromium, wb-kresba's stages, the command).
+
 ## 1.22.0 (2026-12-19)
 
 - `arek scene analyse PREFIX` (`arek.scene`, MCP `scene_analyse`, `docs/SCENE-ANALYSE.md`): what a game's picture is

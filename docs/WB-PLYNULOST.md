@@ -152,6 +152,8 @@ The page's hooks (`globalThis.WBLONGRUN` 1.1; `arek web longrun` reads the same 
 | `axis` (optional, 1.6, kit 1.0.27) | `'x'` (default) or `'y'`: the camera's axis that is judged and probed after a key (a vertical auto-scroller, Xenon 2); `--axis` |
 | `gameLatency` (optional, 1.7, kit 1.0.29) | ms, a number or a function: the original's own delay from a key to the screen, measured in the page's engine (the median over the phases of its input pass - Xenon 2 reads the joystick once per 3-frame pass and shows the double buffer a pass later: 60 / 80 / 100 ms); the latency limit applies to the measured value less this; `--game-latency` |
 | `late()` (optional, 1.8, kit 1.0.78) | `[median, max]` ms, how long after its time a game frame's record reached the page (wb-takt 1.7 `takt.late()`); reported |
+| `fps` (optional, 1.13, kit 1.23.0) | the game's own rate, a number or a function, for `arek web fidelity` (J); `--fps`, else 50 |
+| `picture()` (optional, 1.13, kit 1.23.0) | `{ n, w, h, original, enhanced, owner?, layers? }` or null, may be a promise: both pictures of one game frame for `arek web fidelity` (J) |
 | `keysMove` (optional, 1.6) | `'camera'` (default) or `'player'`: when the keys move the player and not the camera, the key latency judged is key -> player (`player()` needed) and the camera is not probed; `--keys-move` |
 
 1.4 (kit 0.8.5, Superfrog KIT-GAPS 38): without interpolation a 50 Hz game on a 60 Hz display repeats every sixth
@@ -872,6 +874,137 @@ one call (kit 0.9.13): the fingerprint belongs to the frame `done()` reports - S
 within one display frame, and the tool names the overshoot when the counts differ. The synthetic scene page implements all three; the kit's test replays
 it with a route at the four rates (equal state, more display frames at the higher rates) and checks that the route
 changes the state.
+
+## J. The fidelity check (`arek web fidelity`, kit 1.23.0) - done
+
+H proves that the display never touches the game: after N game frames the state is the same at every display rate.
+It does not say how long the N frames took. F measures the motion as the display shows it and takes the page's own
+drawing for granted. Two questions were left, and one command asks both:
+
+    arek web fidelity http://127.0.0.1:8920/scene-demo.html?ahead=2 --route 1:120,2:60,0:120 --out build/fidelity
+
+It ends with `fidelity: PASSED` and status 0 only when both parts pass; `--only pace` or `--only picture` asks one.
+`--skip N` plays N game frames before every measure (past a title or a loading; the route's frames count from the
+start, the skipped ones included), `--init` runs a script in the page before its own, `--json` gives the numbers.
+
+### The pace: the game's frames against the time that passed
+
+The page runs under H's virtual clock on display schedules: steady rates (any number - `30`, `59.94`, `240`), `vrr`
+(the rate walks between 48 and 144 Hz), `hitch` (60 Hz with a delay of 25-400 ms every 0.5-1.5 s), `switch` (a quarter
+each at 60, 144, 50 and 120 Hz), and as `real` the browser's own clock in real time. After a warm-up (100 display
+frames and 2 s: the clock has measured the display) the game's frames are counted over `--seconds` (10) of every
+schedule in `--schedules` (default `30,50,59.94,60,75,100,120,144,165,240,vrr,hitch,switch,real`). The rule the kit
+holds itself to:
+
+- the game makes `fps` frames a second (`WBLONGRUN.fps`, else `--fps`, else 50), or the lock's rate - display / k -
+  while the display's median rate sits within 0.6 Hz of k x fps (C: the lock, k = 1..4);
+- a display interval of up to two game frames is owed in full, so the game keeps real time on every display of
+  25 Hz and faster; over a longer delay the game may stand (C: after a pause the clock starts from now);
+- the game never runs ahead of the clock.
+
+The tolerance is two game frames a schedule; every line says the display frames, the time, the game's frames and
+their share of `fps` x time, and for the delays how long the game stood. What the rule owes at 30 Hz is the point
+of it: a phone or a laptop saving power draws 30 frames a second, a display interval is then 1.67 game frames, and a
+page whose clock grants one frame a display frame (`wb-takt` `ahead: 1`) plays the game at 60 % of its speed. The
+kit's own scene page did (it had `ahead: 1` since 0.9.0; `?ahead=2` is the page as the games configure it):
+
+| schedule | display frames | game frames with `ahead: 1` | with `ahead: 2` | the rule allows |
+|---|---|---|---|---|
+| 30 Hz | 300 | **300: 60 %, FAILED** | 500 | 500 |
+| 50 Hz (the lock, k = 1) | 500 | 500 | 500 | 500 |
+| 59.94 Hz | 599 | 499 | 499 | 499.7 |
+| 60, 75, 120, 144, 165, 240 Hz | 600-2400 | 500 | 500 | 499.7-500 |
+| 100 Hz (the lock, k = 2) | 1000 | 500 | 500 | 500 |
+| `vrr`, 10.09 s | 543 | 501 | 506 | 504.7-505.9, the lock changed twice |
+| `hitch`, 9.90 s with 6 delays over two game frames (1.47 s) | 510 | 428: the game stood 1.34 s | 431: stood 1.28 s | 421-495 |
+| `switch`, 10.08 s | 1009 | 503 | 504 | 504.2, the lock changed twice |
+| `real`, 10.0 s of headless Chromium | 583-600 | 501 | 501 | 500.5 |
+
+Every change of the lock starts the clock again in phase with the display, a frame either way; the rule allows one
+frame a change and the line says how many there were. A display that hovers at the lock's edge pays it every time:
+on `vrr` with a game of 50.08 fps the median rate crossed 50.68 Hz four times in 10 s and the game made 508 frames
+where 505.5 were due (wb-takt alone in Node; 510 on a game's page) - half a per cent fast. That is the lock's price on
+such a display, reported and not changed here (C). In real time the count is read between two display frames at both
+ends: two frames more of tolerance.
+
+A page that loads in turbo runs ahead of the clock while it loads - the one place where the Original's time is not
+kept, by decision - and the line says `fast: ... a loading in turbo?`: measure a stretch without one (`--skip`, a
+start inside a level).
+
+**The engine's "waiting" (found by this measure, fixed in 1.23.0).** The first run on a game counted Shadow of the
+Beast III at 71 % at 50 Hz and 38 % at 30 Hz. The game was not slow: the count was. A page whose engine runs in a
+thread answers `done()` when the engine waits for its next permit, and `engine_waiting()` was the thread's flag alone -
+still set between `engine_allow()` and the thread's waking. Asked right after a tick, the page answered with the count
+from before the permit, the next tick came with the frames unmade, and the clock's `ahead` cap withheld the next ones.
+In a browser real time passes between two display frames and nothing shows; under a virtual clock every tick follows
+at once. `engine_waiting()` now means asleep with nothing allowed (the flag and `done >= allow`); a native driver that
+asks right after every permit got a stale answer 400 times of 400 from the engine of 1.22.0 and none now
+(`tests/test_web_fidelity.py`). For engines built before 1.23.0 the tool reads the count again after half a
+millisecond of real time until two reads agree, so their pages measure right without a rebuild.
+
+### The picture: the page's own drawing against the Original, by layers
+
+Enhanced is a renderer of its own (G, I, docs/WB-KRESBA.md). Asked for the Original's view - scale 1, the Original's
+field, the frame's own time, no interpolation and no filter - it has to draw the Original's picture. The page hands
+over both pictures of one game frame and the check plays the game along the route under the virtual clock (two display
+frames a game frame, so no game frame is made unseen) and counts the pixels that differ:
+
+    picture() -> { n, w, h, original, enhanced, owner, layers } | null       (WBLONGRUN 1.13, may be a promise)
+
+`n` is the game frame both pictures belong to, `original` / `enhanced` RGBA of w x h (what the game showed in its
+window; what the page's renderer draws of the same frame), `owner` (optional) a byte a pixel - the index into `layers`
+of the layer the enhanced pixel came from. The kit makes the page's side:
+
+- `WBSCENE.still(rec)` (wb-scene 2.24): the composition of one record alone at its own time, the window's size at
+  scale 1 without margins, drawn by the reference; `pixels`, `owner` and `layers` (`WBSCENE.OWNERS`: window, map, back,
+  or, over, objects, sprites) are the hook's `enhanced`, `owner` and `layers`, `composition` is there for a page that
+  draws with a renderer of its own;
+- `WBKRESBA.stages(ctx, w, h)` (wb-kresba 1.4): a recorder for `paint()`'s new `opt.stage` - `back`, `layer ID` after
+  every layer, `ground`, `objects`, `sprites`, `top` - that keeps for every pixel the stage that last changed it.
+
+      const st = WBSCENE.still(rec, { palAnchor: 'screen' }), sr = WBKRESBA.stages(g, W, H);
+      K.paint(g, st.composition, 1, game, { subpixel: false, blend: false, stage: sr.stage });
+      const e = sr.result();        // picture(): { n, w: W, h: H, original, enhanced: e.pixels, owner: e.owner, layers: e.layers }
+
+The report: the pixels that differ of all compared, by layer (with the pixels each layer owned - a layer that was never
+in the picture was not compared, and says so), by rows, the first and the worst frame; with `--out DIR` the worst frame
+(else the last) as `original.png`, `enhanced.png`, `diff.png` (the differing pixels in magenta over the dimmed
+Original) and `layers.png` (the owner map). The owner is the layer that drew the page's pixel: a drawing that is
+missing shows on the layer under it, a drawing in the wrong place on itself and on what it should have left free.
+The check passes with 0 differing pixels and only when the comparison covers what was asked (equal means covered, as
+in the parity tools): no frame without a picture, and a picture that changed during the run - two equal black screens
+prove nothing. A comparer the kit injects does the counting, so only the totals cross to Python; the page's two
+buffers must not be one.
+
+Measured on the kit's scene page (`scene-demo.html`: the game's own picture is written apart from wb-scene - the
+window's bitmap with the map under its holes, the popping score, the objects blitted at whole pixels, the sprites): 0
+of 19 136 000 pixels in 299 frames, every layer of the model on the picture; `?bug=obj` (the first object a pixel to
+the right), `?bug=spr` (the frog a pixel lower), `?bug=pal` (every row with the palette of the row below) are found
+and counted on their layers - the frog's fault is 16 pixels a frame, 8 on `sprites` and 8 on what is under them, rows
+91 and 110.
+
+Measured on a game (Shadow of the Beast III: a scratch copy of its debug build with the hook added - the ten lines
+above -, world 3 after its loading with `--skip 2720`; its renderer is wb-kresba over 14 layers of its own):
+
+- pace, 10 s a schedule: every steady rate 500-501 frames (99.84-100.12 % of its 50.08 fps; 500 at 50 and 100 Hz, the
+  lock), 30 Hz 500 (its `ahead` is 2), `hitch` 433 (it stood 1.26 s of the 1.47 s of delays), `vrr` 510 with four
+  changes of the lock, `switch` 507 with two; in real time 506 (100.4 %) on a headless Chromium that drew 26 frames a
+  second on a loaded machine - the game's time does not depend on the display's;
+- picture, 600 game frames of 288 x 192: 844 of 33 177 600 pixels differ, in 4 frames, every one of them on
+  `sprites` (rows 131-165, the worst frame 389 pixels: one blob where a hardware sprite stands); `back`, `sun`,
+  `clouds`, `far4`, `far6`, `far10`, `line`, `trees`, `hills`, `ground`, `floor0`-`floor4` and `objects` 0. The game's
+  own hand-written check of one frame reads the same 389 on that frame; the cause is the game's to find.
+
+And the pace on a second game as it stands, nothing added (Alien Breed: Tower Assault's debug page, level 1,
+`--fps 50.08`, its `ahead` is 4): 500-501 frames in 10 s at every steady rate from 30 to 240 Hz, `hitch` 433, `vrr`
+508 with four changes of the lock, `switch` 506 with two, in real time 502 (99.98 %). Its page does not carry the
+`picture()` hook, so the picture is not compared there yet.
+
+**Limits.** The check compares the picture of a game frame, one by one; what the page draws between two game frames
+(the interpolation) is F's measure and G's reference tests. The sound's position is not measured: the samples are made
+with the game frames, and F counts the reserve and the dropouts. A layer drawn into another layer's bitmap is that
+layer for the owner map. `real` is one browser on this machine's display; the schedules under the virtual clock say
+what the page's clock does, not what a browser's compositor does with it.
 
 ## A. The numbers (kit 0.8.1, the kit's synthetic page, headless)
 

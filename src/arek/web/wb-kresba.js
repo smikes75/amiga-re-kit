@@ -1,4 +1,4 @@
-// wb-kresba.js 1.3 (kit 1.15.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
+// wb-kresba.js 1.4 (kit 1.23.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
 // (decision 2026-11-17: Enhanced = the exact translated logic + a renderer of its own; SWIV's web/sw_draw.js made general, docs/WB-KRESBA.md).
 // 1.1 (Turrican II KIT-GAP, kit 1.0.100): the view starts at c.cam (compose() gives the view's top-left; 1.0 took ext off it again,
 // so with margins the whole picture was ext px off - SWIV has none); the hardware sprites c.sprs are drawn as WBSCENE.reference
@@ -16,6 +16,12 @@
 // band shows other columns of the map there, not the ground with something over it). A layer's pixels come from its record's
 // picture (idx, w, h, origin, wrap - as wb-scene's back) or from game.layer; they take the palette of the SCREEN rows they land
 // on; its camera may be a fraction on both axes (blend: the whole-pixel copies weighted, summed before they go over what is under).
+// 1.4 (kit 1.23.0, arek web fidelity): opt.stage(name) is called after every stage of the drawing - 'back' (colour 0 of the rows under
+// the layers), 'layer ID' after each layer, 'ground' (the terrain, the window layer and game.ground), 'objects', 'sprites', 'top'
+// (game.top) - and WBKRESBA.stages(ctx, w, h) is a recorder for it: it reads the canvas at every stage and keeps, for every pixel,
+// the stage that last changed it. result() -> { pixels, owner, layers }: what WBLONGRUN.picture() hands over as enhanced / owner /
+// layers, so that `arek web fidelity` counts the pixels that differ from the Original by the layer that drew them. A stage that
+// leaves a pixel as it was does not own it (a black pixel drawn over black stays with what was under it).
 //   const K = WBKRESBA.create(document);                 // or any object with createElement('canvas') (an OffscreenCanvas shim)
 //   const r = K.paint(ctx, c, S, game, opt);             // c = scene.compose(...) of wb-scene, S = device px per game px
 // game (the game's adapter; everything optional but terrain):
@@ -46,7 +52,8 @@
 //      window (false) - 1.1: 'over' = c.win.over (what the game drew that the state does not explain: a safety net, a transition
 //      grid, a boss without a hook) over the terrain where it is not 255; 'all' = c.win.idx (at window.origin, its rows) and then
 //      c.win.over, as WBSCENE.reference's playfield; both after game.indices and below the objects, not interpolated (frame B);
-//      sprites (true) - 1.1: draw c.sprs; holes (false) - 1.3: the ground's index 255 is a hole also without layers.
+//      sprites (true) - 1.1: draw c.sprs; holes (false) - 1.3: the ground's index 255 is a hole also without layers;
+//      stage (none) - 1.4: a function called with the stage's name after each stage (see stages()).
 //      Not drawn: c.back, c.win.or, c.hud.
 // Returns { pos, ms }: pos = [id, x, y] where each object was really drawn (world px, its logical anchor - websmooth's objs),
 // ms = the paint's time (WBLONGRUN.drawMs). Palette: c.win.pal rows (RGBA) from c.win.palTop; an object with the ground takes the
@@ -54,7 +61,7 @@
 // c.W x c.H game px from c.cam (compose() gives the view's top-left, the window at ext inside it); a camera fraction on x and y.
 'use strict';
 (function (root) {
-    const VERSION = '1.3';
+    const VERSION = '1.4';
     const fnv = (a) => { let h = 0x811c9dc5; for (let i = 0; i < a.length; i++) h = Math.imul(h ^ a[i], 16777619); return h >>> 0; };
     const usedOf = (pix) => { let u = 0; for (let i = 0; i < pix.length; i++) if (pix[i] !== 255) u |= 1 << (pix[i] & 31); return u >>> 0; };
     function create(doc) {
@@ -166,6 +173,7 @@
         function paint(ctx, c, S, game, opt) {
             const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
             const o = Object.assign({ blend: true, subpixel: true, soft: 0, window: false, sprites: true, holes: false }, opt || {}), G = game || {};
+            const sg = typeof o.stage === 'function' ? o.stage : null;      // 1.4: told after every stage (stages())
             const Ls = c.layers || [], holes = Ls.length > 0 || !!o.holes;     // 1.3: layers with a camera of their own; the ground's 255 = a hole
             const ext = c.ext || { x: 0, y: 0 }, VW = c.W, VH = c.H, Wd = Math.round(VW * S), Hd = Math.round(VH * S), k = Math.max(1, Math.floor(S));
             const win = c.win, pal = win.pal, prow = pal.length / 128, palTop = win.palTop | 0, winY = c.B.cam[1];
@@ -200,7 +208,8 @@
                 const b32 = new Uint32Array(bgimg.data.buffer), vd = Math.round(vy * S);
                 for (let r = 0; r < Hd; r++) b32[r] = p32[(scrP !== null ? devRow(r) : palRow(Math.floor((vd + r) / S))) * 32];
                 bgcv.getContext('2d').putImageData(bgimg, 0, 0); ctx.drawImage(bgcv, 0, 0, 1, Hd, 0, 0, Wd, Hd);
-                for (const L of Ls) if (!L.over) { const b = bandOf(L); layerOn(ctx, L, G, o, S, VW, VH, Wd, Hd, b[0], b[1], p32, scrRow); }
+                if (sg) sg('back');
+                for (const L of Ls) if (!L.over) { const b = bandOf(L); layerOn(ctx, L, G, o, S, VW, VH, Wd, Hd, b[0], b[1], p32, scrRow); if (sg) sg('layer ' + L.id); }
                 const cuts = []; for (const L of Ls) if (L.cut) { const b = bandOf(L); if (b[1] > b[0]) cuts.push(b); }
                 const T = (cv, sw, sh, dx, dy, dw, dh, wgt) => [cv, 0, 0, sw, sh, dx, dy, dw, dh, wgt], draws = [];
                 if (scrP !== null) {                                           // the ground at device rows, each with its screen row's palette
@@ -233,7 +242,8 @@
             } else ctx.drawImage(tcv, 0, 0, cols, rows, tx0, ty0, cols * S, rows * S);
             v.tx0 = tx0; v.ty0 = ty0;
             if (G.ground) G.ground(ctx, v);
-            for (const L of Ls) if (L.over) { const b = bandOf(L); layerOn(ctx, L, G, o, S, VW, VH, Wd, Hd, b[0], b[1], p32, scrRow); }   // 1.3: above the ground, under the objects
+            if (sg) sg('ground');
+            for (const L of Ls) if (L.over) { const b = bandOf(L); layerOn(ctx, L, G, o, S, VW, VH, Wd, Hd, b[0], b[1], p32, scrRow); if (sg) sg('layer ' + L.id); }   // 1.3: above the ground, under the objects
             ctx.globalAlpha = 1; ctx.imageSmoothingEnabled = false;
             const pos = st.pos = [], sc = G.shadowColour === undefined ? 0 : G.shadowColour, flc = G.flashColour === undefined ? 9 : G.flashColour;
             for (const e of c.objs) {
@@ -293,6 +303,7 @@
                 }
             }
             ctx.globalAlpha = 1;
+            if (sg) sg('objects');
             if (o.sprites && c.sprs && c.sprs.length) {                         // 1.1: the hardware sprites as WBSCENE.reference: lower k on top
                 const sprs = c.sprs.slice().sort((p, q) => q.s.k - p.s.k), scam = c.spriteCam || c.cam;
                 for (const sp of sprs) {
@@ -311,7 +322,8 @@
                     st.sprs++;
                 }
             }
-            if (G.top) G.top(ctx, v);
+            if (sg) sg('sprites');
+            if (G.top) { G.top(ctx, v); if (sg) sg('top'); }
             ctx.restore();
             let ms;
             if (t0) { ms = performance.now() - t0; st.ms = st.ms === undefined ? ms : st.ms * 0.95 + ms * 0.05; if (ms > st.msMax) st.msMax = ms; }
@@ -319,6 +331,19 @@
         }
         return { VERSION, st, paint, clear() { st.cache.clear(); st.used.clear(); }, info: () => ({ cache: st.cache.size, ms: st.ms, msMax: st.msMax }) };
     }
-    const api = { VERSION, create, usedOf };
+    /** 1.4 (kit 1.23.0, arek web fidelity): the recorder of paint()'s stages on a canvas of w x h device pixels: pass its
+     *  stage as opt.stage; result() -> { pixels (RGBA as drawn), owner (a byte a pixel: the index into layers of the stage
+     *  that last changed it, 0 = none: still the black the paint starts from), layers (the stages' names in the order met) }. */
+    function stages(ctx, w, h) {
+        const names = ['none'], owner = new Uint8Array(w * h); let prev = null;
+        const stage = (name) => {
+            const d = ctx.getImageData(0, 0, w, h).data; let ix = names.indexOf(name); if (ix < 0) { ix = names.length; names.push(name); }
+            for (let i = 0, q = 0; i < w * h; i++, q += 4)
+                if (prev ? d[q] !== prev[q] || d[q + 1] !== prev[q + 1] || d[q + 2] !== prev[q + 2] : (d[q] | d[q + 1] | d[q + 2]) !== 0) owner[i] = ix;
+            prev = d;
+        };
+        return { stage, result: () => ({ pixels: prev ? new Uint8Array(prev.buffer.slice(0)) : null, owner, layers: names.slice() }) };
+    }
+    const api = { VERSION, create, usedOf, stages };
     if (typeof module !== 'undefined') module.exports = api; else root.WBKRESBA = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

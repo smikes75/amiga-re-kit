@@ -87,10 +87,35 @@ const VIEWC = Q.get('view') === '1';                                      // 2.1
 const UNDER = Q.get('under') === '1';                                     // 1.4: the sprites above the HUD rows; the frog's head reaches into the top HUD
 const screen = document.getElementById('screen'), O = WBOBRAZ;
 const pr = new O.Presenter(screen, { gl: Q.get('gl') === '0' ? 'off' : 'auto' });
-const takt = WBTAKT.create({ fps: 50, ahead: 1, latC: 30, latO: 60, lock: 'auto', allow: (n) => { while (done < n) step(); } });
+const AHEAD = Math.max(1, parseInt(Q.get('ahead') || '1', 10));         // ?ahead=2: two frames a display frame when the display is slower than the game (arek web fidelity)
+const takt = WBTAKT.create({ fps: 50, ahead: AHEAD, latC: 30, latO: 60, lock: 'auto', allow: (n) => { while (done < n) step(); } });
 const scene = new WBSCENE.Scene(Object.assign({ takt }, opts));
 const glOn = pr.gl && scene.attach(pr);
-let drawn = 0, lastTs = 0;
+let drawn = 0, lastTs = 0, lastRec = null;
+// arek web fidelity (kit 1.23.0): the game's own picture of a frame - what an Amiga would show in the window: the window's bitmap
+// with the map under its holes, the popping score, the objects blitted at whole pixels, the sprites (lower k on top), every row
+// with its own palette. Written apart from wb-scene: the check compares the scene's drawing of the record with it.
+function gamePicture(rec) {
+  const out = new Uint8Array(W0 * H0 * 4), idx = new Uint8Array(W0 * H0), cx = rec.cam[0], cy = rec.cam[1];
+  for (let y = 0; y < H0; y++) for (let x = 0; x < W0; x++) { const wx = cx + x, wy = cy + y; let v = rec.window.idx[y * W0 + x];
+    if (v === 255) v = atlas[cells[(wy >> 4) * COLS + (wx >> 4)] * 256 + (wy & 15) * 16 + (wx & 15)];
+    const ov = rec.window.over[y * W0 + x]; idx[y * W0 + x] = ov !== 255 ? ov : v; }
+  const blit = (img, w, h, x0, y0) => { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const v = img[j * w + i], x = x0 + i, y = y0 + j;
+    if (v !== 255 && x >= 0 && x < W0 && y >= 0 && y < H0) idx[y * W0 + x] = v; } };
+  for (const o of rec.objects) blit(o.idx, o.w, o.h, Math.round(o.x) - cx, Math.round(o.y) - cy);
+  for (const s of rec.sprites.slice().sort((p, q) => q.k - p.k)) blit(s.idx, 16, s.h, s.x, s.y);
+  for (let y = 0; y < H0; y++) for (let x = 0; x < W0; x++) { const p = (y * W0 + x) * 4, q = (y * 32 + idx[y * W0 + x]) * 4; out[p] = PAL[q]; out[p + 1] = PAL[q + 1]; out[p + 2] = PAL[q + 2]; out[p + 3] = 255; }
+  return out;
+}
+// ?bug=obj | spr | pal: a fault planted in the page's own drawing (never in the game's picture) - the first object a pixel to the
+// right, the frog a pixel lower, every row with the palette of the row below - for the check to find and to name its layer
+const BUG = Q.get('bug');
+function bugged(rec) {
+  if (BUG === 'obj') return Object.assign({}, rec, { objects: rec.objects.map((o, i) => (i ? o : Object.assign({}, o, { x: o.x + 1 }))) });
+  if (BUG === 'spr') return Object.assign({}, rec, { sprites: rec.sprites.map((s) => (s.k ? s : Object.assign({}, s, { y: s.y + 1 }))) });
+  if (BUG === 'pal') { const pal = new Uint8Array(PAL.length); pal.set(PAL.subarray(128)); pal.set(PAL.subarray(PAL.length - 128), PAL.length - 128); return Object.assign({}, rec, { window: Object.assign({}, rec.window, { pal }) }); }
+  return rec;
+}
 function step() {
   done++;
   if (schedule) for (const [n, mask] of schedule) if (done >= n) keys = mask;
@@ -101,7 +126,7 @@ function step() {
   if (pass !== null) for (const o of objs) { const d = OBJ[o.id - 1]; o.x += d.vx * 2; o.y += d.vy * 2; if (o.x < 0 || o.x > COLS * 16 - 24) d.vx = -d.vx; if (o.y < 0 || o.y > ROWS * 16 - 16) d.vy = -d.vy; }
   if (pass !== null) { takt.pass(t); scene.lastPass = t; }
   // 2.4: a third sprite standing in the world at (400, 150) (KIT-GAP 29), only while the hardware would show it
-  scene.frame({ n: done, t, pass: scene.lastPass || t, cam: cam.slice(), camView: VIEWC ? [cam[0] - 0.375, cam[1] - 0.625 - (done & 1) * 0.5] : undefined, limits, window: { w: W0, h: H0, idx: VIEWC ? cleanWindow(cam[0], cam[1] - 4, H0 + 4) : cleanWindow(cam[0], cam[1]), origin: VIEWC ? [cam[0], cam[1] - 4] : undefined, pal: PAL, palTop: PALTOP === null ? undefined : PALTOP, over: overLayer(done), or: BACK ? orLayer(cam[0], cam[1]) : undefined }, map: BACK ? undefined : map,   // the back layer shows where window and map leave a hole
+  scene.frame(lastRec = { n: done, t, pass: scene.lastPass || t, cam: cam.slice(), camView: VIEWC ? [cam[0] - 0.375, cam[1] - 0.625 - (done & 1) * 0.5] : undefined, limits, window: { w: W0, h: H0, idx: VIEWC ? cleanWindow(cam[0], cam[1] - 4, H0 + 4) : cleanWindow(cam[0], cam[1]), origin: VIEWC ? [cam[0], cam[1] - 4] : undefined, pal: PAL, palTop: PALTOP === null ? undefined : PALTOP, over: overLayer(done), or: BACK ? orLayer(cam[0], cam[1]) : undefined }, map: BACK ? undefined : map,   // the back layer shows where window and map leave a hole
     back: BACK ? { cam: [Math.floor(cam[0] / 2), Math.floor(cam[1] / 2) - (done >> 2)], w: 64, h: 48, idx: BACKIMG, origin: [0, 0], wrap: 'xy' } : undefined,
     objects: objs.filter((o) => !(OBJ[o.id - 1].blink && (done & 1))).map((o) => ({ id: o.id, w: OBJ[o.id - 1].w, h: OBJ[o.id - 1].h, idx: OBJ[o.id - 1].idx, x: o.x, y: o.y, steady: o.id === 2, alpha: ALPHA ? (o.id === 1 ? ((done >> 3) % 5) / 4 : o.id === 3 ? 0.5 : 1) : undefined,
       scale: SCALE && o.id === 1 ? [0.25 + ((done >> 2) % 12) / 8, 0.5 + ((done >> 3) % 6) / 4] : undefined, anchor: SCALE && o.id === 1 ? [8, 8] : undefined }))
@@ -144,6 +169,13 @@ globalThis.WBLONGRUN = {
   state: () => { let h = 0x811c9dc5; const mix = (v) => { const b = new Uint8Array(new Float64Array([v]).buffer); for (const x of b) { h ^= x; h = Math.imul(h, 0x01000193) >>> 0; } };
     mix(done); mix(cam[0]); mix(cam[1]); for (const o of objs) { mix(o.x); mix(o.y); } for (const d of OBJ) { mix(d.vx); mix(d.vy); } return ('00000000' + h.toString(16)).slice(-8); },
   inputs: (s) => { schedule = s; },
+  // 1.13 (arek web fidelity): the game's rate; the two pictures of the newest game frame - the game's own and the scene's drawing
+  // of its record alone (WBSCENE.still), with the part of the model every pixel came from. Not with the options that change
+  // what is drawn (back, alpha, scale, view, scrobj, paltop): null, nothing to compare
+  fps: 50,
+  picture: () => { if (!lastRec || BACK || ALPHA || SCALE || VIEWC || SCROBJ || PALTOP !== null) return null;
+    const st = WBSCENE.still(bugged(lastRec));
+    return { n: lastRec.n, w: W0, h: H0, original: gamePicture(lastRec), enhanced: st.pixels, owner: st.owner, layers: st.layers }; },
 };
 // the test hooks: the GPU's band against the CPU reference of the same composition (0 mismatches), the options in force
 globalThis.wbSceneTest = {

@@ -27,7 +27,7 @@ demo, [About](https://smikes75.github.io/amiga-re-kit/about.html),
 - **Superfrog** (Team17, 1993): the whole game playable at
   https://arek.fun/superfrog/ with your own four disks; Magic Woods 1–2
   verified against the original with a recorded run.
-- **The kit:** version 1.22.0 on PyPI, 3112 tests. Extracted from five game
+- **The kit:** version 1.23.0 on PyPI, 3124 tests. Extracted from five game
   rebuilds (S.W.I.V., Turrican II, Superfrog, Alien Breed, Alien Breed II)
   and made game-agnostic: one Python package (`arek`), one command line
   (`arek`), and an **MCP server** (`arek-mcp`) so an AI assistant can drive
@@ -166,6 +166,9 @@ arek web smooth http://127.0.0.1:8920/smooth-demo.html  # the canon's limits in 
 #    wb-mixer 1.1 (kit 1.0.94): { headroom: WBMIXER.VAMIGA } - Enhanced at vAmiga's level (room for the boosts under the limiter); mixer.forget() after a new engine
 arek web replay http://127.0.0.1:8920/scene-demo.html --hz 50,60,120,144 --frames 300 --route 1:120,2:60,0:120
 #    the display never touches the game: the page under a virtual clock at four rates, the same inputs by game frame, one state fingerprint (H)
+arek web fidelity http://127.0.0.1:8920/scene-demo.html?ahead=2 --route 1:120,2:60,0:120 --out build/fidelity
+#    1.23.0: the game's frames against the time that passed on 14 display schedules (30-240 Hz, 59.94, a rate that walks, delays, a rate that
+#    changes, real time) and the page's own drawing of every game frame against the Original's picture, by layers: 0 differing pixels (J)
 arek docs WB-PLYNULOST                                   # the kit's documents ship with it (arek docs: the list; --path: the file)
 arek shots cap/shots/o build/shots/h --align 8          # the pictures of two runs paired by frame, each pair aligned for a screen shake
 arek web test http://localhost:8911/?test=1            # ... and §6: the menu and the sound contract, when the page has the hooks

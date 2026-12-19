@@ -857,11 +857,22 @@ def cmd_web(a):
         from . import webreplay
         if not a.target:
             raise ValueError('web replay URL [--hz 50,60,120,144] [--frames N] [--route mask:frames,...] [--json]')
-        hz = tuple(int(h) for h in a.hz.split(',')) if a.hz else webreplay.HZ_DEFAULT
+        hz = tuple(float(h) for h in a.hz.split(',')) if a.hz else webreplay.HZ_DEFAULT   # 1.23.0: any rate (59.94)
         res = webreplay.run(a.target, hz, a.frames, a.route, log=(lambda *x: None) if a.json else print)
         if a.json:
             print(json.dumps(res, indent=1))
         return 0 if res['equal'] else 1
+    elif a.what == 'fidelity':                           # 1.23.0: the game's speed and the page's own drawing (module J)
+        from . import webfidelity
+        if not a.target:
+            raise ValueError('web fidelity URL [--only pace|picture] [--schedules 30,59.94,vrr,...] [--seconds S] [--fps F] [--frames N] '
+                             '[--every N] [--skip N] [--route mask:frames,...] [--out DIR] [--json]')
+        res = webfidelity.run(a.target, a.only, a.schedules, 10.0 if a.seconds is None else a.seconds, a.fps, a.frames, a.every, a.route, a.out,
+                              (open(a.init[1:]).read() if a.init and a.init.startswith('@') else a.init), a.seed,
+                              'webkit' if a.browser == 'webkit' else 'chromium', log=(lambda *x: None) if a.json else print, skip=a.skip)
+        if a.json:
+            print(json.dumps(res, indent=1))
+        return 0 if res['passed'] else 1
     elif a.what == 'smooth':
         from . import websmooth
         if a.samples:                                    # 1.0.78: samples made without a browser (wb-pagesim.js)
@@ -877,7 +888,7 @@ def cmd_web(a):
         if not a.target:
             raise ValueError('web smooth URL [--seconds S] [--browser chromium|webkit|all] [--stalls N] [--stall-ms M] [--json]')
         browsers = websmooth.BROWSERS if a.browser == 'all' else (a.browser,)
-        res = websmooth.run(a.target, a.seconds, browsers, a.stalls, a.stall_ms, log=(lambda *x: None) if a.json else print, gpu=a.gpu,
+        res = websmooth.run(a.target, 30.0 if a.seconds is None else a.seconds, browsers, a.stalls, a.stall_ms, log=(lambda *x: None) if a.json else print, gpu=a.gpu,
                             interp=False if a.no_interp else None, axis=a.axis, keys_move=a.keys_move, game_latency=a.game_latency,
                             headed=a.headed, channel=a.channel, init=(open(a.init[1:]).read() if a.init and a.init.startswith('@') else a.init))
         if a.json:
@@ -1595,11 +1606,11 @@ def build_parser():
     s.set_defaults(fn=cmd_profile)
 
     s = sp.add_parser('web', help='display contract: reference wb-obraz.js, demo page, Chromium tests (WB-OBRAZ-CRT.md)')
-    s.add_argument('what', choices=['copy', 'demo', 'test', 'seal', 'check', 'payload', 'serve', 'strip', 'longrun', 'smooth', 'replay'])
+    s.add_argument('what', choices=['copy', 'demo', 'test', 'seal', 'check', 'payload', 'serve', 'strip', 'longrun', 'smooth', 'replay', 'fidelity'])
     s.add_argument('target', nargs='?', help='copy: destination folder (writes wb-obraz.js, wb-seal.js, wb-nastaveni.js, '
                    'wb-zvuk.js, wb-atn.js, wb-bytekiller.js, wb-content.js, wb-touch.js, wb-takt.js, wb-zvuk-out.js, wb-zvuk-worklet.js, wb-scene.js, wb-scenerec.js, wb-kresba.js, wb-pad.js, wb-pagesim.js, wb-datadisk.js, wb-mixer.js); serve: the bundle folder (default .); demo: nothing - it serves the package\'s demo.html on http://127.0.0.1:PORT/demo.html '
                    '(the file itself is arek/web/demo.html in the installed package); test: URL of a page with window.wbObrazTest; '
-                   'seal: the first file; check: a presentation bundle folder; strip: the source file; longrun / smooth: the URL of a page with globalThis.WBLONGRUN')
+                   'seal: the first file; check: a presentation bundle folder; strip: the source file; longrun / smooth / replay / fidelity: the URL of a page with globalThis.WBLONGRUN')
     s.add_argument('rest', nargs='*', help='seal: more files; strip: the output file')
     s.add_argument('--drop', action='append', metavar='TAG', help='strip: a variant to cut out (lines //@TAG or <!--@TAG-->, blocks //@TAG{ ... //@}TAG or '
                    '<!--@TAG{--> ... <!--@}TAG-->); repeat for every variant to drop, in one pass (the markers vanish); default FULL')
@@ -1607,17 +1618,24 @@ def build_parser():
     s.add_argument('--minutes', type=float, default=3.0, help='longrun: how long to play (default 3)')
     s.add_argument('--interval', type=float, default=30.0, help='longrun: seconds between samples (default 30)')
     s.add_argument('--sample', type=float, default=3.0, help='longrun: seconds of frames per sample (default 3)')
-    s.add_argument('--seconds', type=float, default=30.0, help='smooth: seconds of scrolling to sample (default 30)')
+    s.add_argument('--seconds', type=float, help='smooth: seconds of scrolling to sample (default 30); fidelity: seconds of every schedule (default 10)')
     s.add_argument('--browser', choices=['chromium', 'webkit', 'all'], default='all', help='smooth: which browsers (default all installed)')
     s.add_argument('--stalls', type=int, default=10, help='smooth: artificial stalls of the main thread (default 10)')
     s.add_argument('--stall-ms', type=int, default=150, help='smooth: length of a stall (default 150 ms)')
     s.add_argument('--gpu', action='store_true', help='smooth: Chromium on the GPU (macOS: ANGLE on Metal) instead of headless SwiftShader')
     s.add_argument('--headed', action='store_true', help='smooth: a window, not headless (with --channel chrome: the real Chrome; not throttled behind other windows)')
     s.add_argument('--channel', help='smooth: an installed browser for Chromium, e.g. chrome')
-    s.add_argument('--init', help='smooth: a script run in the page before its own (JS text, or @FILE) - e.g. a click on the page\'s mode button')
-    s.add_argument('--hz', help='replay: the display rates to replay at (default 50,60,120,144)')
-    s.add_argument('--frames', type=int, default=300, help='replay: game frames to compute at every rate (default 300)')
-    s.add_argument('--route', help='replay: inputs by game frame as mask:frames pairs, e.g. 1:120,2:60,0:120 (the page\'s key bits)')
+    s.add_argument('--init', help='smooth / fidelity: a script run in the page before its own (JS text, or @FILE) - e.g. a click on the page\'s mode button')
+    s.add_argument('--hz', help='replay: the display rates to replay at, any numbers (default 50,60,120,144)')
+    s.add_argument('--frames', type=int, default=300, help='replay: game frames to compute at every rate; fidelity: game frames whose pictures are compared (default 300)')
+    s.add_argument('--route', help='replay / fidelity: inputs by game frame as mask:frames pairs, e.g. 1:120,2:60,0:120 (the page\'s key bits)')
+    s.add_argument('--only', choices=['pace', 'picture'], help='fidelity: one part only - pace (the game\'s speed) or picture (the page\'s own drawing against the Original)')
+    s.add_argument('--schedules', help='fidelity: the display schedules of the pace - rates in Hz and vrr, hitch, switch, real '
+                   '(default 30,50,59.94,60,75,100,120,144,165,240,vrr,hitch,switch,real)')
+    s.add_argument('--fps', type=float, help='fidelity: the game\'s own rate (default: the page\'s WBLONGRUN.fps, else 50)')
+    s.add_argument('--every', type=int, default=1, help='fidelity: compare the pictures of every N-th game frame (default 1)')
+    s.add_argument('--seed', type=int, default=1, help='fidelity: the seed of the schedules vrr and hitch (default 1)')
+    s.add_argument('--skip', type=int, default=0, metavar='N', help='fidelity: game frames played before every measure - past a title or a loading (default 0)')
     s.add_argument('--axis', choices=['x', 'y'], help='smooth: the camera axis that is judged (default: the page\'s WBLONGRUN.axis, else x)')
     s.add_argument('--keys-move', choices=['camera', 'player'], help='smooth: what the keys move - player: key latency judged on player() '
                    '(default: the page\'s WBLONGRUN.keysMove, else camera)')
@@ -1630,7 +1648,7 @@ def build_parser():
     s.add_argument('--json', action='store_true', help='smooth: the metrics as JSON')
     s.add_argument('--set', action='append', metavar='DISK.adf[,DISK2.adf]',
                    help='seal: a disk set that opens the files (repeat for other versions)')
-    s.add_argument('--out', help='seal: output folder (seal.json + FILE.sealed)')
+    s.add_argument('--out', help='seal: output folder (seal.json + FILE.sealed); fidelity: a folder for the worst frame as pictures')
     s.add_argument('--root', help='seal: paths in seal.json are relative to this folder (default .)')
     s.add_argument('--label', action='append', metavar='TEXT', help='seal: a name for each --set, in order')
     s.add_argument('--payload', action='append', metavar='FILE',

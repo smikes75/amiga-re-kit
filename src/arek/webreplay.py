@@ -26,7 +26,7 @@ HZ_DEFAULT = (50, 60, 120, 144)
 CLOCK_JS = """(() => {
     // the virtual clock: installed before the page's scripts; performance.now and requestAnimationFrame follow it
     let now = 0; const queue = []; let next = 1;
-    const perf = performance;
+    const perf = performance, realNow = perf.now.bind(perf);                // 1.23.0: the real clock stays reachable (__wbClock.real)
     try { Object.defineProperty(perf, 'now', { value: () => now, configurable: true, writable: true }); } catch (e) { perf.now = () => now; }
     const realDateNow = Date.now; const t0 = realDateNow();
     Date.now = () => t0 + now;
@@ -34,7 +34,7 @@ CLOCK_JS = """(() => {
     window.cancelAnimationFrame = (id) => { const i = queue.findIndex((q) => q[0] === id); if (i >= 0) queue.splice(i, 1); };
     window.__wbClock = {
         tick(dt) { now += dt; const cbs = queue.splice(0); for (const [, cb] of cbs) { try { cb(now); } catch (e) { console.error('rAF callback: ' + e); } } return now; },
-        now: () => now, pending: () => queue.length, ticks: 0,
+        now: () => now, pending: () => queue.length, ticks: 0, real: realNow,
     };
 })();"""
 
@@ -71,7 +71,7 @@ def replay_one(page, hz, frames, schedule, settle_ms=0):
         page.evaluate('(dt) => { __wbClock.tick(dt); __wbClock.ticks++; }', dt)
         ticks += 1
         if ticks > frames * 10 + 1000:
-            raise RuntimeError('%d Hz: the page made only %d of %d game frames after %d display frames (does the engine run on the page\'s clock?)' % (hz, done, frames, ticks))
+            raise RuntimeError('%g Hz: the page made only %d of %d game frames after %d display frames (does the engine run on the page\'s clock?)' % (hz, done, frames, ticks))
     # done and state in one call: the fingerprint belongs to the frame done() reports (Superfrog KIT-GAPS 51: a worker a frame
     # ahead answered 1001 to a second done() and the states differed by rate)
     done, state = page.evaluate('async () => [await globalThis.WBLONGRUN.done(), String(await globalThis.WBLONGRUN.state())]')
@@ -96,12 +96,12 @@ def run(url, hz_list=HZ_DEFAULT, frames=300, route=None, log=print, browser='chr
             r = replay_one(page, hz, frames, schedule)
             r['errors'] = errs[:5]
             runs.append(r)
-            log('%d Hz: %d display frames for %d game frames, state %s%s' % (hz, r['ticks'], r['done'], r['state'][:24], ' (no inputs hook)' if schedule and not r['inputs'] else ''))
+            log('%g Hz: %d display frames for %d game frames, state %s%s' % (hz, r['ticks'], r['done'], r['state'][:24], ' (no inputs hook)' if schedule and not r['inputs'] else ''))
             ctx.close()
         br.close()
     states = {r['state'] for r in runs}
     equal = len(states) == 1 and all(not r['errors'] for r in runs)
-    log('state %s across %s Hz' % ('EQUAL' if equal else 'DIFFERS', ', '.join(str(h) for h in hz_list)) + ('' if equal else ': ' + ', '.join('%d Hz %s' % (r['hz'], r['state'][:16]) for r in runs)))
+    log('state %s across %s Hz' % ('EQUAL' if equal else 'DIFFERS', ', '.join('%g' % h for h in hz_list)) + ('' if equal else ': ' + ', '.join('%g Hz %s' % (r['hz'], r['state'][:16]) for r in runs)))
     if not equal and len({r['done'] for r in runs}) > 1:
-        log('the page ran past %d frames differently (%s): hold the game at the frame done() reports, or make state() the fingerprint of exactly that frame' % (frames, ', '.join('%d Hz %d' % (r['hz'], r['done']) for r in runs)))
+        log('the page ran past %d frames differently (%s): hold the game at the frame done() reports, or make state() the fingerprint of exactly that frame' % (frames, ', '.join('%g Hz %d' % (r['hz'], r['done']) for r in runs)))
     return {'runs': runs, 'equal': equal, 'reference': runs[0]['state'] if runs else None}
