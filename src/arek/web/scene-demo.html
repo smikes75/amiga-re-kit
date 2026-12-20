@@ -88,7 +88,9 @@ const UNDER = Q.get('under') === '1';                                     // 1.4
 const screen = document.getElementById('screen'), O = WBOBRAZ;
 const pr = new O.Presenter(screen, { gl: Q.get('gl') === '0' ? 'off' : 'auto' });
 const AHEAD = Math.max(1, parseInt(Q.get('ahead') || '1', 10));         // ?ahead=2: two frames a display frame when the display is slower than the game (arek web fidelity)
-const takt = WBTAKT.create({ fps: 50, ahead: AHEAD, latC: 30, latO: 60, lock: 'auto', allow: (n) => { while (done < n) step(); } });
+let limit = Infinity, granted = 0;                                        // WBLONGRUN.hold(n): no game frame beyond n. The clock grants a frame once:
+const permit = () => { const n = Math.min(granted, limit); while (done < n) step(); };   // when the limit rises the page gives the withheld permit itself
+const takt = WBTAKT.create({ fps: 50, ahead: AHEAD, latC: 30, latO: 60, lock: 'auto', allow: (n) => { granted = n; permit(); } });
 const scene = new WBSCENE.Scene(Object.assign({ takt }, opts));
 const glOn = pr.gl && scene.attach(pr);
 let drawn = 0, lastTs = 0, lastRec = null;
@@ -169,6 +171,9 @@ globalThis.WBLONGRUN = {
   state: () => { let h = 0x811c9dc5; const mix = (v) => { const b = new Uint8Array(new Float64Array([v]).buffer); for (const x of b) { h ^= x; h = Math.imul(h, 0x01000193) >>> 0; } };
     mix(done); mix(cam[0]); mix(cam[1]); for (const o of objs) { mix(o.x); mix(o.y); } for (const d of OBJ) { mix(d.vx); mix(d.vy); } return ('00000000' + h.toString(16)).slice(-8); },
   inputs: (s) => { schedule = s; },
+  // 1.14 (kit 1.23.2): the tool says where it reads next - arek web replay its last frame (every rate ends there, also a display slower
+  // than the game with ?ahead=2), arek web fidelity Infinity for the pace and the next frame for the picture. ?hold=0: a page without it
+  hold: (n) => { limit = n; permit(); },
   // 1.13 (arek web fidelity): the game's rate; the two pictures of the newest game frame - the game's own and the scene's drawing
   // of its record alone (WBSCENE.still), with the part of the model every pixel came from. Not with the options that change
   // what is drawn (back, alpha, scale, view, scrobj, paltop): null, nothing to compare
@@ -177,6 +182,7 @@ globalThis.WBLONGRUN = {
     const st = WBSCENE.still(bugged(lastRec));
     return { n: lastRec.n, w: W0, h: H0, original: gamePicture(lastRec), enhanced: st.pixels, owner: st.owner, layers: st.layers }; },
 };
+if (Q.get('hold') === '0') delete globalThis.WBLONGRUN.hold;
 // the test hooks: the GPU's band against the CPU reference of the same composition (0 mismatches), the options in force
 globalThis.wbSceneTest = {
   gl: () => glOn, options: () => opts, size: () => ({ W, H, S }), view: () => Object.assign({}, view),

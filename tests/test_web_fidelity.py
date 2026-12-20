@@ -342,6 +342,87 @@ def test_command_and_the_replay_at_59_94(capsys):
     assert r['equal'] and [x['hz'] for x in r['runs']] == [50, 59.94, 143.86] and all(x['done'] >= 120 for x in r['runs'])
 
 
+HELD = """<!doctype html><html><body><script>
+// a page that keeps `arek web replay` exact as games did before 1.23.2 (Turrican II): done() holds the game one frame past its
+// count. Its clock owes 50 frames a second, two a display frame at most. hold(n) says where the tool reads; ?hold=0: no such hook
+const Q = new URLSearchParams(location.search), FPS = 50; let done = 0, cap = Infinity, told = false, t0 = null;
+const f = (t) => { if (t0 === null) t0 = t; const due = Math.min(Math.floor((t - t0) * FPS / 1000 + 1e-6), done + 2, cap); while (done < due) done++; requestAnimationFrame(f); };
+requestAnimationFrame(f);
+globalThis.WBLONGRUN = { fps: FPS, state: () => 'frame ' + done,
+  done: () => { if (!told) cap = done + 1; return done; },
+  hold: (n) => { told = true; cap = n; } };
+if (Q.get('hold') === '0') delete globalThis.WBLONGRUN.hold;
+</script></body></html>"""
+
+
+def test_a_page_that_holds_the_game_for_the_replay_is_told_where(tmp_path):
+    """Turrican II's KIT-GAP of 1.23.0: its done() held the game one frame past its count - that keeps the replay exact on a
+    display slower than the game - and the pace, which asks done() after every tick, measured the hold: 60 % at 30 Hz.
+    WBLONGRUN.hold(n) (1.23.2): the replay says its last frame, the pace says Infinity."""
+    (tmp_path / 'index.html').write_text(HELD)
+    srv, url = _serve(tmp_path)
+    try:
+        told = _fidelity(url, only='pace', schedules=('30', '60'), seconds=4)
+        untold = _fidelity(url + '?hold=0', only='pace', schedules=('30', '60'), seconds=4)
+        r = webreplay.run(url, (30, 50, 144), 302, log=quiet)
+        r0 = webreplay.run(url + '?hold=0', (30, 50, 144), 302, log=quiet)
+    finally:
+        srv.shutdown()
+    a, b = ({x['name']: x for x in q['pace']['runs']} for q in (told, untold))
+    assert told['passed'] and abs(a['30']['frames'] - 200) <= 2 and abs(a['60']['frames'] - 200) <= 2, told['pace']['runs']
+    assert not untold['passed'] and abs(b['30']['speed'] - 60) < 2 and b['30']['problem'].startswith('slow') and 'WBLONGRUN.hold(n)' in b['30']['problem']
+    assert b['60']['passed']                                   # the hold shows only where a display frame owes more than one game frame
+    assert r['equal'] and [(x['done'], x['hold']) for x in r['runs']] == [(302, True)] * 3
+    assert r0['equal'] and [(x['done'], x['hold']) for x in r0['runs']] == [(302, False)] * 3   # the page's own hold, as before
+
+
+def test_the_replay_and_the_picture_stop_where_they_say_on_the_scene_page():
+    """The kit's scene page with two game frames a display frame (?ahead=2): at 30 Hz the replay ran past its last frame
+    (303 for 302) and the states differed; told through hold(n) every rate ends on it. The picture run walks frame by
+    frame the same way: every frame asked for is compared, also every third."""
+    lines = []
+    srv, url = _serve()
+    try:
+        pytest.importorskip('playwright')
+        r = webreplay.run(url + 'scene-demo.html?s=1&ahead=2', (30, 50, 144), 302, '1:120,2:60,0:122', log=quiet)
+        r0 = webreplay.run(url + 'scene-demo.html?s=1&ahead=2&hold=0', (30, 50, 144), 302, '1:120,2:60,0:122', log=lines.append)
+        pic = _fidelity(url + 'scene-demo.html?s=1&ahead=2', only='picture', frames=90, every=3, route='1:90')
+        one = _fidelity(url + 'scene-demo.html?s=1&ahead=2', only='picture', frames=40, route='1:40')
+    finally:
+        srv.shutdown()
+    assert r['equal'] and [(x['hz'], x['done'], x['hold']) for x in r['runs']] == [(30, 302, True), (50, 302, True), (144, 302, True)]
+    assert not r0['equal'] and [x['done'] for x in r0['runs']] == [303, 302, 302] and any('WBLONGRUN.hold(n)' in x for x in lines)
+    p = pic['picture']
+    assert pic['passed'] and p['frames'] == p['asked'] == 30 and (p['n0'], p['n1']) == (1, 88) and p['skipped'] == 0, p
+    q = one['picture']
+    assert one['passed'] and q['frames'] == q['asked'] == 40 and (q['n0'], q['n1']) == (1, 40), q
+
+
+def test_a_hold_that_is_lifted_gives_the_withheld_permit():
+    """wb-takt grants a frame once. A page held at frame n has the clock's grant n + 2 withheld; when the tool lifts the hold
+    the page gives that permit itself, or the game stands for ever (Turrican II's page did, in real time)."""
+    sync_api = pytest.importorskip('playwright.sync_api')
+    srv, url = _serve()
+    try:
+        with sync_api.sync_playwright() as pw:
+            try:
+                br = pw.chromium.launch()
+            except Exception as e:
+                pytest.skip('no chromium for playwright: %s' % str(e)[:60])
+            ctx = br.new_context()
+            ctx.add_init_script(webreplay.CLOCK_JS)
+            page = ctx.new_page()
+            page.goto(url + 'scene-demo.html?s=1&ahead=2')
+            page.wait_for_function('globalThis.WBLONGRUN', polling=100)
+            got = page.evaluate("""() => { const L = globalThis.WBLONGRUN, tick = (n) => { for (let i = 0; i < n; i++) __wbClock.tick(1000 / 30); };
+                L.hold(50); tick(60); const held = L.done(); tick(30); const still = L.done();
+                L.hold(Infinity); const lifted = L.done(); tick(30); return [held, still, lifted, L.done()]; }""")
+            br.close()
+    finally:
+        srv.shutdown()
+    assert got[0] == got[1] == 50 and got[2] == 52 and 98 <= got[3] <= 104, got       # 52: the two frames the clock had granted; then 50 a second again
+
+
 STAGES = r"""
 (() => {
   const W = 48, H = 32, CY = 100;

@@ -28,7 +28,9 @@ pixel, the layer its own picture took the pixel from; the check plays the game a
 that differ, by layer and by rows, and keeps the worst frame as pictures. It passes with 0 differing pixels, and only
 when the picture moved and every frame asked for was compared: two equal black screens prove nothing.
 
-The page provides ``globalThis.WBLONGRUN`` with the hooks of `arek web replay` (done(), prepare(), inputs()) and, 1.13:
+The page provides ``globalThis.WBLONGRUN`` with the hooks of `arek web replay` (done(), prepare(), inputs(); hold(n), 1.14,
+when the page holds the game for the replay: this check says hold(Infinity) for the pace and the next frame for the
+picture) and, 1.13:
   fps            (optional) the game's own rate, a number or a function (default --fps, else 50);
   picture()      -> { n, w, h, original, enhanced, owner, layers } or null (nothing to compare at this frame), may be
                  a promise: n the game frame both pictures belong to (the frame done() reports), original / enhanced
@@ -167,7 +169,8 @@ def judge(name, dts, frames, fps, first=0):
     if frames < lo - tol - 1e-6:
         r['problem'] = 'slow: %d game frames, the rule owes at least %.0f (%.1f fps of %g)' % (frames, lo, r['rate'], fps)
         if not stalls and max(part) > fm:
-            r['problem'] += ' - a display slower than the game needs two frames a display frame (wb-takt ahead: 2)'
+            r['problem'] += (' - a display slower than the game needs two frames a display frame (wb-takt ahead: 2); a page that holds the game in done() for '
+                             '`arek web replay` needs WBLONGRUN.hold(n), through which the tools say where')
     elif frames > hi + tol + 1e-6:
         r['problem'] = 'fast: %d game frames, the clock allows %.0f (%.1f fps of %g) - a loading in turbo? measure a stretch without it' % (frames, hi, r['rate'], fps)
     return r
@@ -264,8 +267,10 @@ SKIP_JS = """async (o) => {
 }"""
 
 PICTURE_RUN_JS = """async (o) => {
-    const F = globalThis.__wbFidelity; let d = await __wbSettle(), ticks = 0;
+    const F = globalThis.__wbFidelity, L = globalThis.WBLONGRUN, hold = typeof L.hold === 'function';
+    let d = await __wbSettle(), ticks = 0;
     while (d < o.until && ticks < o.max) {
+        if (hold) await L.hold(Math.max(F.next, d + 1));        // 1.23.2: the page stops at the frame compared next - none is made unseen
         __wbClock.tick(o.dt); __wbClock.ticks++; ticks++; d = await __wbSettle();
         if (d >= F.next) { await F.compare(); F.next = d + o.every; }
     }
@@ -300,6 +305,9 @@ def _prepare(page, route, need=('done',)):
     has = page.evaluate('typeof globalThis.WBLONGRUN.inputs === "function"')
     if has:
         page.evaluate('(s) => globalThis.WBLONGRUN.inputs(s)', route or [])
+    # 1.23.2 (Turrican II KIT-GAP): the tool says that it reads nowhere in particular - the game runs free. A page that holds the
+    # game in done() for `arek web replay` (one frame past its count) was measured at that hold: 60 % on a 30 Hz display
+    page.evaluate(webreplay.HOLD_JS, None)
     return has
 
 

@@ -7,6 +7,25 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.23.2 (2026-12-20)
+
+- New optional page hook `WBLONGRUN.hold(n)` (1.14; Turrican II's KIT-GAP of 1.23.0): the tool says where it reads
+  next - no game frame beyond frame n as `done()` counts, `Infinity` = nowhere. Until now a page kept
+  `arek web replay` exact on its own, by holding the game in `done()` (one frame past its count), and
+  `arek web fidelity`, which asks `done()` after every tick, measured that hold as the game's speed: Turrican II at
+  60 % on a 30 Hz display with the game itself at 100 %. Now `arek web replay` says `hold(N)` before its first tick,
+  `arek web fidelity` says `hold(Infinity)` for the pace and the next frame to compare for the picture. A page with the
+  hook clamps its permit and holds nothing in `done()`; a page without it is driven as before.
+- With it the replay is exact where a display frame owes more than one game frame: the kit's scene page with
+  `?ahead=2` ended on 303 for 302 at 30 Hz and DIFFERED (`&hold=0` shows it), told it ends on 302 at 30 / 50 / 144 Hz,
+  EQUAL. The picture run walks frame by frame the same way - every frame asked for is compared (the two frames of
+  slack stay for pages without the hook). The replay's hint for counts that differ names the hook; so does the
+  pace's hint for "slow".
+- The scene page carries the hook and shows the one trap: wb-takt grants a frame once, so when the limit rises the
+  page gives the withheld permit itself (`docs/WB-PLYNULOST.md`, H).
+- 3129 tests (3 new: a page that holds in `done()` told and untold, the scene page's replay and picture at two game
+  frames a display frame, a hold that is lifted).
+
 ## 1.23.1 (2026-12-20)
 
 - Fixed (Turrican II's KIT-GAP of 1.23.0): `arek web copy DIR --check` read an older kit's `wb-kresba.js` as "own, the

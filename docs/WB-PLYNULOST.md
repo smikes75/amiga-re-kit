@@ -154,6 +154,7 @@ The page's hooks (`globalThis.WBLONGRUN` 1.1; `arek web longrun` reads the same 
 | `late()` (optional, 1.8, kit 1.0.78) | `[median, max]` ms, how long after its time a game frame's record reached the page (wb-takt 1.7 `takt.late()`); reported |
 | `fps` (optional, 1.13, kit 1.23.0) | the game's own rate, a number or a function, for `arek web fidelity` (J); `--fps`, else 50 |
 | `picture()` (optional, 1.13, kit 1.23.0) | `{ n, w, h, original, enhanced, owner?, layers? }` or null, may be a promise: both pictures of one game frame for `arek web fidelity` (J) |
+| `hold(n)` (optional, 1.14, kit 1.23.2) | the tool says where it reads next: no game frame beyond frame n as `done()` counts, `Infinity` = nowhere (H); `arek web replay` its last frame, `arek web fidelity` `Infinity` for the pace and the next frame for the picture |
 | `keysMove` (optional, 1.6) | `'camera'` (default) or `'player'`: when the keys move the player and not the camera, the key latency judged is key -> player (`player()` needed) and the camera is not probed; `--keys-move` |
 
 1.4 (kit 0.8.5, Superfrog KIT-GAPS 38): without interpolation a 50 Hz game on a 60 Hz display repeats every sixth
@@ -875,6 +876,31 @@ within one display frame, and the tool names the overshoot when the counts diffe
 it with a route at the four rates (equal state, more display frames at the higher rates) and checks that the route
 changes the state.
 
+**`hold(n)` (1.14, kit 1.23.2, Turrican II's KIT-GAP): the tool says where it reads next.** A page whose display
+frame can owe more than one game frame (wb-takt `ahead: 2` on a 30 Hz display) runs past N: the scene page with
+`?ahead=2` ended on 303 for 302 at 30 Hz and its state differed. So pages held the game themselves - `done()`
+reported at most one more than the last call (Superfrog), or capped the engine's permit one frame past its count
+(Turrican II). That hold is right for the replay and wrong for every other tool that asks `done()`:
+`arek web fidelity` asks after every tick and measured the hold as the game's speed - Turrican II at 60 % on a 30 Hz
+display while the game itself keeps 100 %. With the optional hook the tool says it instead: `hold(n)` = no game frame
+beyond frame n as `done()` counts, `Infinity` = nowhere. `arek web replay` calls `hold(N)` before its first tick
+(every rate then ends on N whatever the display interval; a run's `hold` says that the page was told),
+`arek web fidelity` calls `hold(Infinity)` for the pace and the next frame to compare for the picture (no frame is
+made unseen: every frame asked for is compared). The page's side is one clamp on the permit, and `done()` holds
+nothing itself:
+
+    let limit = Infinity, granted = 0;
+    const permit = () => engineAllow(Math.min(granted, limit));
+    const takt = WBTAKT.create({ ..., allow: (n) => { granted = n; permit(); } });
+    WBLONGRUN.hold = (n) => { limit = base + n; permit(); };       // base: where done() counts from
+
+`permit()` in `hold()` matters: wb-takt grants a frame once, so when the limit rises the page gives the withheld
+permit itself - a page that did not stood for ever after its hold was lifted. A page that keeps a hold of its own for
+kits before 1.23.2 drops it once `hold()` was called; a page without the hook is driven as before. Measured on the
+scene page (`?ahead=2`, 302 frames at 30 / 50 / 144 Hz): told, EQUAL on 302 at every rate; `&hold=0`, 303 / 302 / 302
+and DIFFERS. A test page that holds in `done()` as Turrican II's did: the pace at 30 Hz 60 % untold, 100 % told; its
+replay exact both ways.
+
 ## J. The fidelity check (`arek web fidelity`, kit 1.23.0) - done
 
 H proves that the display never touches the game: after N game frames the state is the same at every display rate.
@@ -926,6 +952,10 @@ on `vrr` with a game of 50.08 fps the median rate crossed 50.68 Hz four times in
 where 505.5 were due (wb-takt alone in Node; 510 on a game's page) - half a per cent fast. That is the lock's price on
 such a display, reported and not changed here (C). In real time the count is read between two display frames at both
 ends: two frames more of tolerance.
+
+A page that holds the game in `done()` for `arek web replay` is measured at that hold - one game frame a display
+frame, the same 60 % at 30 Hz (Turrican II, kit 1.23.0): from 1.23.2 the tool says `WBLONGRUN.hold(Infinity)` before
+the pace, and a page with that hook (H) runs free.
 
 A page that loads in turbo runs ahead of the clock while it loads - the one place where the Original's time is not
 kept, by decision - and the line says `fast: ... a loading in turbo?`: measure a stretch without one (`--skip`, a

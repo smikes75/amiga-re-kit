@@ -11,6 +11,9 @@ The page provides, besides ``globalThis.WBLONGRUN`` 1.4 (ready, status, prepare,
   state() -> a string: the fingerprint of the game's state (a hash of its RAM or of what moves - camera, objects);
   inputs(schedule) (optional) -> accepts [[frame, mask], ...]: from game frame `frame` on, the keys `mask` are held
   (the page's own bit layout) until the next entry; a page without it is replayed without input.
+  hold(n) (optional, 1.14, kit 1.23.2) -> the tool says where it reads next: the page makes no game frame beyond
+  frame n as done() counts (Infinity: nowhere, the game runs free). The replay says hold(N) before its first tick, so
+  every rate ends on frame N whatever the display interval, and done() need not hold the game itself.
 The hooks may return promises (awaited). With the engine in a worker, done() waits for the frames the clock permitted
 and state() is the fingerprint of exactly that frame; prepare() returns only once the game runs from verified disks.
 
@@ -38,6 +41,9 @@ CLOCK_JS = """(() => {
     };
 })();"""
 
+# WBLONGRUN.hold(n), when the page has it: where the tool reads next (null: nowhere - the game runs free); true when it was told
+HOLD_JS = """async (n) => { const L = globalThis.WBLONGRUN; if (!L || typeof L.hold !== 'function') return false; await L.hold(n === null ? Infinity : n); return true; }"""
+
 
 def parse_route(text):
     """``"1:120,2:60,0:120"`` -> ``[[0, 1], [120, 2], [180, 0]]`` (frame, mask), cumulative."""
@@ -63,6 +69,10 @@ def replay_one(page, hz, frames, schedule, settle_ms=0):
     for name in ('done', 'state'):
         if not page.evaluate('typeof globalThis.WBLONGRUN.%s === "function"' % name):
             raise ValueError('the page has no WBLONGRUN.%s() hook (replay needs done() and state(), 1.5)' % name)
+    # 1.23.2 (Turrican II KIT-GAP): the page is told where the replay stops. Until now a page kept the rates equal by holding the
+    # game in done() itself (one frame past its count) - and `arek web fidelity`, which asks done() after every tick, measured
+    # that hold as the game's speed (60 % on a 30 Hz display)
+    held = page.evaluate(HOLD_JS, frames)
     ticks = 0
     while True:
         done = page.evaluate('globalThis.WBLONGRUN.done()')
@@ -75,7 +85,7 @@ def replay_one(page, hz, frames, schedule, settle_ms=0):
     # done and state in one call: the fingerprint belongs to the frame done() reports (Superfrog KIT-GAPS 51: a worker a frame
     # ahead answered 1001 to a second done() and the states differed by rate)
     done, state = page.evaluate('async () => [await globalThis.WBLONGRUN.done(), String(await globalThis.WBLONGRUN.state())]')
-    return {'hz': hz, 'ticks': ticks, 'done': done, 'state': state,
+    return {'hz': hz, 'ticks': ticks, 'done': done, 'state': state, 'hold': held,
             'inputs': bool(schedule and has_inputs), 'status': page.evaluate('globalThis.WBLONGRUN.status ? String(WBLONGRUN.status()) : ""')}
 
 
@@ -103,5 +113,5 @@ def run(url, hz_list=HZ_DEFAULT, frames=300, route=None, log=print, browser='chr
     equal = len(states) == 1 and all(not r['errors'] for r in runs)
     log('state %s across %s Hz' % ('EQUAL' if equal else 'DIFFERS', ', '.join('%g' % h for h in hz_list)) + ('' if equal else ': ' + ', '.join('%g Hz %s' % (r['hz'], r['state'][:16]) for r in runs)))
     if not equal and len({r['done'] for r in runs}) > 1:
-        log('the page ran past %d frames differently (%s): hold the game at the frame done() reports, or make state() the fingerprint of exactly that frame' % (frames, ', '.join('%g Hz %d' % (r['hz'], r['done']) for r in runs)))
+        log('the page ran past %d frames differently (%s): give it WBLONGRUN.hold(n) - the replay says where it stops (1.23.2) -, or make state() the fingerprint of exactly the frame done() reports' % (frames, ', '.join('%g Hz %d' % (r['hz'], r['done']) for r in runs)))
     return {'runs': runs, 'equal': equal, 'reference': runs[0]['state'] if runs else None}
