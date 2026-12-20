@@ -7,6 +7,23 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.23.1 (2026-12-20)
+
+- Fixed (Turrican II's KIT-GAP of 1.23.0): `arek web copy DIR --check` read an older kit's `wb-kresba.js` as "own, the
+  page's own file", a plain `arek web copy DIR` kept it ("kept, not a kit file") and the next check passed with the
+  old module in the folder. `status()` asked for the kit's name in the file's head before it asked `wb-kit.json`, and
+  two modules - `wb-kresba.js` and `wb-scenerec.js` - never carried the name. Now the record decides first: a file
+  the record knows byte for byte is `stale` whatever its head says, and a plain copy replaces it. Both modules carry
+  the name from now on (a test holds every kit file to it), so their copies from 1.23.0 read as stale with the same
+  module version - "another file of the same module version" - and are replaced like any other.
+- The notes name the kit a file really came from: a file an earlier copy kept is on record with its own kit, and
+  `stale` / `modified` say that one, not the kit of the last copy.
+- Measured on a folder as kit 1.21.0 copied it (the 21 web files of the tag, wb-kresba.js 1.3 with the sha256 of
+  the report): 1.23.0 `wb-kresba.js own`, plain copy keeps it, second check exit 0; 1.23.1 `stale from kit 1.21.0,
+  module 1.3; this kit: 1.4`, plain copy replaces it, second check all current. A build that copies with `--force`
+  was never affected.
+- 3126 tests (2 new).
+
 ## 1.23.0 (2026-12-19)
 
 - `arek web fidelity URL` (`arek.webfidelity`, `docs/WB-PLYNULOST.md` module J): the two questions `arek web replay`

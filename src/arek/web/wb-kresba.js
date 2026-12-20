@@ -1,5 +1,5 @@
 // wb-kresba.js 1.4 (kit 1.23.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
-// (decision 2026-11-17: Enhanced = the exact translated logic + a renderer of its own; SWIV's web/sw_draw.js made general, docs/WB-KRESBA.md).
+// (amiga-re-kit, docs/WB-KRESBA.md; decision 2026-11-17: Enhanced = the exact translated logic + a renderer of its own; SWIV's web/sw_draw.js made general).
 // 1.1 (Turrican II KIT-GAP, kit 1.0.100): the view starts at c.cam (compose() gives the view's top-left; 1.0 took ext off it again,
 // so with margins the whole picture was ext px off - SWIV has none); the hardware sprites c.sprs are drawn as WBSCENE.reference
 // draws them (after the objects, lower k on top, on the screen or with the ground per axis, a sprite fixed on the screen with its

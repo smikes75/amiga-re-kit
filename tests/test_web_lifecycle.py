@@ -128,6 +128,45 @@ def test_web_copy_check_names_a_stale_module(tmp_path):
     assert cli.main(['web', 'copy', d]) == 0 and web.status(d)[web.FILES.index('wb-seal.js')][1] == 'current'   # a stale file is simply updated
 
 
+def test_every_kit_file_carries_the_kits_name_in_its_head():
+    """`status()` takes a file without the name for the page's own; wb-kresba.js and wb-scenerec.js had none until 1.23.1."""
+    for name in web.FILES:
+        with open(Path(web.HERE) / name, 'rb') as f:
+            assert web.MARK in f.read(4096), name
+
+
+def test_web_copy_knows_an_older_kits_file_by_the_record_not_by_its_head(tmp_path, capsys):
+    """Turrican II's KIT-GAP of 1.23.0: wb-kresba.js 1.3 as kit 1.21.0 copied it (no kit name in its head, wb-kit.json
+    with its sha) read as "own", a plain copy kept it, and the next --check passed with the old module in the folder."""
+    d = str(tmp_path)
+    assert cli.main(['web', 'copy', d]) == 0
+    man = json.loads((tmp_path / 'wb-kit.json').read_text())
+    man['kit'] = '1.21.0'
+    for name in ('wb-kresba.js', 'wb-scenerec.js'):
+        old = tmp_path / name
+        text = old.read_text().replace('amiga-re-kit', 'an older release', 1) + '\n// as an older kit had it\n'
+        assert 'amiga-re-kit' not in text[:4096]
+        old.write_text(text)
+        man['files'][name] = {'sha256': web._sha(str(old)), 'version': '1.0'}
+    (tmp_path / 'wb-kit.json').write_text(json.dumps(man))
+    rows = {n: (s, note) for n, s, note in web.status(d)}
+    assert rows['wb-kresba.js'][0] == rows['wb-scenerec.js'][0] == 'stale' and 'from kit 1.21.0, module 1.0; this kit: ' in rows['wb-kresba.js'][1]
+    assert cli.main(['web', 'copy', d, '--check']) == 1
+    capsys.readouterr()
+    assert cli.main(['web', 'copy', d]) == 0 and 'kept' not in capsys.readouterr().out          # the plain copy replaces a stale file
+    assert all(s == 'current' for _, s, _ in web.status(d)) and cli.main(['web', 'copy', d, '--check']) == 0
+    # a file a copy KEPT stays on record with the kit it came from: the page's own under a kit name, then the record's own kit in the note
+    own = tmp_path / 'wb-kresba.js'
+    own.write_text('// the page wrote this one\n')
+    assert dict((n, s) for n, s, _ in web.status(d))['wb-kresba.js'] == 'own'
+    man = json.loads((tmp_path / 'wb-kit.json').read_text())
+    man['files']['wb-takt.js'] = {'sha256': 'x' * 64, 'version': '1.0', 'kit': '1.0.50'}       # edited since 1.0.50 copied it, kept by later copies
+    (tmp_path / 'wb-kit.json').write_text(json.dumps(man))
+    (tmp_path / 'wb-takt.js').write_text((tmp_path / 'wb-takt.js').read_text() + '\n// edited\n')
+    row = [r for r in web.status(d) if r[0] == 'wb-takt.js'][0]
+    assert row[1] == 'modified' and '1.0.50' in row[2]
+
+
 # ------------------------------------------------------------------ the browser
 LOST_PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0;background:#000"><canvas id="c"></canvas>
 <script src="wb-obraz.js"></script><script src="wb-scene.js"></script><script>

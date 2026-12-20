@@ -100,7 +100,9 @@ geometry, the CRT, one canvas under the CRT layer).
   ArrayBuffer - a view into the engine's memory can be pushed as it is.
 - **The modules in the game's folder**: `arek web copy DIR` writes `wb-kit.json`; `arek web copy DIR --check` says per
   file current / stale (which kit it came from) / modified / own, and exits 1 unless all are current or the page's
-  own. A kit file the game edited is kept (`--force` replaces it). Run the check in the game's build.
+  own. A kit file the game edited is kept (`--force` replaces it). Run the check in the game's build. (1.23.1: a file
+  `wb-kit.json` knows byte for byte is an older kit's whatever its head says - `wb-kresba.js` and `wb-scenerec.js`
+  of kits up to 1.23.0 read as the page's own.)
 
 ## The Workbench bar (wb-menu.js + wb.css, kit 1.0.17)
 

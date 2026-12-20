@@ -1,4 +1,4 @@
-// wb-scenerec.js 1.2 (kit 1.20.0; 1.1 kit 1.15.1; 1.0 kit 1.0.77) - the host's scene record (arek_scene.h) as wb-scene's record. Node and the page alike.
+// wb-scenerec.js 1.2 (kit 1.20.0; 1.1 kit 1.15.1; 1.0 kit 1.0.77) - the host's scene record (amiga-re-kit, arek_scene.h) as wb-scene's record. Node and the page alike.
 //   const R = WBSCENEREC.reader(Module);            // Module of the engine built with arek_scene.h (ars_rec, ars_layout)
 //   const r = R.rec(n);                             // frame n's record (null if the ring has moved on), r.valid, r.reason
 //   const sc = WBSCENEREC.toScene(r, st, lut, opts) // { cam, limits, window, objects, sprites } for scene.frame(...)

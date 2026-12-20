@@ -18,6 +18,7 @@ FILES = ('wb-obraz.js', 'wb-seal.js', 'wb-nastaveni.js', 'wb-zvuk.js', 'wb-atn.j
 SHELL = ('wb-menu.js', 'wb.css')
 CONTENT_KIND = 'arek-atn-files-1'
 MANIFEST = 'wb-kit.json'
+MARK = b'amiga-re-kit'              # in the first 4096 bytes of every kit file: without it a file under a kit name is the page's own
 
 
 def _sha(path):
@@ -45,7 +46,10 @@ def status(dest):
     """What the kit files in ``dest`` are against this kit: ``[(name, state, note)]`` with state ``current`` (the
     kit's file), ``stale`` (unchanged since it was copied from an older kit), ``modified`` (edited since it was
     copied - or, without wb-kit.json, simply not this kit's file), ``own`` (the page's own file under a kit name) or
-    ``missing``. A game runs what is in its folder: this is how it learns that a module is behind or was changed."""
+    ``missing``. A game runs what is in its folder: this is how it learns that a module is behind or was changed.
+    1.23.1 (Turrican II KIT-GAP): wb-kit.json's record is asked before the kit's name in the file's head - a file
+    the record knows byte for byte is an older kit's whatever its head says (wb-kresba.js and wb-scenerec.js did not
+    carry the name: copied by 1.21.0 they read as the page's own under 1.23.0, and a plain copy kept them)."""
     from .. import __version__
     man = manifest(dest) or {}
     rows = []
@@ -57,15 +61,17 @@ def status(dest):
         with open(path, 'rb') as f:
             head = f.read(4096)
         sha, rec = _sha(path), (man.get('files') or {}).get(name)
+        came = (rec or {}).get('kit') or man.get('kit', '?')      # a file a later copy kept is on record with the kit it came from
         if sha == _sha(os.path.join(HERE, name)):
             rows.append((name, 'current', 'kit %s' % __version__))
-        elif b'amiga-re-kit' not in head:
-            rows.append((name, 'own', "the page's own file"))
         elif rec and rec.get('sha256') == sha:
-            rows.append((name, 'stale', 'from kit %s%s; this kit: %s' % (man.get('kit', '?'), ', module %s' % rec['version'] if rec.get('version') else '',
-                                                                       module_version(os.path.join(HERE, name)) or __version__)))
+            mine = module_version(os.path.join(HERE, name)) or __version__
+            rows.append((name, 'stale', 'from kit %s%s; this kit: %s%s' % (came, ', module %s' % rec['version'] if rec.get('version') else '', mine,
+                                                                         ' (another file of the same module version)' if rec.get('version') == mine else '')))
+        elif MARK not in head:
+            rows.append((name, 'own', "the page's own file"))
         else:
-            rows.append((name, 'modified', 'edited since kit %s copied it' % man['kit'] if rec else 'not the file of this kit, and no wb-kit.json says which kit it came from'))
+            rows.append((name, 'modified', 'edited since kit %s copied it' % came if rec else 'not the file of this kit, and no wb-kit.json says which kit it came from'))
     return rows
 
 
