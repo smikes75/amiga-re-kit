@@ -141,7 +141,8 @@ Steps 1, 2 (the run side) and 6 above are now one command; the translation side 
 the project's build, which `arek discover` runs. The project builds its host with `-DAREK_DISCOVER` (no hooks of its own):
 the first target the translation does not know ends the run with one JSON line in `$AREK_UNKNOWN` - a routine (exit 40:
 the target, and the C file, function and line of the place that met it) or an overlay module (exit 41: base, size,
-entry, key, fingerprint, its area dumped beside the record) - after writing the coverage to `$AREK_COVER`.
+entry, key, fingerprint, its area dumped beside the record) - after writing the coverage to `$AREK_COVER`. From
+1.24.0 there is a third record, a module's routine whose code is not what the RAM holds (exit 42, below).
 `arek discover DISCOVER.json` then, scenario by scenario: a fresh folder per run, the same input until the scenario runs
 clean (exit 0 and the output matches `clean`, e.g. the frame count); a routine inside the resident ranges is appended
 to the project's roots file, one inside an overlay area to its module roots file, a module to `modules.json` with its
@@ -160,6 +161,44 @@ discover says so (the key must be bytes that change last). The record tells `set
 that changed meanwhile) and `ended` (`frames`, `exit`, `unknown XXXXXX` when another unknown target cut the wait).
 Measured on the game: the dump after 40 frames differs from the area at the end of its transition in 89 bytes of
 variables; the dump of the first call differed in 71 thousand bytes of 33 pages.
+
+An area whose parts are loaded apart (kit 1.24.0, Shadow of the Beast III G24). One key over an area says "this
+whole area is module X". When the area holds two files the game loads independently - that game's music at `$B000`
+and the world's files from `$28800` on - the key knows only the pairs a run has met, and every other pair is an
+`unknown module` with both halves translated: the title's music under a world (MUSIC + FX OFF in the menu - the world
+loads no music), the end screens' music over what a world left. The sign: an unknown module whose dump is, part by
+part, modules already known. Such parts are areas of their own, an `--overlay` each (HOST.md: two modules loaded at
+once need two areas), and a module per part:
+- the dumps stay. A part's module is the same dump with `--prefix NAME:LO:HI` cut to the part and
+  `--overlay-module LO:KEY`; a call from one part into the other becomes an `overlay_call` by itself, so each part
+  runs the module that is there now;
+- a part with nothing constant at its base takes `KEY` 0 and windows only:
+  `--overlay b000:1d800:224+b4da:2 28800:3ef00:0+52400:256+5fe8c:20`. A window lies inside its own part, or
+  `arek discover`, which dumps the area a call fell into, could not make the next module of it;
+- where to cut is the game's knowledge - which files it loads together and where their code is. The first guess for
+  that game (music and data below `$5FE8C`, the zones' code above) was wrong: two paths ended on an unknown routine,
+  for the worlds load code between `$28800` and `$3F800` too. Translate every dump for every part once and compare
+  the translations: parts whose routines are the same text are one module, the rest are the modules of the part;
+- each part needs a key of its own that tells its modules apart, and a part of a whole has less to tell them by: the
+  music's first 224 bytes are the same in worlds 1 and 2, whose players differ in 271 bytes further on
+  (`cmp.b #39,d1` against `#71` at `$B4D8`, hence the window `+b4da:2`). With the 224 bytes alone seven of 41 paths
+  ran the other world's player and ended "OK" with another trace - the check below stops exactly those seven.
+Measured on the game's twelve dumps: 16 part modules instead of 12 whole ones plus 10 further keys written by hand,
+40 of 41 paths (the scenarios, the worlds' and the game's end, every world and sub-area without music) with the same
+host trace byte for byte; the one that differs is a jump no player can make, where the old keys ran one music's
+routine over another music's code.
+
+A module that is not the code in the RAM (kit 1.24.0). A module is taken by its fingerprint - a few hundred bytes -
+and a module that differs only outside them ran the translation of the one registered first. Under `arek discover`
+(`-DAREK_DISCOVER`) every routine of a module now begins by comparing the bytes of its instructions, as the
+translation was made from them, with the RAM (`AREK_CODE(module, entry, "ADDR:HEX.HEX;ADDR:HEX")`, once a frame; nothing
+in a game's build). The first difference ends the run with a record - the module, the routine, the instruction, the
+address, the image's byte and the RAM's - and exit 42; discover stops the scenario with status `other code` and
+says what to do: another module with the same key bytes → a further window at that address for the area
+(`--overlay BASE:SIZE:KEY+ADDR:LEN`); an instruction the program rewrites → `--live` / `--smc`. Only routines that
+run are compared, so a root that led into data (a "routine" nobody enters, whose bytes change) costs nothing; what
+the translation reads from the RAM anyway (`--live`, `--operand`) and the places it knows as rewritten (`--smc`) are
+left out. `"code_check": false` in the config (or a scenario) runs without it.
 
 Two more rules from the same game (1.19.0):
 - a root `--auto-soft` drops keeps its NAME in the main translation (`void f_XXXXXX(M68 *m) { unknown_call(...); }`).

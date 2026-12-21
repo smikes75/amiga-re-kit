@@ -24,15 +24,25 @@ The project keeps its build: the driver only appends to its files and runs its c
       "settle": 50,                              # optional (1.19.0): frames the run goes on behind the first call into an unknown
                                                  # module before its area is dumped (a module still being loaded); 0 = at once.
                                                  # Also per scenario. Needs a host (frames); the default is the runtime's 50
+      "code_check": false,                       # optional (1.24.0): no comparing of a module's code with the RAM (below). Also per scenario
       "clean": "records",                        # optional: a regex the clean run's output must show (it reached its end)
       "scenarios": [{"name": "level1", "state": "cap/l1", "frames": 3000,
                      "inputs": {"fuzz": {"seed": 7, "start": 300, "keys": "RLUDF"}}, "env": {"GAME_LEVEL": "1"},
                      "module_roots": "src/mod1_roots.txt"}]   # optional per scenario (1.0.83): "roots" / "module_roots" of its own
     }
 
-A run ends one of four ways: exit 0 (clean when the output matches "clean", if given), exit 40 with a routine record,
-exit 41 with a module record (its area dumped beside the record), anything else (a crash, a wild jump the runtime
-caught itself) - reported with the output's tail. Paths in the config are relative to the config's folder.
+A run ends one of five ways: exit 0 (clean when the output matches "clean", if given), exit 40 with a routine record,
+exit 41 with a module record (its area dumped beside the record), exit 42 with a code record (1.24.0), anything else
+(a crash, a wild jump the runtime caught itself) - reported with the output's tail. Paths in the config are relative
+to the config's folder.
+
+The code record (1.24.0, Shadow of the Beast III KIT-GAP G24): a module is taken by its fingerprint, a few hundred
+bytes of its area. A module whose code differs only outside them ran the translation of the one registered first, and
+nothing said so. Every routine of a module now compares the bytes of its instructions, as the translation was made
+from them, with the RAM when it is entered: the first difference ends the run (status "other code", the scenario
+stops - what ran from there on was not the game's code). Two causes: another module with the same key bytes - give
+the area a further window at the address (--overlay BASE:SIZE:KEY+ADDR:LEN) - or an instruction the program rewrites
+(--live ADDR, --smc ADDR=WORDS).
 """
 import json
 import os
@@ -44,7 +54,7 @@ from pathlib import Path
 
 from . import fuzz
 
-EXIT_ROUTINE, EXIT_MODULE = 40, 41
+EXIT_ROUTINE, EXIT_MODULE, EXIT_CODE = 40, 41, 42
 
 
 def _hex(v):
@@ -65,6 +75,7 @@ class Project:
         self.areas = [(_hex(a), _hex(a) + _hex(n)) for a, n in c.get('areas', [])]
         self.rounds = int(c.get('rounds', 40))
         self.settle = int(c['settle']) if 'settle' in c else None      # 1.19.0: AREK_DISCOVER_SETTLE for every run
+        self.code_check = c.get('code_check', True)                    # 1.24.0: false = AREK_DISCOVER_CODE=0 for every run
         self.clean = re.compile(c['clean']) if c.get('clean') else None
         self.scenarios = c.get('scenarios', [])
 
@@ -128,6 +139,7 @@ class Project:
         rec = d / 'unknown.jsonl'
         env = {**os.environ, **({'AREK_DISCOVER_SETTLE': str(self.settle)} if self.settle is not None else {}),
                **({'AREK_DISCOVER_SETTLE': str(sc['settle'])} if 'settle' in sc else {}),
+               **({} if sc.get('code_check', self.code_check) else {'AREK_DISCOVER_CODE': '0'}),
                **{k: str(v) for k, v in sc.get('env', {}).items()},
                'AREK_UNKNOWN': str(rec), 'AREK_COVER': str(d / 'cover.txt')}
         q = lambda v: shlex.quote(str(v)) if str(v) else "''"     # the config's commands are the project's shell lines; the values are quoted
@@ -198,6 +210,15 @@ class Project:
                     if str(r.get('ended', '')).startswith('unknown'):
                         log('  the wait ended early at another %s - if the module was still being loaded then, the next round '
                             'may meet it again' % r['ended'])
+            elif rc == EXIT_CODE and recs and recs[0]['kind'] == 'code':
+                r = recs[0]                            # 1.24.0: the module that ran is not the code the RAM holds
+                out['status'], out['wild'] = 'other code', r
+                log('%s run %d: module %s is not the code the RAM holds - in its routine %s the instruction at %s was translated from %s at %s, '
+                    'the RAM has %s; stopped' % (sc['name'], n, r['module'], r['fn'], r['insn'], r['image'], r['addr'], r['ram']))
+                log('  another module with the same key bytes: a further window there tells them apart (--overlay BASE:SIZE:KEY+%s:LEN, '
+                    'the same for every module of the area); an instruction the program rewrites: --live %s or --smc %s=WORDS. '
+                    '"code_check": false in the config runs without the check' % (r['addr'], r['insn'], r['insn']))
+                return out
             else:
                 out['status'] = 'failed'
                 out['exit'] = rc

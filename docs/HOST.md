@@ -79,6 +79,11 @@ the fingerprint goes on over them, a module translated with that `--overlay` reg
 unknown module carries them (`"more": "+ADDR:LEN"`). The window must hold what the module holds for as long as it is
 called (code or constant data, not variables) - a window that changes shows as an `unknown module` at once. Two
 modules registered under one fingerprint at one base are named on stderr at start-up.
+Parts of an area that the game loads apart (1.24.0, the same game: its music and its world's files) are two modules
+loaded at once - an `--overlay` each, a module per part cut out of the same dump with `--prefix`; one key over both
+knows only the pairs it has met (`docs/REBUILD-PLAYBOOK.md`, module discovery). And a module taken by its
+fingerprint may still be other code: with `-DAREK_DISCOVER` a module's routines compare their instructions' bytes
+with the RAM when they are entered and end the run at the first difference (a record of kind `code`, exit 42).
 `HOST_ACK_HANDLER(name, bits)` makes a handler that only acknowledges INTREQ bits, for a level the
 game leaves to Kickstart (`-DHOST_L4=host_ack_audio` is predefined for the audio requests the Paula
 model raises); without it the request would be taken again and again.

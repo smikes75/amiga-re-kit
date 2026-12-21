@@ -47,13 +47,13 @@ def test_an_unknown_module_is_dumped_and_exit_41(tmp_path):
 
 
 def test_discover_keeps_the_generated_text_of_the_call_sites():
-    """Only the runtime's preamble and overlay_call gain the discover block: the call sites' text is the same (projects
-    patch the generated C by its text)."""
+    """Only the runtime's preamble and overlay_call gain the discover blocks: the call sites' text is the same (projects
+    patch the generated C by its text). 1.24.0: overlay_call has a second one - the turn of the modules' code check."""
     from arek.m68k import recomp
     from test_recomp_semantics import BASE
     src, _, _ = recomp.generate(bytes.fromhex(MAIN), 0x1000, auto=[0x1000], with_main=True, flow=MAIN_FLOW)
     assert 'unknown_call(a);' in src and 'static void unknown_call(uint32_t a) { fprintf(stderr, "unknown routine %06x\\n", a); exit(4); }' in src
-    assert src.count('#ifdef AREK_DISCOVER') == 3 and BASE
+    assert src.count('#ifdef AREK_DISCOVER') == 4 and BASE
 
 
 BUILD = r'''

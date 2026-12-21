@@ -1046,7 +1046,8 @@ static void arek_module_end(void) {
 #endif
     fflush(NULL); _Exit(41);
 }
-void arek_discover_frame(void) { if (OVL_PEND.on && --OVL_PEND.left <= 0) arek_module_end(); }   /* the host: a frame is over */
+extern unsigned long AREK_CODE_EPOCH;
+void arek_discover_frame(void) { AREK_CODE_EPOCH++; if (OVL_PEND.on && --OVL_PEND.left <= 0) arek_module_end(); }   /* the host: a frame is over (1.24.0: the modules' routines compare their code again) */
 static void arek_module_cut(uint32_t a) { if (OVL_PEND.on) { snprintf(OVL_PEND.ended, sizeof OVL_PEND.ended, "unknown %06x", (unsigned)a); arek_module_end(); } }
 static int arek_unknown_module(uint32_t base, uint32_t size, uint32_t entry, uint32_t key, uint64_t fp, const char *more, uint32_t wn, const uint32_t *w) {   /* more: the area's further windows as the option spells them ("+52400:256"), "" without */
     ArekPend *q = &OVL_PEND;
@@ -1068,9 +1069,60 @@ static int arek_unknown_module(uint32_t base, uint32_t size, uint32_t entry, uin
     atexit(arek_module_end);                              /* the run ends before the frames are over */
     return 1;
 }
+/* 1.24.0 (Shadow of the Beast III, KIT-GAP G24): a module is taken by its fingerprint - a few hundred bytes of its area.
+   Two modules whose code differs outside those bytes (that game's music of worlds 1 and 2: a few immediates apart) are one
+   module to overlay_call, and the second runs the first's translation without a word. With -DAREK_DISCOVER every routine
+   of a module therefore compares, when it is entered (once a frame of a host, once 64 calls of overlay_call), the bytes
+   of its instructions as the translation was made from them with the RAM - the routine's first line,
+   AREK_CODE(module, entry, "ADDR:HEX.HEX;ADDR:HEX"): runs of addresses, a dot between instructions. The first
+   difference ends the run with one record - kind "code": the module, the routine, the instruction, the address, the
+   image's byte and the RAM's - and exit 42: another module with the same key bytes (a further window there tells
+   them apart) or an instruction the program rewrites (--live, --smc). Only routines that run are compared: a root
+   that led into data is a routine nobody enters. $AREK_DISCOVER_CODE=0: no check. */
+unsigned long AREK_CODE_EPOCH = 1;
+static int arek_hexv(char c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
+void arek_code_check(const char *mod, uint32_t entry, const char *s) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("AREK_DISCOVER_CODE"); on = !(e && *e == '0'); }
+    if (!on) return;
+    while (*s) {
+        uint32_t a = 0, at;
+        for (; *s && *s != ':'; s++) a = a << 4 | (uint32_t)arek_hexv(*s);
+        if (*s) s++;
+        for (at = a; *s && *s != ';'; ) {
+            if (*s == '.') { at = a; s++; continue; }     /* the next instruction begins */
+            unsigned want = (unsigned)(arek_hexv(s[0]) << 4 | arek_hexv(s[1])), got = rd8_raw(a);
+            if (want != got) {
+                arek_module_cut(a);                       /* an unknown module whose area is still watched goes first */
+                const char *p = getenv("AREK_UNKNOWN"); FILE *f = p ? fopen(p, "a") : NULL;
+                fprintf(f ? f : stderr, "{\"kind\": \"code\", \"module\": \"%s\", \"fn\": \"%06x\", \"insn\": \"%06x\", \"addr\": \"%06x\", \"image\": \"%02x\", \"ram\": \"%02x\"}\n",
+                        mod, (unsigned)entry, (unsigned)at, (unsigned)a, want, got);
+                if (f) fclose(f);
+                fprintf(stderr, "module %s, routine %06x: the instruction at %06x was translated from %02x at %06x, the RAM holds %02x - another module with the same key bytes, or code the program rewrites\n",
+                        mod, (unsigned)entry, (unsigned)at, want, (unsigned)a, got);
+#ifdef COV_LO
+                { const char *c = getenv("AREK_COVER"); FILE *cf = c ? fopen(c, "w") : NULL; if (cf) { cov_dump(cf); fclose(cf); } }
+#endif
+                fflush(NULL); _Exit(42);
+            }
+            s += 2; a++;
+        }
+        if (*s) s++;
+    }
+}
 #endif
 '''
 RUNTIME = RUNTIME.replace('%%TIMING%%', TIMING_RT + WAIT_RT)
+# 1.24.0: a module's routine begins with AREK_CODE(module, entry, "ADDR:HEX;...") - nothing without -DAREK_DISCOVER
+AREK_CODE_RT = '''#ifndef AREK_CODE
+#ifdef AREK_DISCOVER
+void arek_code_check(const char *mod, uint32_t entry, const char *s);
+extern unsigned long AREK_CODE_EPOCH;
+#define AREK_CODE(mod, entry, s) do { static unsigned long s_ = 0; if (s_ != AREK_CODE_EPOCH) { s_ = AREK_CODE_EPOCH; arek_code_check(mod, entry, s); } } while (0)
+#else
+#define AREK_CODE(mod, entry, s) ((void)0)
+#endif
+#endif'''
 PROFILE_OFF = '#define PROF_WRITE(a) ((void)0)\n'
 
 
@@ -1144,6 +1196,7 @@ class Gen:
             self.emit('void overlay_register(uint64_t fp, void (*fn)(M68 *, uint32_t), const char *name, uint32_t base, uint32_t key, uint32_t end);')
             if self.module_windows():
                 self.emit('void overlay_register_w(uint64_t fp, void (*fn)(M68 *, uint32_t), const char *name, uint32_t base, uint32_t key, uint32_t end, uint32_t n, const uint32_t *w);')
+            self.emit(AREK_CODE_RT)                       # 1.24.0: under -DAREK_DISCOVER its routines compare their code with the RAM
         if self.flow.lib and self.bus_table:
             self.emit('void bus_rows_register(uint32_t lo, uint32_t hi, const uint8_t *(*fn)(uint32_t, const uint16_t **, const uint8_t **), uint64_t fp);')
             sfx = self.bus_sfx()                          # 1.7.5: this module's instructions take its own rows first
@@ -1325,6 +1378,9 @@ class Gen:
             self.emit('    if (a - 0x%xu < 0x%xu) { base = 0x%xu; size = 0x%xu; key = %du;%s }'
                       % (b, n, b, n, k, ' wn = %du; w = OVLW_%x; more = "%s";' % (len(win), b, ''.join('+%x:%d' % x for x in win)) if win else ''))
         self.emit('    if (!size) unknown_call(a);')
+        self.emit('#ifdef AREK_DISCOVER')
+        self.emit('    { static unsigned n_ = 0; if (!(++n_ & 63)) AREK_CODE_EPOCH++; }   /* 1.24.0: a module\'s routines compare their code with the RAM again */')
+        self.emit('#endif')
         self.emit('    {   /* 1.0.15 (Turrican II KIT-GAPS 23): a loaded module whose EXTENT covers a, whichever area a falls in; of several, the')
         self.emit('        * nearest base (an intro and a music block loaded at once; a level module whose code runs past its area) */')
         self.emit('        int best = -1;')
@@ -1463,6 +1519,35 @@ class Gen:
             self.emit_switch('r_', [(i.addr, 'goto L%06x;' % i.addr) for i in insns], '        ')
             self.emit('    }')
 
+    def code_check(self, entry, insns):
+        """1.24.0: the first line of a module's routine - AREK_CODE(module, entry, "ADDR:HEX.HEX;ADDR:HEX"): the bytes
+        of its instructions as the image has them, in runs of addresses, a dot between two instructions. Left out:
+        what the translation reads from the RAM anyway (--live, --operand) and the places it knows as rewritten
+        (--smc, as long as their longest content)."""
+        if not self.flow.module:
+            return
+        fl, skip = self.flow, set()
+        for i in insns:
+            if i.addr in fl.live or i.addr in fl.operands:
+                skip.update(range(i.addr, i.end))
+            if i.addr in fl.smc:
+                skip.update(range(i.addr, max([i.end] + [i.addr + len(b) for b in fl.smc[i.addr]])))
+        runs, end = [], None
+        for i in sorted(insns, key=lambda x: x.addr):
+            o = i.addr - self.base
+            if o < 0 or i.end - self.base > len(self.data) or not skip.isdisjoint(range(i.addr, i.end)):
+                continue
+            h = bytes(self.data[o:i.end - self.base]).hex()
+            if i.addr == end:
+                runs[-1] += '.' + h                        # the next instruction of the run
+            else:
+                runs.append('%x:%s' % (i.addr, h))
+            end = i.end
+        text = ';'.join(runs)
+        if text:                                           # in pieces: a string literal of any length is not every compiler's
+            self.emit('    AREK_CODE("%s", 0x%xu, %s);' % (self.flow.prefix[0] or 'module_%x' % self.flow.module[0], entry,
+                                                             ' '.join('"%s"' % text[n:n + 2000] for n in range(0, len(text), 2000))))
+
     def func_head(self, entry):
         """The function head; with the profile the body is a static function wrapped by the
         entry, which counts the call and keeps the current routine for clocks and writes."""
@@ -1485,6 +1570,7 @@ class Gen:
         self.emit('%s(M68 *m) {' % self.func_head(entry))
         self.jumps = False
         self.routine_head(entry, [ins[a] for a in order])
+        self.code_check(entry, [ins[a] for a in order])
         if order and order[0] != entry:
             self.emit('    goto L%06x;' % entry)
         for k, a in enumerate(order):
@@ -1524,6 +1610,7 @@ class Gen:
         self.jumps = False
         self.cur = entry
         self.routine_head(entry, self._insns(start, end))
+        self.code_check(entry, self._insns(start, end))
         if entry != start:
             self.emit('    goto L%06x;' % entry)
         addr = start

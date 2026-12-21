@@ -7,6 +7,39 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.24.0 (2026-12-22)
+
+- `arek discover` checks that a module taken by its fingerprint is the code the RAM holds (Shadow of the Beast III's
+  KIT-GAP G24). A module is known by a few hundred bytes of its area; a module that differs only outside them ran
+  the translation of the one registered first and nothing said so. With `-DAREK_DISCOVER` every routine of a module
+  now begins with `AREK_CODE(module, entry, "ADDR:HEX.HEX;...")` - the bytes of its instructions as the translation
+  was made from them, compared with the RAM once a frame (nothing in a game's build: the line is an empty macro
+  there). The first difference ends the run with a record of kind `code` (module, routine, instruction, address,
+  the image's byte, the RAM's) and exit 42; `arek discover` stops the scenario with status `other code` and names
+  the two causes: another module with the same key bytes (a further window at that address) or an instruction the
+  program rewrites (`--live`, `--smc`). Only routines that run are compared - a root that led into data is a
+  "routine" nobody enters; `--live`, `--operand` and `--smc` places are left out. `"code_check": false` in the config
+  or a scenario runs without it.
+- The gap itself needed no new mechanism, only its recipe and its tests: an overlay area whose parts the game loads
+  apart (that game's music at `$B000`, its world's files from `$28800` on) is two modules loaded at once - an
+  `--overlay` each, a module per part cut out of the same dump with `--prefix`, `KEY` 0 and windows only for a part
+  with nothing constant at its base. One key over both knew only the pairs a run had met: the title's music under a
+  world (MUSIC + FX OFF) and the end screens' music over what a world left were `unknown module`
+  (`docs/REBUILD-PLAYBOOK.md`, module discovery; `docs/HOST.md`).
+- Measured on the game's twelve dumps and 41 paths (the scenarios, each world's and the game's end, every world and
+  sub-area without music): 16 part modules instead of 12 whole ones and 10 further keys written by hand, 40 paths
+  with the same host trace byte for byte, no key written by hand; the 41st is a jump no player can make, where the
+  old keys ran one music's routine over another music's code - the new check names it on the old build (module m5,
+  routine `$B000`), and is silent on the 40 others. With a key of the music's first 224 bytes alone - the same in
+  worlds 1 and 2, whose players differ in 271 bytes further on (`cmp.b #39,d1` against `#71`) - seven of the 41
+  paths run the other world's player and end "OK" with another trace; under the check the same seven stop at `$BB63`
+  (module m1a, routine `$BB54`: translated from `$1E`, the RAM holds `$17`).
+- Generated text: a module's translation gains one line a routine and nine lines of preamble, the main translation's
+  `overlay_call` one line under an `#ifdef AREK_DISCOVER` of its own; a build without it compiles to what it was.
+- 3147 tests (18 new: one key over two parts and the pairs it knows, parts as areas of their own with calls both
+  ways, a part cut out of the whole dump, a part told by windows alone, other code under one key, a module's own code
+  and a routine nobody enters, what the line leaves out, a routine of 1500 instructions, discover's stop).
+
 ## 1.23.2 (2026-12-20)
 
 - New optional page hook `WBLONGRUN.hold(n)` (1.14; Turrican II's KIT-GAP of 1.23.0): the tool says where it reads
