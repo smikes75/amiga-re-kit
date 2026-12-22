@@ -7,6 +7,34 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.25.0 (2026-12-23)
+
+- wb-scene 2.25: `objects[].withCamera` - the thing the camera follows is composed as the camera is (Shadow of the
+  Beast III's KIT-GAP G25). Its player was drawn at the camera's time (`lead`) as the mean of its own passes over
+  `objMean`'s 50 ms, the camera as the mean over `camMean`'s 20 ms: in a view whose pair had not moved in the world
+  yet - the bounce of a jump, its top, a start, a stop - the player was the difference of two different means, up to
+  1.4 px off for a view or two, although the game held it at one screen position. With the flag the thing's place on
+  the view is the mean, over the camera's own window at the camera's time (the camera's pair and fraction without
+  `camMean`), of its position less the frame's camera, over the frames that carry it in an unbroken row (a jump and a
+  change of `run` end it, a thing that blinks keeps it over `pairOlder` frames). A thing the game holds on the screen
+  is a mean of one value: it stands to the last bit. What the limits or `fixedAxis` take from the camera after the mean
+  is given to the thing, so it stays where it is in the world. Drawn on the view with one rounding, under `subpixel`
+  after the shifted picture; drawn while the camera's newer frame has it, in that frame's order; `objMean`, `lead`,
+  `steady` and the anchor per pair do not apply to it (`docs/WB-PLYNULOST.md`, 2.26).
+- wb-kresba 1.5: a thing composed with the camera is drawn at the place `compose()` gives and is still cut by the
+  foreground (`behind` / `cover`), which a thing anchored on the screen is not asked.
+- Measured on a copy of the game's page with its own tools (headless Chromium, 60 Hz, 15 s of jumps in each of the
+  worlds 1 - 4; views in which the game holds the player on one screen row): more than 0.1 px off 60 / 31 / 65 / 56 of
+  902 / 480 / 903 / 903 (up to 1.38 px) -> 0 of them, the same as the page's own correction after `compose()`; the
+  player's step in the world against its neighbours' at most 1.54 / 1.06 / 1.58 / 1.43 px -> 0.29; the other things'
+  steps as they were. The camera's 20 ms for every thing (one `objMean`) held the player too and made the others worse
+  (95 % of a step's difference from its neighbours 0.097 -> 0.254 px in world 4, 0.242 -> 0.750 in world 1).
+- `scene-demo.html?withcam=1`: a thing held at one screen position with the flag, for the GPU path against the
+  reference.
+- 3154 tests (7 new: the thing stands where `lead` + `objMean` did not, a ramp at the camera's time by the mean and by
+  the pair, the limits and a fixed axis, its row over blinks, jumps and a change of `run`, the order and a group,
+  three GPU-against-reference pages; the subpixel and the wb-kresba tests gained a case each).
+
 ## 1.24.0 (2026-12-22)
 
 - `arek discover` checks that a module taken by its fingerprint is the code the RAM holds (Shadow of the Beast III's

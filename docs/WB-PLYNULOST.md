@@ -1071,3 +1071,37 @@ axis, not across a jump. The game's water flows 3 rows a pass - with the newer f
 candidate) it stood and jumped: 606 of 738 views at 60 Hz moved 3 rows and 132 none. `c.layers[].ground` carries the
 flag. A layer without it is composed as before: a layer with a speed of its own goes on with the game's camera while
 the view stands at the edge.
+
+**2.26 (kit 1.25.0, Shadow of the Beast III): the thing the camera follows is composed as the camera is (wb-scene 2.25).**
+The player of 2.23 was drawn at the camera's time (`lead`), and where its pair held the screen position while the world
+moved it was anchored on the screen (2.4) and stood. In a view whose pair had not moved in the world yet - the bounce
+of a jump, its top, a start, a stop - the anchor was the ground's: the mean of the player's own passes over `objMean`'s
+50 ms less the camera's mean over `camMean`'s 20 ms. The two windows do not start alike, so the player was up to
+1.4 px off for a view or two and came back (KIT-GAP G25), although the game held it at one screen position all the
+time. One `objMean` for every thing could not be right for both: the camera's 20 ms for all removed it and made the
+other things' steps worse (95 % of a step's difference from its neighbours 0.097 -> 0.254 px in world 4, 0.242 ->
+0.750 in world 1).
+`objects[].withCamera: true` says which thing the camera follows. It is composed from the camera's frames at the
+camera's time: its place on the view is the mean, over `camMean`'s own window (tau, shape and step; without `camMean`
+the camera's pair and fraction), of its position less the frame's camera - over the frames that carry it in an unbroken
+row (not across a jump of the camera or of its own, a change of its `run`; a thing that blinks keeps the row over
+`pairOlder` frames). A thing the game holds on the screen is a mean of one value and stands to the last bit; one that
+moves on the screen is smoothed exactly as the camera is. What the limits (2.22) or `fixedAxis` take from the camera
+after the mean is given to the thing, so it stays where it is in the world (falling with the camera onto the camera's
+lowest row it goes on by its slope while the view stands). It is drawn on the view with one rounding (`sx`, `sy`,
+`scr` as for a thing its pair anchors on the screen; `wcam` marks it; under `subpixel` after the shifted picture, as a
+`steady` one), it is drawn while the camera's newer frame has it, in that frame's order, and `objMean`, `lead`,
+`steady` and the anchor per pair do not apply to it; the parts of a group all carry the flag.
+Measured on a copy of the game's page with its own tools (headless Chromium at 60 Hz, 15 s of jumps to the right and
+left in each of the worlds 1 - 4; a view counts where the game holds the player at one screen row from two frames
+before the pair to two after it):
+
+| | views more than 0.1 px off (of 902 / 480 / 903 / 903) | most | the player's step in the world against its neighbours', most |
+|---|---|---|---|
+| `lead` + `objMean` 50 (kit 1.24.0) | 60 / 31 / 65 / 56 | 1.38 px | 1.54 / 1.06 / 1.58 / 1.43 px |
+| the page's own correction after `compose()` | 0 / 0 / 0 / 0 | 0.00 | 0.29 in all four |
+| `withCamera` | 0 / 0 / 0 / 0 | 0.00 | 0.29 in all four |
+
+The other things' steps are as they were (95 % in world 1 0.242 -> 0.254 px, in world 4 0.097 -> 0.099, the run's own
+noise), `arek web smooth`'s count of the player standing 1 / 1 / 0 / 1 -> 0. `lead` is still the tool for a thing
+nearer to the keys that the camera does not follow (SWIV's helicopter).

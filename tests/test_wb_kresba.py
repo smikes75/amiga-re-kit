@@ -54,6 +54,16 @@ PAGE = r"""
   const cx = WBSCENE.compose([frame([0, CY])], 0, { S, extX: 0, extY: 0 }, {}, null); cx.cam = [0.25, CY];
   const fx = draw(cx, { terrain: terrain(CY) }, { subpixel: false });
   out.blendX = [at(fx.px, col * S + 1, 8 * S), palAt(8, idx[8 * W + col]), palAt(8, idx[8 * W + col + 1]), at(fx.px, col * S, 8 * S)];
+  // 7. a thing composed with the camera (wb-scene 2.25, objects[].withCamera): drawn where the reference draws it - the same picture
+  // as without the flag here, one frame and a whole camera - and still behind the foreground, which a thing on the screen is not asked
+  const fw = frame([0, CY]); fw.objects = [Object.assign({}, ob1, { withCamera: true }), ob2];
+  const cw = WBSCENE.compose([fw], 0, { S, extX: 0, extY: 0 }, {}, null), refw = WBSCENE.reference(cw), aw = draw(cw, { terrain: terrain(CY) }, { subpixel: false });
+  let badw = 0, other = 0; for (let i = 0; i < refw.length; i++) { if (refw[i] !== aw.px[i]) badw++; if (aw.px[i] !== a.px[i]) other++; }
+  const game = { terrain: terrain(CY), behind: (ob) => ob.id === 8, cover: (wy, x0, w, o) => { for (let i = 0; i < w; i++) o[i] = x0 + i === 11 || x0 + i === 12 ? 1 : 0; return true; } };
+  const covw = draw(cw, game, { subpixel: false }), e8 = cw.objs.find((e) => e.o.id === 8);
+  const scr = Object.assign({}, cw, { objs: cw.objs.map((e) => (e === e8 ? Object.assign({}, e, { wcam: false }) : e)) }), covs = draw(scr, game, { subpixel: false });   // anchored on the screen by its pair: as before 1.5
+  out.withCam = { bad: badw, other, flags: [e8.sx, e8.sy, !!e8.wcam], cover: [at(covw.px, 11 * S, 5 * S), palAt(5, idx[5 * W + 11]), at(covw.px, 13 * S, 5 * S), at(a.px, 13 * S, 5 * S)],
+                  screen: [at(covs.px, 11 * S, 5 * S), at(a.px, 11 * S, 5 * S)] };
   return out;
 })()
 """
@@ -65,7 +75,7 @@ def test_version_and_files():
         pytest.skip('no node')
     r = subprocess.run([node, '-e', "const K = require(%s); console.log(JSON.stringify([K.VERSION, typeof K.create, K.usedOf(new Uint8Array([1, 255, 3]))]))"
                         % json.dumps(str(WEB / 'wb-kresba.js'))], capture_output=True, text=True, check=True)
-    assert json.loads(r.stdout) == ['1.4', 'function', 10] and 'wb-kresba.js' in web.FILES
+    assert json.loads(r.stdout) == ['1.5', 'function', 10] and 'wb-kresba.js' in web.FILES
 
 
 def test_kresba_is_the_reference_and_its_colours_cover_and_blend():
@@ -93,6 +103,10 @@ def test_kresba_is_the_reference_and_its_colours_cover_and_blend():
     assert out['shadow'][0] == out['shadow'][1] and out['flash'][0] == out['flash'][1], out
     assert out['cover'][0] == out['cover'][1] and out['cover'][2] == out['cover'][3], out['cover']   # covered: the terrain; next to it the object as before
     assert out['after'][0] == out['after'][1], out['after']
+    wc = out['withCam']                                                                # wb-kresba 1.5: a thing composed with the camera
+    assert wc['bad'] == 0 and wc['other'] == 0 and wc['flags'] == [True, True, True], wc
+    assert wc['cover'][0] == wc['cover'][1] and wc['cover'][2] == wc['cover'][3], wc   # the foreground covers it as any thing of the world
+    assert wc['screen'][0] == wc['screen'][1], wc                                      # a thing on the screen by its pair: not covered, as before
     got, a, b2 = out['blend']
     assert all(abs(g - (x + y) / 2) <= 1 for g, x, y in zip(got, a, b2)) and a != b2, out['blend']
     got, a, b2, left = out['blendX']

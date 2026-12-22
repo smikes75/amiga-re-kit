@@ -163,6 +163,12 @@ owner, layers }`. With `WBSCENE.still(rec)` - one record alone, the window's siz
 A stage that leaves a pixel as it was does not own it (black drawn over black stays with what was under it). Without
 `opt.stage` nothing is read and nothing changes.
 
+## 1.5 (kit 1.25.0): a thing composed with the camera
+
+wb-scene 2.25 composes the thing the camera follows (`objects[].withCamera`) on the view: `sx`, `sy` and `scr` as for a
+thing its pair anchors on the screen, and `wcam`. `paint()` draws it there as before. One rule asked the anchor: a thing
+on the screen is not cut by the foreground (`behind` / `cover`) - a thing with the camera is of the world and still is.
+
 ## Checks
 
 - `tests/test_wb_kresba.py`: at a whole camera, alpha 1 and whole device pixels the drawing is wb-scene's reference
@@ -174,6 +180,7 @@ A stage that leaves a pixel as it was does not own it (black drawn over black st
   frames (a layer on half a game pixel); a layer at a quarter of a pixel and the view at a quarter on both axes as the
   mean of the whole-pixel pictures (within 2 of 255). `tests/test_wb_scene.py`: the layers' cameras (the short way round,
   a jump, a layer the older frame lacks, the margins).
+- 1.5: a thing composed with the camera is the reference's picture and is cut by the foreground; one on the screen by its pair is not.
 - `tests/test_web_fidelity.py` (1.4): the stages in order, the stage of an object's, a sprite's, the ground's and
   `game.top`'s pixel, the count of every stage's pixels, the recorder's picture = the canvas = wb-scene's still picture.
 - SWIV (kit session, its page read-only): every 10th paint of its `sw_draw.js` painted again by `wb-kresba.js` with an

@@ -1,4 +1,4 @@
-// wb-scene.js 2.24 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
+// wb-scene.js 2.25 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
 // after Superfrog's switch - KIT-GAPS 40-43: screen-fixed sprites, the means over the interpolated camera, a layer of
 // drawings without identity, a guard for a pass that never changes, one timebase; 1.2 kit 0.9.2 - KIT-GAPS 44-46: no
 // interpolation across a jump, sprites[].id, camMean for both axes; 1.3 kit 0.9.3 - objects[].ox/oy, the drawing's offset
@@ -59,6 +59,13 @@
 // -2..+1 rows against the HUD as the view's camera moved against the window and the HUD shimmered): band row - the window's top
 // in the band (palScreen when given, else extY), clamped to the palette's rows - on both paths. The ground and everything
 // that moves with it keep the world row's palette.
+// 2.25 kit 1.25.0 - objects[].withCamera (Shadow of the Beast III, KIT-GAP G25): the thing the camera follows is composed as the
+// camera is. The player was drawn at the camera's time (lead) but as the mean of its own passes over objMean's window, the camera
+// as the mean over camMean's: where the game held it at one screen position and the pair's own world position had not moved yet
+// (a bounce, the top of a jump, a start, a stop) it was the difference of two different means - up to 1.4 px off for a view or
+// two, 31 - 65 views in 15 s of jumps. With withCamera its position on the view is the mean of (its position - the frame's camera)
+// over the camera's own window at the camera's time, drawn there with one rounding: it stands where the game holds it, whatever
+// the camera does.
 // 2.24 kit 1.23.0 - still(rec): one record as the game showed it (the record alone at its own time, the window's size at scale 1,
 // no margins, no interpolation) drawn by the reference, with the part of the model every pixel came from (OWNERS; reference(c,
 // { owner }) fills it) - what a page's WBLONGRUN.picture() hands to `arek web fidelity` as its own drawing of a game frame.
@@ -163,7 +170,14 @@
 //                                        the motion of a paired part of the same group (see groupMotion);
 //                                        lead (2.16, optional, ms > 0) = composed at the objects' time + lead from its own pair of
 //                                        passes (past the newest pass by extrapolateObjects): the player and its shots nearer to
-//                                        the keys than the enemies (SWIV KIT-GAP 13); give it to every part of a group alike
+//                                        the keys than the enemies (SWIV KIT-GAP 13); give it to every part of a group alike;
+//                                        withCamera (2.25, optional) = true: the thing the camera follows (the player). It is
+//                                        composed as the camera is - from the camera's frames at the camera's time, its position
+//                                        on the view the mean over camMean's window (the pair and fraction without camMean) of
+//                                        its position less the frame's camera - and drawn there, on whole device pixels of the
+//                                        view. objMean, lead, steady and the anchor per pair do not apply to it; every frame's
+//                                        record carries it (it is drawn while the camera's newer frame has it); give it to
+//                                        every part of a group alike
 //     sprites: [{ k, h, idx, x, y, screen, id }],   hardware sprites of this frame: k = sprite number (lower on top), idx =
 //                                        Uint8Array(16*h), x, y = the HARDWARE position of the occurrence (hs, vs) in screen px
 //                                        relative to the window, the image carrying its blank columns and rows - not the box of
@@ -228,7 +242,7 @@
 // Pure functions (Node too): lerp, clampCam, windowMean, pairById, fnv1a, x17, reference. No game data.
 'use strict';
 const WBSCENE = (() => {
-    const VERSION = '2.24';
+    const VERSION = '2.25';
     const OWNERS = ['none', 'window', 'map', 'back', 'or', 'over', 'objects', 'sprites'];   // 2.24: reference()'s owner map
     const lerp = (a, b, f) => a + (b - a) * f;
 
@@ -381,11 +395,14 @@ const WBSCENE = (() => {
         if (o.fixedAxis) { if (o.fixedAxis.axis === 'y') vcam[1] = o.fixedAxis.value; else vcam[0] = o.fixedAxis.value; }
         const spriteCam = vcam.slice();
         const clampedOf = (fr, i) => { const v = viewCam(fr); return clampCam(v[0], v[1], fr.limits, fr.window, ext)[i]; };
+        let rawCam = [lerp(clampedOf(A, 0), clampedOf(B, 0), f), lerp(clampedOf(A, 1), clampedOf(B, 1), f)];   // 2.25: the frames' cameras at the view's time, before the limits and fixedAxis
+        const camRun = runOf(frames, B, (u, v) => jumped(viewCam(u), viewCam(v)));   // 2.6: not across a jump
         if (o.camMean && o.camMean.tau > 0) {                                       // 1.2 (KIT-GAPS 46): the symmetric mean on both axes, always
             const sh = { shape: o.camMean.shape || 'box', step: o.camMean.step }, cl = clampCam(gcam[0], gcam[1], lim, win, ext);
-            const run = runOf(frames, B, (u, v) => jumped(viewCam(u), viewCam(v)));   // 2.6: not across a jump
+            const run = camRun;
             let mx = windowMean(run, tv, o.camMean.tau, (fr) => clampedOf(fr, 0), sh), my = windowMean(run, tv, o.camMean.tau, (fr) => clampedOf(fr, 1), sh);
             if (mx !== null) {
+                rawCam = [mx, my];
                 // 2.22 (Shadow of the Beast III, KIT-GAP G21): the mean carried past the newest frame by the camera's slope
                 // stays inside the limits - a camera falling 5 px a frame onto its lowest row ran 2.5 - 10 px below it
                 // for a view or two (black under the ground). The range is that of the frames the window covers (their
@@ -419,7 +436,7 @@ const WBSCENE = (() => {
                 }
             }
             return { o: pr.to, x, y, sx, sy, scr, screen, a: Math.round(alpha * 256), sc: scaleOf(from, pr.to, pr.f), paired: !!from }; }); };   // 2.8: a /256; 2.10: the size
-        const objs = objsAt(tvO, OA, OB, of);
+        let objs = objsAt(tvO, OA, OB, of);
         // 2.16 (SWIV KIT-GAP 13): objects[].lead (ms) - an object composed at tvO + lead from its own pair of passes (past the
         // newest pass by extrapolateObjects); one latency for all objects made the enemies' smoothness cost the player's response
         const leads = new Set(); for (const ob of objs) if (ob.o.lead > 0) leads.add(+ob.o.lead);
@@ -428,6 +445,37 @@ const WBSCENE = (() => {
             const lA = pq.a, lB = pq.b || pq.a, lf = Math.min(Math.max(pq.f, 0), pq.b ? 1 + (stopped ? 0 : extO) : 0);
             const at = new Map(); for (const e of objsAt(tvO + L, lA, lB, lf)) if (e.o.lead === L) at.set(e.o.id, e);
             for (let i = 0; i < objs.length; i++) if (+objs[i].o.lead === L) { const e = at.get(objs[i].o.id); if (e) objs[i] = e; }
+        }
+        // 2.25 (Shadow of the Beast III, KIT-GAP G25): objects[].withCamera - the thing the camera follows, composed as the camera
+        // is. Its position on the view = the mean over the camera's own window, at the camera's time, of (its position - the
+        // frame's clamped camera) over the frames that carry it in an unbroken row around B (camTrack); without camMean the
+        // camera's pair and fraction. A thing the game holds at one screen position is then a mean of one value: it stands,
+        // however the camera starts, stops or turns (the mean of its own passes over objMean's window less the camera's mean
+        // over camMean's was up to 1.4 px off for a view or two at every bounce, start and stop). What the limits or fixedAxis
+        // took from the camera after the mean (2.22) is given back to the thing, so it stays where it is in the world. Drawn
+        // on the view with one rounding (sx, sy and scr, as a thing anchored on the screen by its pair); which things are
+        // drawn is said by the camera's frame B, in B's order among the others.
+        if ((B.objects || []).some((ob) => ob.withCamera) || objs.some((e) => e.o.withCamera)) {
+            const mine = (fr) => (fr.objects || []).filter((ob) => ob.withCamera), rel = (fr, ob) => [ob.x - clampedOf(fr, 0), ob.y - clampedOf(fr, 1)];
+            const back = [0, 1].map((i) => (Math.abs(rawCam[i] - vcam[i]) < 1e-9 ? 0 : rawCam[i] - vcam[i]));
+            const cm = o.camMean && o.camMean.tau > 0 ? o.camMean : null, sh = cm ? { shape: cm.shape || 'box', step: cm.step } : null;
+            const frameOf = (item) => { for (const fr of frames) if (fr.objects && fr.objects.indexOf(item) >= 0) return fr; return A; };
+            const made = pairById(A, B, f, mine, o.pairOlder || 0, frames.filter((fr) => fr.t < A.t), 1 + extC).map((pr) => {
+                const to = pr.to, from = pr.from && !jumped([pr.from.x, pr.from.y], [to.x, to.y]) ? pr.from : null;
+                let d = rel(B, to);
+                if (cm) { const tr = camTrack(camRun, B, to, o.pairOlder || 0, jumped, rel); d = [windowMean(tr, tv, cm.tau, (e) => e.d[0], sh), windowMean(tr, tv, cm.tau, (e) => e.d[1], sh)]; }
+                else if (from) { const dA = rel(frameOf(from), from); d = [lerp(dA[0], d[0], pr.f), lerp(dA[1], d[1], pr.f)]; }
+                const v = [d[0] + back[0], d[1] + back[1]];
+                const al = (q) => (q.alpha === undefined ? 1 : Math.min(Math.max(q.alpha, 0), 1)), alpha = from ? lerp(al(from), al(to), Math.min(Math.max(pr.f, 0), 1)) : al(to);
+                return { o: to, x: vcam[0] + v[0], y: vcam[1] + v[1], sx: true, sy: true, scr: [v[0] - ext.x, v[1] - ext.y], screen: false, a: Math.round(alpha * 256), sc: scaleOf(from, to, pr.f), paired: !!from, wcam: true }; });
+            objs = objs.filter((e) => !e.o.withCamera);
+            const order = B.objects || [], where = (ob) => objs.findIndex((e) => e.o.id === ob.id);
+            for (const m of made) {                                                 // after B's nearest earlier thing that is drawn, else before its nearest later one
+                const i = order.indexOf(m.o); let at = -1;
+                for (let k = i - 1; k >= 0 && at < 0; k--) { const j = where(order[k]); if (j >= 0) at = j + 1; }
+                for (let k = i + 1; k < order.length && at < 0; k++) { const j = where(order[k]); if (j >= 0) at = j; }
+                objs.splice(at < 0 ? objs.length : at, 0, m);
+            }
         }
         groupMotion(objs, OB.cam);                                                  // 2.15: a part without a pair moves with its group
         const shist = frames.filter((fr) => fr.t < A.t);
@@ -569,6 +617,26 @@ const WBSCENE = (() => {
         while (hi < tr.length - 1 && !brk(tr[hi], tr[hi + 1])) hi++;
         return tr.slice(lo, hi + 1);
     }
+    /** 2.25: the frames of the camera's run around B that carry the withCamera thing `b` (by id) in an unbroken row, as
+     *  [{ t, d }] with d = rel(frame, its record) - its position less the frame's camera. The row ends where the id is
+     *  missing in more than `older` frames on end (pairOlder: a blinking thing keeps its row), where it jumps farther than
+     *  jumpMax and where its `run` changes. */
+    function camTrack(run, B, b, older, jumped, rel) {
+        const iB = run.indexOf(B), find = (fr) => { for (const ob of fr.objects || []) if (ob.id === b.id && ob.withCamera) return ob; return null; };
+        const out = [{ t: B.t, d: rel(B, b) }]; if (iB < 0) return out;
+        for (const dir of [-1, 1]) {
+            let last = b, miss = 0;
+            for (let k = iB + dir; k >= 0 && k < run.length; k += dir) {
+                const ob = find(run[k]);
+                if (!ob) { if (++miss > older) break; continue; }
+                if (ob.run !== last.run || jumped([ob.x, ob.y], [last.x, last.y])) break;
+                const e = { t: run[k].t, d: rel(run[k], ob) };
+                if (dir < 0) out.unshift(e); else out.push(e);
+                last = ob; miss = 0;
+            }
+        }
+        return out;
+    }
     /** 2.15 (SWIV: a helicopter drawn by one blit in one pass and by two - its upper and lower part - in the next, where it
      *  crosses the ring buffer's wrap; the new part had no pair and was drawn where it is while the other part slid - the
      *  picture split by up to 5 px, 272 times in 300 game frames): objects[].group (optional, any value) = the parts of one
@@ -614,11 +682,11 @@ const WBSCENE = (() => {
         const camd = c.sub ? c.sub.d : [Math.floor(c.cam[0] * S), Math.floor(c.cam[1] * S)];   // 2.0.1 (G59): the camera in whole device pixels - the only camera the sampling sees
         if (c.sub) {                                                                 // 1.6: the objects into the shifted picture, the steady ones after it
             const Wm = Wd + 1, Hm = Hd + 1, mid = playfield(c, camd, Wm, Hm), b = blitter(c, mid, c.sub.cam, camd, Wm, Hm);
-            for (const ob of c.objs) if (!ob.o.steady && !ob.screen) b(ob.o.idx, ob.o.w, ob.o.h, ...obXY(ob), undefined, undefined, undefined, ob.a, obQuad(ob, S));   // 2.7: not the ones fixed on the screen
+            for (const ob of c.objs) if (!pinned(ob)) b(ob.o.idx, ob.o.w, ob.o.h, ...obXY(ob), undefined, undefined, undefined, ob.a, obQuad(ob, S));   // 2.7: not the ones fixed on the screen
             out = subBlend(mid, Wd, Hd, c.sub.w);
         } else out = playfield(c, camd, Wd, Hd, own);
         const blit = blitter(c, out, c.cam, camd, Wd, Hd, own ? (p) => { own[p] = tag; } : null);
-        for (const ob of c.objs) if (ob.o.steady || ob.screen || !c.sub) blit(ob.o.idx, ob.o.w, ob.o.h, 0, 0, 0, 0, objDev(c, ob, camd), ob.a, obQuad(ob, S), ob.screen);   // 2.3 / 2.4 / 2.7: the anchor per axis from compose(); 2.19: screen rows
+        for (const ob of c.objs) if (pinned(ob) || !c.sub) blit(ob.o.idx, ob.o.w, ob.o.h, 0, 0, 0, 0, objDev(c, ob, camd), ob.a, obQuad(ob, S), ob.screen);   // 2.3 / 2.4 / 2.7: the anchor per axis from compose(); 2.19: screen rows
         const sprs = c.sprs.slice().sort((p, q) => q.s.k - p.s.k); tag = 7;
         for (const sp of sprs) { const dx = sp.screen ? 0 : c.cam[0] - c.spriteCam[0], dy = sp.screen ? 0 : c.cam[1] - c.spriteCam[1];   // on the screen: at the sprites' camera; with the ground: at the view's
             blit(sp.s.idx, 16, sp.s.h, sp.sx ? sp.x + dx : sp.x, sp.sy ? sp.y + dy : sp.y, sp.sx, sp.sy, undefined, undefined, undefined, sp.screen); }
@@ -671,13 +739,15 @@ const WBSCENE = (() => {
         const sc = ob.sc || [1, 1];
         return sc[0] === 1 && sc[1] === 1 ? quadOf(ob.o.w, ob.o.h, S) : { w: Math.round(ob.o.w * sc[0] * S), h: Math.round(ob.o.h * sc[1] * S) };
     }
+    /** Drawn on the view after the playfield, not with the ground: steady (1.6), fixed on the screen (2.7), with the camera (2.25). */
+    function pinned(ob) { return !!(ob.o.steady || ob.screen || ob.wcam); }
     function obAnchor(ob) { const sc = ob.sc || [1, 1], an = ob.o.anchor || [0, 0]; return [an[0] * sc[0], an[1] * sc[1]]; }
     /** 2.7: an object's quad position in band device pixels, the same on both paths: steady = at round((x - cam) * S) (1.6);
-     *  on the screen (by its pair or objects[].screen) = at round((ext + its interpolated screen position) * S), so an object
+     *  on the screen (by its pair, objects[].screen or, 2.25, withCamera) = at round((ext + its screen position) * S), so an object
      *  the game draws at one screen position stands still (Xenon 2 KIT-GAP 13); with the ground = round(x * S) - camd. */
     function objDev(c, ob, camd) {
         const S = c.S, an = obAnchor(ob), ox = (ob.o.ox || 0) - an[0], oy = (ob.o.oy || 0) - an[1], X = ob.x + ox, Y = ob.y + oy, ext = c.ext || { x: 0, y: 0 };   // 2.10: less the anchor
-        const at = (i, v, off, on) => ob.o.steady ? Math.round((v - c.cam[i]) * S) : on ? Math.round(((i ? ext.y : ext.x) + ob.scr[i] + off) * S) : Math.round(v * S) - camd[i];
+        const at = (i, v, off, on) => ob.o.steady && !ob.wcam ? Math.round((v - c.cam[i]) * S) : on ? Math.round(((i ? ext.y : ext.x) + ob.scr[i] + off) * S) : Math.round(v * S) - camd[i];
         return [at(0, X, ox, ob.sx), at(1, Y, oy, ob.sy)];
     }
     /** 1.8: an image of w x h game pixels at scale S: the quad in whole device pixels and the image pixel per device pixel. */
@@ -947,7 +1017,7 @@ const WBSCENE = (() => {
             const under = !!(c.hud && c.hud.under), topD = under && c.hud.top ? Math.round(c.hud.top.h * S) : 0, botD = under && c.hud.bottom ? Math.round(c.hud.bottom.h * S) : 0;
             if (under) { this._hud(c, view, d, x0, y0); gl.viewport(x0, vy, Wd, Hd); gl.uniform2f(u.u_size, Wd, Hd); gl.activeTexture(gl.TEXTURE0); }   // 1.4: the HUD first, the sprites over it
             gl.uniform1i(u.u_mode, 1); let objs = 0, sprs = 0;
-            for (const ob of c.objs) { if (c.sub && !ob.o.steady && !ob.screen) continue;   // 1.6: drawn with the playfield in _subpixel
+            for (const ob of c.objs) { if (c.sub && !pinned(ob)) continue;   // 1.6: drawn with the playfield in _subpixel
                 const e = this._objTex(ob.o); gl.bindTexture(gl.TEXTURE_2D, e.t); const dv = objDev(c, ob, camd);   // 2.3 / 2.4 / 2.7: the anchor per axis - as the reference
                 if (ob.a <= 0) continue;
                 const oq = obQuad(ob, S); if (oq.w <= 0 || oq.h <= 0) continue;   // 2.10
@@ -974,7 +1044,7 @@ const WBSCENE = (() => {
             gl.viewport(0, 0, Wm, Hm); gl.uniform2f(u.u_size, Wm, Hm); gl.uniform2f(u.u_band, 0, Hm);   // u_camd = sub.d and u_ratio are the band's, set by draw()
             gl.uniform1i(u.u_mode, 2); this._quad(0, 0, Wm, Hm);
             gl.uniform1i(u.u_mode, 1); gl.activeTexture(gl.TEXTURE0); let glued = 0;   // 1.6: the objects on the ground go with it
-            for (const ob of c.objs) if (!ob.o.steady && !ob.screen && ob.a > 0) { const e = this._objTex(ob.o); gl.bindTexture(gl.TEXTURE_2D, e.t); const an = obAnchor(ob), oq = obQuad(ob, S), qx = Math.round((ob.x + (ob.o.ox || 0) - an[0] - sub.cam[0]) * S), qy = Math.round((ob.y + (ob.o.oy || 0) - an[1] - sub.cam[1]) * S);
+            for (const ob of c.objs) if (!pinned(ob) && ob.a > 0) { const e = this._objTex(ob.o); gl.bindTexture(gl.TEXTURE_2D, e.t); const an = obAnchor(ob), oq = obQuad(ob, S), qx = Math.round((ob.x + (ob.o.ox || 0) - an[0] - sub.cam[0]) * S), qy = Math.round((ob.y + (ob.o.oy || 0) - an[1] - sub.cam[1]) * S);
                 if (oq.w <= 0 || oq.h <= 0) continue;
                 if (ob.a < 256) this._blend(e, ob.a, qx, qy, 0, Hm, oq); else this._image(e.w, e.h, qx, qy, S, 0, oq); glued++; }
             this.stats.glued = glued;

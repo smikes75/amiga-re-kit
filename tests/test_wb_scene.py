@@ -24,7 +24,7 @@ def js(expr):
 
 
 def test_version_and_files():
-    assert js('S.VERSION') == '2.24' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
+    assert js('S.VERSION') == '2.25' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
 
 
 def test_view_camera_inside_the_limits():
@@ -314,6 +314,9 @@ def test_objects_move_with_the_ground_under_subpixel():
     assert r['r0'] == [30, 20, 10, 15, 40, 40, 10, 10] and r['r2'] == [20, 15, 10] and r['obj'] == [0, False]   # the object's right edge halfway (30 -> 10) like the ground
     r = js(with_mk(body % 'true'))
     assert r['r0'] == [30, 30, 10, 15, 40, 40, 10, 10] and r['obj'] == [0, True]                                 # steady: sharp on whole pixels at round((0 - 0.25) * 2) = 0
+    wc = body.replace('.steady = true', '.withCamera = true').replace('!!c.objs[0].o.steady', '!!c.objs[0].wcam')
+    r = js(with_mk(wc % 'true'))
+    assert r['r0'] == [30, 30, 10, 15, 40, 40, 10, 10] and r['obj'] == [0, True]                                 # 2.25: with the camera - after the shift too, at round(-0.25 * 2) of the view
 
 
 def test_unexplained_pixels_of_the_window():
@@ -429,7 +432,8 @@ def _run_page(url_tail, fn, browser='chromium'):
         srv.shutdown()
 
 
-@pytest.mark.parametrize('tail', ['?s=2&scale=1&pair=2', '?s=1.9943&fine=1&scale=1&alpha=1&mean=1', '?s=2&alpha=1&pair=2', '?s=1.9943&fine=1&alpha=1&mean=1', '?s=2.5&scrobj=1&mean=1', '?s=1.9943&fine=1&scrobj=1&mean=1', '?s=2&back=1', '?s=1.9943&fine=1&back=1&mean=1', '?s=1', '?s=2&pair=2', '?s=2&pair=2&mean=1', '?s=2&pair=2&fine=1', '?s=3&mean=1&fine=1', '?s=2&paltop=1', '?s=1.9943&fine=1&paltop=1', '?s=2&paltop=1&palscreen=1', '?s=1.9943&fine=1&paltop=1&palscreen=1', '?s=2&view=1&pair=2', '?s=1.9943&fine=1&view=1&mean=1', '?s=2&view=1&scrobj=1&mean=1', '?s=2.5&paltop=1&scrobj=1&pair=2'])
+@pytest.mark.parametrize('tail', ['?s=2&scale=1&pair=2', '?s=1.9943&fine=1&scale=1&alpha=1&mean=1', '?s=2&alpha=1&pair=2', '?s=1.9943&fine=1&alpha=1&mean=1', '?s=2.5&scrobj=1&mean=1', '?s=1.9943&fine=1&scrobj=1&mean=1', '?s=2&back=1', '?s=1.9943&fine=1&back=1&mean=1', '?s=1', '?s=2&pair=2', '?s=2&pair=2&mean=1', '?s=2&pair=2&fine=1', '?s=3&mean=1&fine=1', '?s=2&paltop=1', '?s=1.9943&fine=1&paltop=1', '?s=2&paltop=1&palscreen=1', '?s=1.9943&fine=1&paltop=1&palscreen=1', '?s=2&view=1&pair=2', '?s=1.9943&fine=1&view=1&mean=1', '?s=2&view=1&scrobj=1&mean=1', '?s=2.5&paltop=1&scrobj=1&pair=2',
+                                  '?s=2.5&withcam=1&mean=1', '?s=1.9943&fine=1&withcam=1&mean=1', '?s=2&withcam=1&pair=2'])
 def test_gpu_equals_the_reference(tail):
     """The GPU band against the CPU reference of the same composition, pixel for pixel, while the camera moves and the
     objects interpolate (as Alien Breed II checked its WebGL path: 0 of 60 M pixels)."""
@@ -912,3 +916,94 @@ def test_the_carried_camera_mean_stays_inside_the_limits():
     assert r['wide'] == [834.5, 842]                                    # no limit in the way: carried by the slope as since 2.9
     assert r['zone'] == [834.5, 842]                                    # the newest frame's limits are wider: the widest range holds
     assert r['up'] == [0, 0]                                            # the lower limit
+
+
+WITHCAM = """(() => { const win = { w: 320, h: 200, idx: new Uint8Array(64000), pal: new Uint8Array(200 * 128) }, lim = { x0: 0, x1: 4000, y0: 0, y1: 2000 };
+  const ob = (id, x, y, more) => Object.assign({ id, key: id, w: 4, h: 4, idx: new Uint8Array(16), x, y }, more || {});
+  // a camera that stands, speeds up to 5 px a frame, slows down and stands; on y it falls 3 px a frame for 20 frames. The player is
+  // held at (140, 120) of the window in every frame (how = its flags, or a function of the frame for its whole record); thing 2
+  // stands in the world, thing 3 walks
+  const build = (how, n0) => { const fr = []; let cx = 500, v = 0;
+    for (let n = 0; n < (n0 || 120); n++) { if (n >= 20 && n < 60) v = Math.min(v + 1, 5); else if (n >= 60) v = Math.max(v - 1, 0); cx += v;
+      const cy = 300 + (n >= 30 && n < 50 ? (n - 30) * 3 : n >= 50 ? 60 : 0), pl = typeof how === 'function' ? how(n, cx, cy) : [ob(1, cx + 140, cy + 120, how)];
+      fr.push({ n, t: 20 * n, cam: [cx, cy], limits: lim, window: win, objects: [ob(2, 700, 400)].concat(pl, [ob(3, 600 + 2 * n, 380)]) }); }
+    return fr; };
+  const takt = { view: (ts) => ({ tv: ts - 40, tvO: ts - 66 }), pair: (a, t) => S.pairOf(a, t) };
+  const O = { camMean: { tau: 19.968, step: 1 }, objMean: { tau: 50, step: 1 }, pairOlder: 2, extrapolateObjects: 1, jumpMax: 40 }, V = { W: 352, H: 200, S: 3, extX: 16, extY: 0 };
+  // every frame of a 60 Hz display, the engine 30 ms ahead: where thing `id` is on the view in game px (v), in the world (w), the frame B
+  const run = (fr, o, id, from, to) => { const out = []; for (let ts = from || 300; ts < (to || 2300); ts += 1000 / 60) { const c = S.compose(fr.filter((f) => f.t <= ts + 30), ts, V, o || O, takt);
+      const e = c.objs.find((q) => q.o.id === (id || 1));
+      out.push(e ? { v: [e.sx ? c.ext.x + e.scr[0] : e.x - c.cam[0], e.sy ? c.ext.y + e.scr[1] : e.y - c.cam[1]], w: [e.x, e.y], cam: c.cam, B: c.B.n, flags: [e.sx, e.sy, !!e.wcam], ids: c.objs.map((q) => q.o.id) } : { B: c.B.n, ids: c.objs.map((q) => q.o.id) }); }
+    return out; };
+  const off = (out, at) => { const d = [0, 1].map((i) => out.filter((p) => p.v).map((p) => Math.abs(p.v[i] - at[i]))); return { n: d.map((a) => a.filter((x) => x > 0.1).length), max: d.map((a) => Math.max(...a)) }; };
+  return { build, run, off, takt, O, V, ob, win, lim };
+})()"""
+
+
+def test_a_thing_the_camera_follows_is_composed_as_the_camera_is():
+    """2.25 (Shadow of the Beast III, KIT-GAP G25): the player the camera follows was drawn at the camera's time (lead) as
+    the mean of its own passes over objMean's 50 ms, the camera as the mean over camMean's 20: where the game held it at one
+    screen position and the pair's own world position had not moved (a start, a stop, the turn of a fall) the two means
+    parted for a view or two. objects[].withCamera: its place on the view is the mean of (its position - the frame's
+    camera) over the camera's own window at the camera's time - a mean of one value, so it stands to the last bit, with the
+    lead, steady or not. Measured on that game's page (60 Hz, 15 s of jumps a world): frames more than 0.1 px off 60 / 31 /
+    65 / 56 of 480 - 903 (up to 1.38 px) -> 0 in worlds 1 - 4, the player's step against its neighbours' at most 1.58 ->
+    0.29 px, the other things as before."""
+    r = js("(() => { const R = %s; const lead = R.run(R.build({ lead: 26 })), wc = R.run(R.build({ withCamera: true })), both = R.run(R.build({ withCamera: true, lead: 26, steady: true }));"
+           " const o3 = (h) => JSON.stringify([2, 3].map((id) => R.run(R.build(h), null, id).map((p) => p.w)));"
+           " return { lead: R.off(lead, [156, 120]), wc: R.off(wc, [156, 120]), both: R.off(both, [156, 120]), flags: [...new Set(wc.map((p) => p.flags.join()))], leadFlags: [...new Set(lead.map((p) => p.flags[2]))],"
+           " world: Math.max(...wc.map((p) => Math.abs(p.w[0] - p.cam[0] - p.v[0]) + Math.abs(p.w[1] - p.cam[1] - p.v[1]))), others: o3({ lead: 26 }) === o3({ withCamera: true }), ids: [...new Set(wc.map((p) => p.ids.join()))] }; })()" % WITHCAM)
+    assert min(r['lead']['n']) >= 2 and min(r['lead']['max']) > 0.5, r['lead']            # as it was: off on both axes at the starts and stops
+    assert r['wc'] == {'n': [0, 0], 'max': [0, 0]} and r['both'] == r['wc'], r            # with the camera: it stands, exactly
+    assert r['flags'] == ['true,true,true'] and r['leadFlags'] == [False] and r['world'] < 1e-9   # on the view by one rounding; its world position = the camera's + that
+    assert r['others'] and r['ids'] == ['2,1,3']                                          # nothing else moves, the order is the record's
+
+
+def test_with_the_camera_a_thing_is_at_the_cameras_time_and_window():
+    """2.25: a thing with the camera that moves on the screen is where it is at the CAMERA's time (the others are 26 ms
+    older here), as the mean over the camera's window - or, without camMean, the camera's pair and fraction. A walk of
+    1 px a frame on the screen is a ramp: both give its place at the camera's time (116 = 100 on the window + the margin)."""
+    r = js("(() => { const R = %s; const walk = (n, cx, cy) => [R.ob(1, cx + 100 + n, cy + 120, { withCamera: true })];"
+           " const at = (o) => R.run(R.build(walk), o, 1, 400, 1800).map((p, i) => p.v[0] - (116 + (400 + i * 1000 / 60 - 40) / 20));"
+           " const plain = R.run(R.build((n, cx, cy) => [R.ob(1, cx + 100 + n, cy + 120)]), { pairOlder: 2, jumpMax: 40 }, 1, 400, 1800).map((p, i) => p.v[0] - (116 + (400 + i * 1000 / 60 - 40) / 20));"
+           " const m = (a) => Math.max(...a.map(Math.abs)); return { mean: m(at(Object.assign({}, R.O, { camMean: { tau: 20 } }))), pair: m(at({ pairOlder: 2, jumpMax: 40 })), plain: [Math.min(...plain), Math.max(...plain)] }; })()" % WITHCAM)
+    assert r['mean'] < 1e-9 and r['pair'] < 1e-9, r                                       # the ramp at the camera's time, by the mean and by the pair
+    assert r['plain'][1] < -1                                                             # without the flag it is drawn 26 ms older: 1.3 px of its walk behind, and the camera's way more
+
+
+def test_with_the_camera_what_the_limits_take_goes_to_the_thing():
+    """2.25: the camera's mean carried past the newest frame is kept inside the limits (2.22), and fixedAxis puts the view
+    where it says. What that takes from the camera after the mean is given to the thing on the view, so it stays where it
+    is in the world: falling 5 px a frame with the camera onto the camera's lowest row it goes on by its own slope while
+    the view stands - as the game will show it in the next frame."""
+    r = js("""(() => { const win = { w: 288, h: 192, idx: new Uint8Array(288 * 192).fill(255), pal: new Uint8Array(96), palTop: 0 };
+        const mk = (ys, lim) => ys.map((y, i) => { const cam = [100 - (832 - y), y]; return { n: i + 1, t: 20 * i, cam, limits: lim, window: win, sprites: [],
+            objects: [{ id: 1, w: 2, h: 2, idx: new Uint8Array(4), x: cam[0] + 140, y: cam[1] + 100, withCamera: true }] }; });
+        const at = (frames, tv, o) => { const c = S.compose(frames, tv, { S: 1, extX: 0, extY: 0 }, Object.assign({ camMean: { tau: 40, step: 1 } }, o || {}), null), e = c.objs[0]; return [c.cam, [e.x, e.y], e.scr]; };
+        const ys = [812, 817, 822, 827, 832], a = mk(ys, { x0: 0, x1: 100, y0: 0, y1: 832 }), wide = mk(ys, { x0: 0, x1: 1000, y0: 0, y1: 2000 });
+        return { a: [60, 90, 120].map((t) => at(a, t)), wide: [60, 90, 120].map((t) => at(wide, t)), fixed: at(wide, 60, { fixedAxis: { axis: 'x', value: 50 } }) }; })()""")
+    assert r['a'][0] == [[95, 827], [235, 927], [140, 100]]                               # inside the frames: at its place on the screen
+    assert r['a'][1] == [[100, 832], [242.5, 934.5], [142.5, 102.5]] and r['a'][2] == [[100, 832], [250, 942], [150, 110]]   # the view stands at the limit, the thing goes on in the world
+    assert [x[2] for x in r['wide']] == [[140, 100]] * 3 and r['wide'][2][0] == [110, 842]   # no limit in the way: carried with the camera, standing on the screen
+    assert r['fixed'] == [[50, 827], [235, 927], [185, 100]]                              # a fixed axis: the view is put there, the thing stays in the world
+
+
+def test_with_the_camera_rows_blinks_jumps_and_the_order():
+    """2.25: the row of frames behind the mean is the thing's own - it ends where the thing jumps farther than jumpMax and
+    where its `run` changes, and a thing that blinks keeps it over the frames it is not drawn in (pairOlder). Which things
+    are drawn is said by the camera's newer frame, in its order; the parts of a group are one piece."""
+    r = js("(() => { const R = %s; const W = { withCamera: true };"
+           " const blink = R.run(R.build((n, cx, cy) => (n & 1 ? [] : [R.ob(1, cx + 140, cy + 120, W)])));"
+           " const jump = R.run(R.build((n, cx, cy) => [R.ob(1, cx + (n < 70 ? 140 : 40), cy + 120, W)]), null, 1, 1300, 1600).map((p) => p.v[0]);"
+           " const walk = (mark) => R.run(R.build((n, cx, cy) => [R.ob(1, cx + 100 + n, cy + 120, Object.assign({ run: mark && n >= 40 ? 1 : 0 }, W))]), null, 1, 700, 1000).map((p) => p.v[0]);"
+           " const late = R.run(R.build((n, cx, cy) => (n < 40 || n >= 80 ? [] : [R.ob(1, cx + 140, cy + 120, W)])), null, 1, 700, 1800);"
+           " const parts = R.run(R.build((n, cx, cy) => [R.ob(1, cx + 140, cy + 120, Object.assign({ group: 'p' }, W))].concat(n & 1 ? [R.ob(7, cx + 140, cy + 120, Object.assign({ group: 'p', oy: 4 }, W))] : [])), null, 7).filter((p) => p.v);"
+           " const a = walk(false), b = walk(true);"
+           " return { blink: [R.off(blink, [156, 120]), blink.every((p) => !!p.v === !(p.B & 1)), blink.filter((p) => p.v).length], jump: [...new Set(jump.map((x) => Math.round(x)))],"
+           " run: [a.filter((x, i) => Math.abs(x - b[i]) > 1e-9).length, a.length], late: [...new Set(late.map((p) => (p.v ? (p.B >= 40 && p.B < 80) : !(p.B >= 40 && p.B < 80)) + ':' + p.ids.join()))],"
+           " lateOff: R.off(late, [156, 120]), parts: [R.off(parts, [156, 120]), parts.length, [...new Set(parts.map((p) => p.flags.join()))]] }; })()" % WITHCAM)
+    assert r['blink'][0] == {'n': [0, 0], 'max': [0, 0]} and r['blink'][1] and r['blink'][2] > 40, r['blink']   # drawn when the camera's frame has it, and standing
+    assert r['jump'] == [156, 56]                                                         # a jump of 100 px: nothing in between
+    assert 0 < r['run'][0] < 6                                                            # the mark ends the row: the views around it differ, the rest is the same
+    assert sorted(r['late']) == ['true:2,1,3', 'true:2,3'] and r['lateOff'] == {'n': [0, 0], 'max': [0, 0]}   # there with the camera's frame, in its order, at its place from the first view
+    assert r['parts'][0] == {'n': [0, 0], 'max': [0, 0]} and r['parts'][1] > 40 and r['parts'][2] == ['true,true,true']   # a part every other frame: with the lead part

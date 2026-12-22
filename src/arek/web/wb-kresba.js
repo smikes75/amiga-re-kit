@@ -1,4 +1,4 @@
-// wb-kresba.js 1.4 (kit 1.23.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
+// wb-kresba.js 1.5 (kit 1.25.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
 // (amiga-re-kit, docs/WB-KRESBA.md; decision 2026-11-17: Enhanced = the exact translated logic + a renderer of its own; SWIV's web/sw_draw.js made general).
 // 1.1 (Turrican II KIT-GAP, kit 1.0.100): the view starts at c.cam (compose() gives the view's top-left; 1.0 took ext off it again,
 // so with margins the whole picture was ext px off - SWIV has none); the hardware sprites c.sprs are drawn as WBSCENE.reference
@@ -16,6 +16,9 @@
 // band shows other columns of the map there, not the ground with something over it). A layer's pixels come from its record's
 // picture (idx, w, h, origin, wrap - as wb-scene's back) or from game.layer; they take the palette of the SCREEN rows they land
 // on; its camera may be a fraction on both axes (blend: the whole-pixel copies weighted, summed before they go over what is under).
+// 1.5 (kit 1.25.0, wb-scene 2.25): a thing composed with the camera (objects[].withCamera) is drawn on the view at the place
+// compose() gives it, as a thing anchored on the screen is - and stays a thing of the world: the foreground still covers it
+// (game.behind), which a thing fixed on the screen is never asked.
 // 1.4 (kit 1.23.0, arek web fidelity): opt.stage(name) is called after every stage of the drawing - 'back' (colour 0 of the rows under
 // the layers), 'layer ID' after each layer, 'ground' (the terrain, the window layer and game.ground), 'objects', 'sprites', 'top'
 // (game.top) - and WBKRESBA.stages(ctx, w, h) is a recorder for it: it reads the canvas at every stage and keeps, for every pixel,
@@ -61,7 +64,7 @@
 // c.W x c.H game px from c.cam (compose() gives the view's top-left, the window at ext inside it); a camera fraction on x and y.
 'use strict';
 (function (root) {
-    const VERSION = '1.4';
+    const VERSION = '1.5';
     const fnv = (a) => { let h = 0x811c9dc5; for (let i = 0; i < a.length; i++) h = Math.imul(h ^ a[i], 16777619); return h >>> 0; };
     const usedOf = (pix) => { let u = 0; for (let i = 0; i < pix.length; i++) if (pix[i] !== 255) u |= 1 << (pix[i] & 31); return u >>> 0; };
     function create(doc) {
@@ -264,7 +267,7 @@
                 const px = gx * S, py = gy * S, dw = w * S, dh = h * S;
                 ctx.globalAlpha = a / 256;
                 const anchor = [gx - ox + vx, gy - oy + vy];
-                const masked = G.cover && G.behind && G.behind(ob) && !sy && Number.isInteger(S);
+                const masked = G.cover && G.behind && G.behind(ob) && (!sy || e.wcam) && Number.isInteger(S);   // 1.5: with the camera = still of the world
                 let done = false;
                 if (masked) {                                                  // behind the foreground: the object on its own layer, the cover cut out in the terrain's grid
                     const mx0 = Math.floor((px - tx0) / S + left), mx1 = Math.floor((px + dw - 1e-6 - tx0) / S + left), my0 = Math.floor((py - ty0) / S + top), my1 = Math.floor((py + dh - 1e-6 - ty0) / S + top);
