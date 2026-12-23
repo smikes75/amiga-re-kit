@@ -75,7 +75,7 @@ def test_version_and_files():
         pytest.skip('no node')
     r = subprocess.run([node, '-e', "const K = require(%s); console.log(JSON.stringify([K.VERSION, typeof K.create, K.usedOf(new Uint8Array([1, 255, 3]))]))"
                         % json.dumps(str(WEB / 'wb-kresba.js'))], capture_output=True, text=True, check=True)
-    assert json.loads(r.stdout) == ['1.5', 'function', 10] and 'wb-kresba.js' in web.FILES
+    assert json.loads(r.stdout) == ['1.6', 'function', 10] and 'wb-kresba.js' in web.FILES
 
 
 def test_kresba_is_the_reference_and_its_colours_cover_and_blend():
@@ -350,3 +350,80 @@ def test_layers_with_a_camera_of_their_own():
     assert out['view']['worst'] <= 2 and out['view']['mixed'] > 1000, out['view']
     h1, c0, h0, c31, none = out['holes']
     assert h1 == c0 and h0 == c31 and none is None, out['holes']
+
+
+PAGE16 = r"""
+(() => {
+  // 1.6 (Shadow of the Beast III, KIT-GAP G27): colours 5-11 are the world's (palWorld), the others the screen's. The ground (1-7, holes), a sky layer
+  // (16-23) and a floor that is part of the map (`ground`: 6-13, over, cut); between two frames, S = 2, every pixel by the rules
+  const W = 48, H = 32, CY = 100, S = 2, LO = 5, HI = 11;
+  const WC = (wy, i) => [(wy * 6) & 255, i * 9, wy < CY + 17 ? 20 : 220], SC = (sr, i) => [(sr * 7) & 255, i * 7, 120];
+  const inW = (i) => i >= LO && i <= HI;
+  const ground = (wx, wy) => (wx < 0 || wx >= W ? 255 : ((wx >> 2) + (wy >> 2)) % 3 === 0 ? 255 : 1 + ((wx * 7 + wy * 3) % 7));
+  const terrain = (wy, x0, w, out) => { for (let i = 0; i < w; i++) out[i] = ground(x0 + i, wy); return true; };
+  const sky = (x, y) => ((x + 2 * y) % 4 === 0 ? 255 : 16 + (((x >> 1) + y) & 7)), floor = (x, y) => ((x + y) % 5 === 0 ? 255 : 6 + (((x >> 1) + y) % 8));
+  const layer = (L, ly, x0, w, out) => { const f = L.id === 'sky' ? sky : floor; for (let i = 0; i < w; i++) out[i] = f(x0 + i, ly); return true; };
+  const obj = { id: 3, x: 9, w: 9, h: 9, idx: Uint8Array.from({ length: 81 }, (_, i) => (i % 7 === 0 ? 255 : 3 + (i % 11))) }, spr = Uint8Array.from({ length: 160 }, (_, i) => (i & 3 ? 4 + (i % 9) : 255));
+  const frame = (n, cy, layers) => { const pal = new Uint8Array(H * 128); for (let r = 0; r < H; r++) for (let i = 0; i < 32; i++) pal.set((inW(i) ? WC(cy + r, i) : SC(r, i)).concat(255), (r * 32 + i) * 4);
+    const idx = new Uint8Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const v = ground(x, cy + y); idx[y * W + x] = v === 255 ? 0 : v; }
+    return { n, t: n * 20, cam: [0, cy], limits: { x0: 0, x1: 0, y0: 0, y1: 1000 }, window: { w: W, h: H, idx, pal }, objects: layers ? [] : [Object.assign({ y: CY + 12 }, obj), Object.assign({}, obj, { id: 4, x: 25, y: CY + 6, w: 9, screen: false, ground: true })],
+      sprites: layers ? [] : [{ k: 0, h: 10, idx: spr, x: 34, y: 11 }],
+      layers: layers ? [{ id: 'sky', cam: [n, 0], band: [0, 24] }, { id: 'floor', cam: [2 * n, cy - 60], band: [24, 32], over: true, cut: true, ground: true }] : undefined }; };
+  const K = WBKRESBA.create(document), cv = document.createElement('canvas');
+  const draw = (c, game, opt) => { cv.width = c.W * S; cv.height = c.H * S; const g = cv.getContext('2d'); K.paint(g, c, S, game, Object.assign({ subpixel: false }, opt)); return g.getImageData(0, 0, cv.width, cv.height).data; };
+  const O = { palAnchor: 'screen', palWorld: [LO, HI] }, out = {};
+  const want = (c, camY, dx, dy, floorY) => { const wr = dy >> 1, wy = Math.floor((dy + camY * S) / S), col = (i) => (inW(i) ? WC(wy, i) : SC(wr, i));
+    let o = col(0); const a = c.layers[0], b = c.layers[1], gx = dx >> 1;
+    if (wr < 24) { const i = sky(Math.floor((dx + Math.round(a.cam[0] * S)) / S), wr); if (i !== 255) o = col(i); const v = ground(gx, wy); if (v !== 255) o = col(v); }
+    else { const i = floor(Math.floor((dx + Math.round(b.cam[0] * S)) / S), Math.floor((dy + Math.round(floorY * S)) / S)); if (i !== 255) o = col(i); }
+    return o; };
+  // 1. the layers, half way between two frames (the camera 3 px up: 1.5 px = 3 device px), the ground with its holes
+  const c1 = WBSCENE.compose([frame(0, CY + 6, 1), frame(1, CY + 3, 1), frame(2, CY, 1)], 30, { S, extX: 0, extY: 0 }, O, null), p1 = draw(c1, { terrain, layer });
+  let bad = 0, first = null, world = 0; for (let dy = 0; dy < H * S; dy++) for (let dx = 0; dx < W * S; dx++) { const w = want(c1, c1.cam[1], dx, dy, c1.layers[1].cam[1]), p = (dy * W * S + dx) * 4; if (w[2] !== 120) world++;
+    if (p1[p] !== w[0] || p1[p + 1] !== w[1] || p1[p + 2] !== w[2]) { bad++; if (!first) first = [dx, dy, Array.from(p1.slice(p, p + 3)), w]; } }
+  out.layers = { bad, first, world, cam: c1.cam[1], floor: c1.layers[1].cam[1], palScreen: c1.palScreen };
+  out.old = (() => { const c = WBSCENE.compose([frame(0, CY + 6, 1), frame(1, CY + 3, 1), frame(2, CY, 1)], 30, { S, extX: 0, extY: 0 }, { palAnchor: 'screen' }, null), px = draw(c, { terrain, layer }); let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] !== p1[i] || px[i + 1] !== p1[i + 1] || px[i + 2] !== p1[i + 2]) n++; return n; })();
+  // 2. a quarter of a game row further: the ground's and the floor's rows are the mean of their two whole-device-row copies, each copy with its own world rows
+  const c2 = Object.assign({}, c1, { cam: [0, c1.cam[1] + 0.25], layers: [c1.layers[0], Object.assign({}, c1.layers[1], { cam: [c1.layers[1].cam[0], c1.layers[1].cam[1] + 0.25] })] });
+  const p2 = draw(c2, { terrain, layer }); let worst = 0, mixed = 0;
+  const only = (c, camY, dx, dy, fy) => want(c, camY, dx, dy, fy), y0 = c1.cam[1], f0 = c1.layers[1].cam[1];
+  for (let dy = 0; dy < H * S; dy++) for (let dx = 0; dx < W * S; dx++) { const a = only(c1, y0, dx, dy, f0), b = only(c1, y0 + 0.5, dx, dy, f0 + 0.5), p = (dy * W * S + dx) * 4;
+    const hole = (dy >> 1) >= 24 && (a[1] === 0 || b[1] === 0); if (hole) continue; for (let i = 0; i < 3; i++) worst = Math.max(worst, Math.abs(p2[p + i] - (a[i] + b[i]) / 2)); if (a[0] !== b[0]) mixed++; }
+  out.frac = { worst, mixed };
+  // 3. objects and a sprite over a ground without layers: the reference, pixel for pixel - by the screen's rows and by the window's
+  const solid = { terrain: (wy, x0, w, o) => { for (let i = 0; i < w; i++) { const v = ground(x0 + i, wy); o[i] = v === 255 ? 0 : v; } return true; } };
+  const cmp = (o, t, win) => { const c = WBSCENE.compose([frame(0, CY + 6), frame(1, CY + 3), frame(2, CY)], t, { S, extX: 0, extY: 0 }, o, null), ref = WBSCENE.reference(c), px = draw(c, solid); let n = 0, m = 0;
+    for (let dy = 0; dy < H * S; dy++) { const wy = Math.floor((dy + c.cam[1] * S) / S); if (wy >= c.B.cam[1] + H) continue; for (let dx = 0; dx < W * S; dx++) { const p = (dy * W * S + dx) * 4; m++; if (px[p] !== ref[p] || px[p + 1] !== ref[p + 1] || px[p + 2] !== ref[p + 2]) n++; } } return [n, m, c.objs.length, c.sprs.length]; };
+  out.things = [cmp(O, 30), cmp(O, 40), cmp({ palWorld: [LO, HI] }, 30), cmp({ palAnchor: 'screen' }, 30)];
+  return out;
+})()
+"""
+
+
+def test_colours_that_go_with_the_world():
+    """1.6 (kit 1.26.0, Shadow of the Beast III's KIT-GAP G27): wb-scene 2.26's palWorld drawn from the game's state - the ground, the
+    layers (also one that is part of the map), the objects and the sprites: a colour of the range by the world row under the
+    device pixel, any other by its screen row; at a fraction of a device row each copy with its own world rows."""
+    pytest.importorskip('playwright')
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as pw:
+            b = pw.chromium.launch()
+            p = b.new_page()
+            errs = []
+            p.on('pageerror', lambda e: errs.append(str(e)))
+            p.set_content('<!doctype html><html><body></body></html>')
+            p.add_script_tag(path=str(WEB / 'wb-scene.js'))
+            p.add_script_tag(path=str(WEB / 'wb-kresba.js'))
+            out = p.evaluate(PAGE16)
+            b.close()
+    except Exception as e:
+        if 'Executable doesn' in str(e) or 'playwright install' in str(e):
+            pytest.skip('no chromium for playwright')
+        raise
+    assert not errs, errs
+    a = out['layers']
+    assert a['bad'] == 0 and a['world'] > 1500 and a['cam'] == 101.5 and a['palScreen'] == 0 and a['floor'] == 41.5, a
+    assert out['old'] > 500                                                              # with the whole palette on the screen's rows the ground near its switch differs
+    assert out['frac']['worst'] <= 2 and out['frac']['mixed'] > 1000, out['frac']
+    assert [t[0] for t in out['things']] == [0, 0, 0, 0] and all(t[1] > 5000 and t[2:] == [2, 1] for t in out['things']), out['things']

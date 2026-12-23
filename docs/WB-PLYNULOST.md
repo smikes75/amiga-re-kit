@@ -185,6 +185,14 @@ drawn (wb-scene: `ob.scr` + the view's camera on that axis), not its world posit
 a camera of another time there. `--samples FILE` judges
 samples made without a browser (`wb-pagesim.js`, G 2.16) with the same measure, without the keys and the sound.
 
+1.13 (kit 1.26.0, Shadow of the Beast III KIT-GAP G26): a step per nominal interval of the MARKS does not count the marks'
+own deviation - and does not see it on the screen either: a page that draws by marks 0.48 ms off moved its camera by
+1.57-1.77 px a display frame and was reported even. Every step is now also brought to one display frame by the count of
+display frames (`round(dt / nominal)`), and the run is judged on the basis on which its camera is more even (exact marks
+- headless, `wb-pagesim` - judge as before, to the last digit). The report gives the other basis when the two differ
+(`cam_jitter_marks` / `cam_jitter_frames`, `mark_dev_ms`) and a note when a page is even by the marks and over the limit
+per display frame; `--basis frames` judges on the display's frames alone, in a window (`--headed --channel chrome`).
+
 Alien Breed II's baseline (kit 0.8.1, level 1, enhanced 522 x 357, headless 60 Hz, engine in a thread / coroutine,
 Chromium / WebKit): 0 dropped frames and 0 % missing passes in all four; jitter 0.0001-0.0002 px (max 0.25);
 key -> camera 62 / 63 ms (thread), 96 / 97 ms (coroutine - over the limit); sound dropouts under 10 x 150 ms 0 / 0
@@ -225,6 +233,8 @@ gives `allow(n)`, the module gives the permits, the times and the pairs:
   inventory found the games running fixed 40-48 ms and nobody the adaptive latency; `latOMax` above `latO` turns the
   adaptation on: the longest of the last 16 drawing passes - the game's lead + 8 ms, up to latOMax, fed by
   `takt.pass(t)`; with wb-scene 1.7 `extrapolateObjects` the objects run one pass past the last one instead);
+- `create({ display: 'even' })` (1.9, kit 1.26.0): `view(ts)` takes its times from `takt.display(ts)`, the display's own
+  rhythm followed through the marks, not from the browser's mark itself; the default is the mark as before (2.27);
 - `takt.pass(t)` (1.2): a record of an older drawing pass after a newer one (once in ~1500 frames in a browser,
   Alien Breed II) is not taken - a small step back is ignored, a big one (over 1 s: a new level) starts the axis anew;
 - `takt.pair(list, t)`: the two frames around t and the fraction; without the next one the previous pair
@@ -1105,3 +1115,76 @@ before the pair to two after it):
 The other things' steps are as they were (95 % in world 1 0.242 -> 0.254 px, in world 4 0.097 -> 0.099, the run's own
 noise), `arek web smooth`'s count of the player standing 1 / 1 / 0 / 1 -> 0. `lead` is still the tool for a thing
 nearer to the keys that the camera does not follow (SWIV's helicopter).
+
+**2.27 (kit 1.26.0, Shadow of the Beast III): the display's rhythm, not the browser's mark (wb-takt 1.9).** The picture's
+time is the requestAnimationFrame mark less `latC`. The mark is the browser's estimate of the frame's time: Chrome in a
+window on a Mac (the built-in 60 Hz display, M5) gave marks 15.68-17.65 ms apart, deviation 0.48 ms, while Chromium's own
+trace showed the frames on the display 16.667 ms apart, deviation 0.001 ms (KIT-GAP G26). The display is even, only the
+mark is not - and the camera moved 1.57-1.77 px a display frame where the game moves 1.67. Headless Chromium gives exact
+marks, so nothing shows there; WebKit gives whole milliseconds.
+`WBTAKT.create({ display: 'even' })` follows the marks' rhythm: the period is the mean of 60 intervals (those within 20 % of
+their median), then every mark moves the time by whole periods, by 5 % of what the mark says otherwise, and the period by
+0.0006 of it. The time never goes back and is never further than min(4 ms, 0.4 period) from its mark; a mark beyond that is
+taken as it is. The game's clock (`tick`) stays on the mark: only the picture's time is evened, no game frame and no input
+moves. Exact marks give themselves, to the bit.
+**A variable-rate display has no rhythm to follow**, its marks are the truth. The first draft held the period there and made
+1 step in 20 wrong by over 3 ms. So a period is taken only when the two halves of the 60 intervals agree within 0.15 ms, and
+given up when the running mean of the intervals (a mark's own deviation cancels out in it) is over 0.3 ms off:
+
+| marks 0.48 ms off, 40 s | a step's error, median / 95 % / most: the marks | the first draft | `display: 'even'` |
+|---|---|---|---|
+| 60 Hz | 0.45 / 1.32 / 2.40 ms | 0.02 / 0.05 / 0.08 | 0.02 / 0.05 / 0.08 |
+| 120 Hz | 0.44 / 1.32 / 2.50 | 0.02 / 0.05 / 0.09 | 0.02 / 0.05 / 0.09 |
+| `switch` (60, 144, 50, 120 Hz) | 0.45 / 1.32 / 2.50 | 0.02 / 0.24 / 6.00 | 0.02 / 0.08 / 2.28 |
+| `hitch` (random delays) | 0.45 / 1.32 / 2.40 | 0.02 / 0.11 / 4.06 | 0.02 / 0.11 / 4.06 |
+| `vrr` (48-144 Hz) | 0.45 / 1.32 / 2.40 | 0.59 / 3.13 / 5.53 | 0.45 / 1.32 / 3.91 |
+
+Measured on a copy of the game's page (Chrome in a window, 60 Hz, 3 s of running to the right, the game's own tool; the
+ground's step per display frame):
+
+| world | by the marks | `display: 'even'` |
+|---|---|---|
+| 1 | 1.569-1.768 px, variation 3.1 % | 1.666-1.671, 0.1 % |
+| 2 | 1.572-1.766, 3.4 % | 1.665-1.671, 0.1 % |
+| 3 | 1.579-1.767, 3.0 % | 1.666-1.671, 0.1 % |
+| 4 | 1.569-1.770, 3.0 % | 1.665-1.671, 0.1 % |
+
+The page's own correction before the kit gives the same 0.1 %; key -> player 53 ms on average with and without. Not
+measured: a real 120 Hz display, a real variable-rate one, Safari in a window. The option is off by default; a page that
+turns it on needs no other change, and `wb-pagesim` 1.2 simulates such marks (`markDev`, `markRound`).
+
+**2.28 (kit 1.26.0, Shadow of the Beast III): where the game's screen is, and colours that go with the world (wb-scene 2.26,
+wb-kresba 1.6).** With `palAnchor: 'screen'` (2.3) the palette's rows and the layers' bands stand on the rows of the game's
+screen, and `c.palScreen` says where its row 0 is in the view. A jump showed two faults (KIT-GAP G27):
+- *the screen moved in the view.* `palScreen` was the camera of the PAIR less the view's camera. Under `camMean` that
+  difference also holds the smoothing: a camera that stands and starts to move 4 px a frame gave 1 or -1 for a view although
+  the view showed the screen in its place, a landing gave up to 6 - the sky's gradient jumped and an empty row showed
+  between two bands. It also held the frames in which the game's camera shoots past a limit the view stops at (the
+  landing: 1-5 rows for a view, a black strip over the horizon). Now it is what the view's margins make: per frame the
+  game's camera inside the limits less the view's, averaged as the camera is. Without margins it is 0, with margins it is
+  the margin (which shrinks at a level's edge); on a fixed axis it is the way of the game's camera from the fixed value;
+- *one anchor for the whole palette.* The game's Copper switches the colours 9-15 (the ground) on a row of the WORLD and the
+  others (the sky, the sprites) on rows of the screen. `palWorld: [9, 15]` (off by default) says which: a colour of that
+  range is looked up by the world row under the device pixel, whatever draws it there - the ground, a layer (also one that is
+  part of the map), a thing, a sprite - and the switch falls on a device row, not a game row. A row the newer frame's window
+  does not have comes from the newest frame before it that had it (within the frames the scene keeps and without a camera
+  jump between), else the nearest row. `c.palW = { lo, hi, top, rows, pal }` holds them. All three drawings do it: the
+  reference, the GPU (the rows lie under the window's in the palette texture; 0 pixels apart from the reference) and
+  wb-kresba (a palette per device row; at a fraction of a device row each of the two copies has its own world rows).
+
+Measured on a copy of the game's page (its own tool, headless Chromium at 60 Hz, 150 views of jumps on the spot in
+each run): the worst view, in game pixels that show in that view only and fit neither its neighbours' screen nor their ground;
+several runs give a range, as a run may or may not catch a landing:
+
+| world | kit 1.25.0 | the page's own correction | 1.26.0 with `palWorld: [9, 15]` |
+|---|---|---|---|
+| 1 | 35 | 0-22 | 0-71 |
+| 2 | 79 | 0-4 | 0-18 |
+| 3 | 830 | 15-83 | 10-117 |
+| 4 | 182 | 15-28 | 0-23 |
+
+What is left stands at the same places with the page's correction: the player's own picture at a landing (all values over 45) and leaves at
+the edge of the ground. One drawing took 5.3 ms against 4.8 in world 3 and 3.9 against 4.1 in world 4 (median, headless). The
+game's session then drew the same frames at the same times both ways, with its own correction and with `palWorld`: 0 pixels differ in 900
+views of worlds 1-5, on the spot and running (without `palWorld` 220 of 720 views of worlds 1-4 differ; world 5 does not switch these
+colours by rows, so there it only shows that the option does no harm).

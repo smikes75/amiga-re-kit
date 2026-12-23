@@ -7,6 +7,31 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.26.0 (2026-12-23)
+
+- wb-takt 1.9: `create({ display: 'even' })` - the picture's time on the display's own rhythm (Shadow of the Beast III's
+  KIT-GAP G26). A browser's requestAnimationFrame mark is an estimate: Chrome in a window on a Mac gives marks 15.7-17.7 ms
+  apart while its frames reach the display 16.667 ms apart, so a picture composed at "mark - latC" moved its camera 1.57-1.77
+  px a display frame where the game moves 1.67. `view(ts)` now can follow the marks' rhythm (the mean of 60 intervals, then 5 %
+  of what each mark says otherwise); the time never goes back and stays within 4 ms of the mark, exact marks give
+  themselves to the bit, and the game's clock (`tick`) stays on the mark. A display without a steady rate (variable refresh)
+  keeps its marks. Off by default: nothing changes in a page that does not ask for it.
+- websmooth 1.13: `arek web smooth` also gives a step per DISPLAY FRAME, which shows what the marks hide; the run is judged on the
+  basis on which its camera is more even, the report names the other when they differ, `--basis marks|frames` fixes it.
+- wb-pagesim 1.2: `markDev` / `markRound` - marks off their frames' times, as a browser in a window gives them.
+- Measured on a copy of the game's page (Chrome in a window, 60 Hz, worlds 1 - 4): the ground's step varies by 3.0-3.4 % ->
+  0.1 %, the same as the page's own correction; key -> player 53 ms on average both ways. On 40 s of simulated marks 0.48 ms
+  off, 95 % of the steps are within 0.05 ms at 60 and 120 Hz (1.32 by the marks), and as the marks give them on a variable
+  rate. Not measured: a real 120 Hz or variable-rate display, Safari in a window.
+- `smooth-demo.html?even=1`: the kit's synthetic page on the option.
+- wb-scene 2.26 (KIT-GAP G27): `palAnchor: 'screen'` no longer moves the game's screen in the view with the camera's smoothing or
+  when the game's camera shoots past a limit - the palette's rows and the layers' bands jumped by 1-6 rows for a view or two in a
+  jump. A page with `palAnchor: 'screen'` and `camMean` gets this without a change (Turrican II, Shadow of the Beast III).
+- wb-scene 2.26, wb-kresba 1.6: `palWorld: [lo, hi]` - the colours a game switches on rows of the world (the ground) while the rest of
+  the palette stands on the screen's rows; off by default (`docs/WB-PLYNULOST.md`, 2.28).
+- `scene-demo.html?palworld=1`: such a palette, for the GPU against the reference.
+- 3170 tests (16 new).
+
 ## 1.25.0 (2026-12-23)
 
 - wb-scene 2.25: `objects[].withCamera` - the thing the camera follows is composed as the camera is (Shadow of the

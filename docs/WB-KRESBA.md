@@ -169,6 +169,14 @@ wb-scene 2.25 composes the thing the camera follows (`objects[].withCamera`) on 
 thing its pair anchors on the screen, and `wcam`. `paint()` draws it there as before. One rule asked the anchor: a thing
 on the screen is not cut by the foreground (`behind` / `cover`) - a thing with the camera is of the world and still is.
 
+## 1.6 (kit 1.26.0): colours that go with the world
+
+wb-scene 2.26's `palWorld` (`c.palW`): a colour of the range takes the palette of the world row under the device row, any other
+that of its screen (or window) row - for the ground, the layers, the objects, their extras and the sprites. The drawer makes
+one palette per device row of the view (rows with the same pair share one) and hands it to the same code; at a fraction of
+a device row the ground and a layer with `ground` are two copies, each with its own world rows. A thing that uses no colour of
+the range is drawn as before, from the same cached images. A page needs no palette of its own between the stages.
+
 ## Checks
 
 - `tests/test_wb_kresba.py`: at a whole camera, alpha 1 and whole device pixels the drawing is wb-scene's reference
@@ -181,6 +189,8 @@ on the screen is not cut by the foreground (`behind` / `cover`) - a thing with t
   mean of the whole-pixel pictures (within 2 of 255). `tests/test_wb_scene.py`: the layers' cameras (the short way round,
   a jump, a layer the older frame lacks, the margins).
 - 1.5: a thing composed with the camera is the reference's picture and is cut by the foreground; one on the screen by its pair is not.
+- 1.6: `test_colours_that_go_with_the_world` - a ground with holes, a sky layer and a floor that is part of the map between two frames, every
+  pixel by the rules, a quarter of a game row further as the mean of the two copies; objects and a sprite against the reference.
 - `tests/test_web_fidelity.py` (1.4): the stages in order, the stage of an object's, a sprite's, the ground's and
   `game.top`'s pixel, the count of every stage's pixels, the recorder's picture = the canvas = wb-scene's still picture.
 - SWIV (kit session, its page read-only): every 10th paint of its `sw_draw.js` painted again by `wb-kresba.js` with an

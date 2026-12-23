@@ -45,17 +45,18 @@ def test_the_wait_for_a_calm_machine_ends():
 
 
 def test_a_browser_test_that_measures_through_a_helper_gets_the_second_try():
-    """1.20.1: test_web_smooth.py's browser tests measure through the module's helper `_run`; the four whose own source
+    """1.20.1: test_web_smooth.py's browser tests measure through the module's helper `_run`; those whose own source
     and name say neither `websmooth`, `smooth` nor `latency` had no second try on a loaded machine. (This test's own
     name avoids those words: it measures nothing.)"""
     import test_web_smooth as m
     tests = {n: inspect.getsource(f) for n, f in vars(m).items() if n.startswith('test_') and callable(f)}
     in_browser = sorted(n for n, src in tests.items() if 'playwright' in src)
-    assert len(in_browser) == 6
+    assert len(in_browser) == 7
     for n in in_browser:
         assert conftest.marks_of(tests[n], n, m.__name__) == (True, True), n
     without_the_module = [n for n in in_browser if not conftest.marks_of(tests[n], n)[1]]
     assert without_the_module == ['test_keys_on_the_player_in_the_browser', 'test_measure_the_synthetic_page_in_chromium',
-                                  'test_measure_the_synthetic_page_without_interpolation', 'test_messages_mode_runs_dry_under_stalls']
+                                  'test_measure_the_synthetic_page_without_interpolation', 'test_messages_mode_runs_dry_under_stalls',
+                                  'test_the_displays_rhythm_on_the_page']
     assert conftest.marks_of("pytest.importorskip('playwright')", 'test_the_page_loads', 'test_web_test') == (True, False)
     assert conftest.marks_of('x = 1', 'test_adf_info', 'test_adf') == (False, False)

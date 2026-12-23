@@ -42,7 +42,7 @@ def run_js(body):
 
 def test_files_and_versions():
     assert 'wb-pagesim.js' in web.FILES
-    assert run_js('[P.VERSION, T.VERSION]') == ['1.1', '1.8']
+    assert run_js('[P.VERSION, T.VERSION]') == ['1.2', '1.9']
 
 
 def test_the_clock_measures_how_late_a_frame_came():
@@ -136,3 +136,33 @@ def test_a_paused_game_stops_the_objects_at_its_last_pass():
     for k in ('on', 'onExt'):
         assert r[k]['fin'] == last and r[k]['max'] == last and r[k]['back'] == 0 and r[k]['moving'] > 400, (k, r[k])
     assert r['off']['max'] - r['off']['fin'] > 4 and r['off']['back'] >= 1, r['off']
+
+
+# a camera that scrolls 5 px a game frame (4.17 px a display frame at 60 Hz) and an object 2 px a frame slower than the world
+SCROLL = """const lim2 = { x0: 0, x1: 100000, y0: 0, y1: 0 };
+const scroll = (n, takt) => { const t = takt.stamp(n + 1); takt.pass(t);
+  return { n, t, cam: [5 * n, 0], limits: lim2, window: win, objects: [{ id: 1, x: 3 * n + 300, y: 50, w: 1, h: 1, idx: new Uint8Array(1) }] }; };
+const page = (o, takt) => P.run(Object.assign({ WBTAKT: T, WBSCENE: S, from: 0, count: 1500, feed: scroll, hz: 60, engine: 5,
+  takt: Object.assign({ fps: 50, latC: 40, latO: 66 }, takt), scene: { jumpMax: 40, extrapolateObjects: 1, camMean: { tau: 20 } }, view: { W: 320, H: 200, S: 3 } }, o));
+"""
+
+
+def test_marks_that_jitter_and_the_displays_rhythm():
+    """wb-pagesim 1.2 + wb-takt 1.9 + websmooth 1.13 (kit 1.26.0, Shadow of the Beast III's KIT-GAP G26): markDev gives the page
+    marks 0.45 ms off its display frames' times (Chrome in a window on a Mac), markRound whole milliseconds (WebKit). A page
+    on wb-takt's default draws by the marks: even by them, and per display frame its camera steps 3.7-4.7 px where the game
+    moves 4.17 - a jitter over the limit, which the report names. With display: 'even' the camera is even per display frame
+    (under 0.01 px) and that is the basis it is judged on. Exact marks: the option changes nothing, to the bit."""
+    r = run_js("(() => { %s const E = { display: 'even' }; const a = page({}), b = page({}, E); return { same: JSON.stringify(a.samples) === JSON.stringify(b.samples), v: [P.VERSION, T.VERSION],"
+               " dev: page({ markDev: 0.45 }).samples, devE: page({ markDev: 0.45 }, E).samples, whole: page({ markRound: 1 }).samples, wholeE: page({ markRound: 1 }, E).samples, exact: a.samples }; })()" % SCROLL)
+    assert r['same'] and r['v'] == ['1.2', '1.9']
+    j = {k: websmooth.judge_samples({'samples': r[k], 'scale': 3}) for k in ('dev', 'devE', 'whole', 'wholeE', 'exact')}
+    assert j['exact']['basis'] == 'marks' and j['exact']['cam_jitter'] < 0.001 and j['exact']['cam_jitter_frames'] < 0.001 and j['exact']['mark_dev_ms'] == 0
+    for k in ('dev', 'whole'):
+        assert j[k]['passed'] and j[k]['basis'] == 'marks' and j[k]['cam_jitter'] < 0.001 and j[k]['cam_jitter_frames'] > 0.05, (k, j[k])
+        assert j[k]['notes'] and 'per display frame' in j[k]['notes'][0]
+        assert not websmooth.judge_samples({'samples': r[k], 'scale': 3}, basis='frames')['passed']
+    for k in ('devE', 'wholeE'):
+        assert j[k]['passed'] and j[k]['basis'] == 'frames' and j[k]['cam_jitter'] < 0.01 and j[k]['cam_jitter_marks'] > 0.05 and 'notes' not in j[k], (k, j[k])
+        assert j[k]['obj_jitter'] < 0.05 and j[k]['missing_pct'] == 0
+    assert 0.5 < j['dev']['mark_dev_ms'] < 0.8 and 0.4 < j['whole']['mark_dev_ms'] < 0.55

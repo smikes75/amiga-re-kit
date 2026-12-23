@@ -879,7 +879,7 @@ def cmd_web(a):
             res = {}
             for f in a.samples:
                 with open(f) as fh:
-                    res[f] = websmooth.judge_samples(json.load(fh), axis=a.axis, interp=False if a.no_interp else None)
+                    res[f] = websmooth.judge_samples(json.load(fh), axis=a.axis, interp=False if a.no_interp else None, basis=a.basis)
                 if not a.json:
                     print(websmooth.format_samples(f, res[f]))
             if a.json:
@@ -890,7 +890,7 @@ def cmd_web(a):
         browsers = websmooth.BROWSERS if a.browser == 'all' else (a.browser,)
         res = websmooth.run(a.target, 30.0 if a.seconds is None else a.seconds, browsers, a.stalls, a.stall_ms, log=(lambda *x: None) if a.json else print, gpu=a.gpu,
                             interp=False if a.no_interp else None, axis=a.axis, keys_move=a.keys_move, game_latency=a.game_latency,
-                            headed=a.headed, channel=a.channel, init=(open(a.init[1:]).read() if a.init and a.init.startswith('@') else a.init))
+                            headed=a.headed, channel=a.channel, init=(open(a.init[1:]).read() if a.init and a.init.startswith('@') else a.init), basis=a.basis)
         if a.json:
             print(json.dumps(res, indent=1))
         return 0 if all(r.get('passed') for r in res.values() if 'error' not in r) and any('error' not in r for r in res.values()) else 1
@@ -1637,6 +1637,8 @@ def build_parser():
     s.add_argument('--seed', type=int, default=1, help='fidelity: the seed of the schedules vrr and hitch (default 1)')
     s.add_argument('--skip', type=int, default=0, metavar='N', help='fidelity: game frames played before every measure - past a title or a loading (default 0)')
     s.add_argument('--axis', choices=['x', 'y'], help='smooth: the camera axis that is judged (default: the page\'s WBLONGRUN.axis, else x)')
+    s.add_argument('--basis', choices=['marks', 'frames'], help="smooth: how a step is brought to one display frame - marks: by the browser's "
+                   "requestAnimationFrame marks, frames: by the count of display frames (default: the one on which the camera is more even, both reported)")
     s.add_argument('--keys-move', choices=['camera', 'player'], help='smooth: what the keys move - player: key latency judged on player() '
                    '(default: the page\'s WBLONGRUN.keysMove, else camera)')
     s.add_argument('--game-latency', type=float, metavar='MS', help="smooth: the original's own key -> screen delay (the median over its "

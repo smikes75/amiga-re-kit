@@ -1,5 +1,6 @@
 """`arek web smooth` (the canon's module F): the analysis of sampled frames, the verdict against the limits, and the
 measurement on the kit's synthetic page in Chromium (playwright, when installed)."""
+import json
 import os
 import threading
 
@@ -317,3 +318,86 @@ def test_the_pages_own_drawing_time_is_reported():
     assert websmooth.analyse(_samples())['draw_ms'] is None
     r.update({'passed': True, 'fails': [], 'latency_ms': None, 'latency_all': [], 'audio': None})
     assert 'drawing 0.5 / 9.5 / 9.5 ms' in websmooth.format_result('chromium', r)
+
+
+def _marks(n, hz=60.0, dev=0.0, seed=5, whole=0.0):
+    """Marks of a browser: display frames 1000 / hz apart, every mark its frame's time + a normal deviation, rounded."""
+    import random
+    r = random.Random(seed)
+    out = [1000 + i * 1000.0 / hz + (r.gauss(0, dev) if dev else 0.0) for i in range(n)]
+    return [round(m / whole) * whole for m in out] if whole else out
+
+
+def test_a_step_per_display_frame_beside_the_step_per_mark():
+    """websmooth 1.13 (kit 1.26.0, Shadow of the Beast III's KIT-GAP G26): the marks are not the display. A page that
+    draws by the marks (camera = speed x mark) is even by the marks and uneven per display frame; a page on the
+    display's rhythm (camera = speed x the frame's own time) the other way round. Each is judged on its better basis and
+    carries both numbers; exact marks give the marks' basis and the numbers of 1.12; a fixed basis judges on it."""
+    P, v = 1000 / 60, 0.25                                            # 0.25 px a ms: 4.17 px a display frame
+    marks = _marks(600, dev=0.45)
+    by_marks = [[m, [v * (m - 1000), 0], None, 0, 1] for m in marks]
+    by_frames = [[m, [v * i * P, 0], None, 0, 1] for i, m in enumerate(marks)]
+    a, b = websmooth.analyse(by_marks), websmooth.analyse(by_frames)
+    assert a['basis'] == 'marks' and a['cam_jitter'] < 0.001 and a['cam_jitter'] == a['cam_jitter_marks'] and a['cam_jitter_frames'] > 0.1
+    assert b['basis'] == 'frames' and b['cam_jitter'] < 0.001 and b['cam_jitter'] == b['cam_jitter_frames'] and b['cam_jitter_marks'] > 0.1
+    assert 0.5 < a['mark_dev_ms'] < 0.8 and a['mark_dev_ms'] == b['mark_dev_ms']          # the intervals: two marks' deviations
+    assert a['cam_jitter_max_frames'] > 0.3 and b['cam_jitter_max'] == b['cam_jitter_max_frames'] < 0.001
+    assert websmooth.verdict(dict(a, interp=True), keys=False)[0] and websmooth.verdict(dict(b, interp=True), keys=False)[0]
+    fa, fb = websmooth.analyse(by_marks, basis='frames'), websmooth.analyse(by_frames, basis='marks')
+    assert fa['basis'] == 'frames' and fa['cam_jitter'] == a['cam_jitter_frames'] and fb['basis'] == 'marks' and fb['cam_jitter'] == b['cam_jitter_marks']
+    ok, fails = websmooth.verdict(dict(fa, interp=True), keys=False)
+    assert not ok and fails[0].startswith('camera jitter')
+    # the note: even by the marks, over the limit per display frame - and none the other way round or with exact marks
+    assert 'per display frame' in websmooth.basis_notes(a)[0] and "display: 'even'" in websmooth.basis_notes(a)[0]
+    assert websmooth.basis_notes(b) == [] and websmooth.basis_notes(fa) == []
+    exact = [[1000 + i * P, [v * i * P, 0], None, 0, 1] for i in range(600)]
+    e = websmooth.analyse(exact)
+    assert e['basis'] == 'marks' and e['cam_jitter'] == e['cam_jitter_marks'] and e['cam_jitter_frames'] < 1e-6 and e['mark_dev_ms'] == 0 and websmooth.basis_notes(e) == []
+    # whole milliseconds (WebKit): 16, 17, 17 - the same two pages
+    wm = _marks(600, whole=1.0)
+    w1 = websmooth.analyse([[m, [v * (m - 1000), 0], None, 0, 1] for m in wm])
+    w2 = websmooth.analyse([[m, [v * i * P, 0], None, 0, 1] for i, m in enumerate(wm)])
+    assert w1['basis'] == 'marks' and w1['cam_jitter_frames'] > 0.05 and w2['basis'] == 'frames' and w2['cam_jitter'] < 0.001
+
+
+def test_per_display_frame_a_dropped_frame_counts_for_two_and_objects_follow_the_basis():
+    """Two display frames between two samples: the step is two frames' worth on both bases. The objects, the holds and the
+    back steps are judged on the basis the camera chose; a run whose camera stands chooses by its objects."""
+    P, v = 1000 / 60, 0.25
+    marks = _marks(600, dev=0.45)
+    keep = [i for i in range(600) if i % 97 != 50]                    # every 97th display frame dropped
+    s = [[marks[i], [v * i * P, 0], [[1, v * i * P + 100 + 0.12 * i * P, 50]], 0, 1] for i in keep]   # an object 2 px a frame on the screen
+    r = websmooth.analyse(s)
+    assert r['basis'] == 'frames' and r['dropped'] == 6 and r['cam_jitter'] < 0.001 and r['obj_jitter'] < 0.001 and r['obj_jitter'] == r['obj_jitter_frames']
+    assert r['obj_jitter_marks'] > 0.03 and r['cam_jitter_marks'] > 0.1
+    still = [[marks[i], [0, 0], [[1, 100 + 0.12 * i * P, 50]], 0, 1] for i in range(600)]
+    q = websmooth.analyse(still)
+    assert q['cam_moving'] == 0 and q['basis'] == 'frames' and q['obj_jitter'] < 0.001 and q['obj_jitter_marks'] > 0.03
+
+
+def test_report_and_cli_name_the_basis(tmp_path, capsys):
+    """The report shows the other basis when the two differ, and the note; --basis fixes it (also for --samples)."""
+    P, v = 1000 / 60, 0.25
+    marks = _marks(600, dev=0.45)
+    f = tmp_path / 'm.json'
+    f.write_text(json.dumps({'samples': [[m, [v * (m - 1000), 0], None, 0, 1] for m in marks]}))
+    assert cli.main(['web', 'smooth', '--samples', str(f)]) == 0
+    out = capsys.readouterr().out
+    assert 'PASSED' in out and 'by the marks' in out and 'per display frame 0.' in out and "display: 'even'" in out
+    assert cli.main(['web', 'smooth', '--samples', str(f), '--basis', 'frames']) == 1
+    out = capsys.readouterr().out
+    assert 'FAILED' in out and 'camera jitter' in out and 'per display frame' in out
+    g = tmp_path / 'e.json'
+    g.write_text(json.dumps({'samples': [[1000 + i * P, [v * i * P, 0], None, 0, 1] for i in range(600)]}))
+    assert cli.main(['web', 'smooth', '--samples', str(g)]) == 0
+    out = capsys.readouterr().out
+    assert 'by the marks' not in out and 'per display frame' not in out          # exact marks: the line of 1.12
+
+
+def test_the_displays_rhythm_on_the_page():
+    """smooth-demo.html?even=1: wb-takt 1.9's display: 'even' on a page in a browser - every limit met, as without it."""
+    pytest.importorskip('playwright')
+    r = _run(True, page='smooth-demo.html?even=1', seconds=3, stalls=2, stall_ms=100)
+    assert 'error' not in r, r
+    assert r['passed'], r['fails']
+    assert r['basis'] in ('marks', 'frames') and r['cam_jitter'] < 0.05 and 'mark_dev_ms' in r

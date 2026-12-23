@@ -1,4 +1,4 @@
-// wb-scene.js 2.25 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
+// wb-scene.js 2.26 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
 // after Superfrog's switch - KIT-GAPS 40-43: screen-fixed sprites, the means over the interpolated camera, a layer of
 // drawings without identity, a guard for a pass that never changes, one timebase; 1.2 kit 0.9.2 - KIT-GAPS 44-46: no
 // interpolation across a jump, sprites[].id, camMean for both axes; 1.3 kit 0.9.3 - objects[].ox/oy, the drawing's offset
@@ -59,6 +59,9 @@
 // -2..+1 rows against the HUD as the view's camera moved against the window and the HUD shimmered): band row - the window's top
 // in the band (palScreen when given, else extY), clamped to the palette's rows - on both paths. The ground and everything
 // that moves with it keep the world row's palette.
+// 2.26 kit 1.26.0 - palWorld and the screen's place in the view (Shadow of the Beast III, KIT-GAP G27): c.palScreen is where the view's
+// margins put the game's screen, no longer moved by the camera's smoothing or by a game's camera past a limit; palWorld [lo, hi]
+// (c.palW) looks a range of colours up by the world's row, on both paths; docs/WB-PLYNULOST.md 2.28;
 // 2.25 kit 1.25.0 - objects[].withCamera (Shadow of the Beast III, KIT-GAP G25): the thing the camera follows is composed as the
 // camera is. The player was drawn at the camera's time (lead) but as the mean of its own passes over objMean's window, the camera
 // as the mean over camMean's: where the game held it at one screen position and the pair's own world position had not moved yet
@@ -217,6 +220,9 @@
 // 2.4: the anchor is decided per pair and axis for objects and sprites alike - the same world position in both frames =
 // with the ground, the same screen position = on the screen (steady forces the screen; under subpixel the objects go into
 // the shifted picture by steady as in 1.6, the sprites by the pair);
+// palWorld [lo, hi] (2.26, off unless set): these colours are switched by the game on rows of the WORLD (the ground) while the rest
+// of the palette stands on the rows palAnchor says; looked up by the world row under the device pixel, for whatever is drawn in
+// them, on both paths and in wb-kresba (c.palW; docs/WB-PLYNULOST.md 2.28).
 // palAnchor (2.3): 'window' (default) - a window row's palette row moves with frame B's picture; 'screen' - the palette
 // rows stay on the screen rows of the game's camera between the frames (a copper gradient fixed to the screen).
 // objMean { tau, step, shape } (2.14, off unless set): every object's world position as the mean over its own passes within
@@ -242,7 +248,7 @@
 // Pure functions (Node too): lerp, clampCam, windowMean, pairById, fnv1a, x17, reference. No game data.
 'use strict';
 const WBSCENE = (() => {
-    const VERSION = '2.25';
+    const VERSION = '2.26';
     const OWNERS = ['none', 'window', 'map', 'back', 'or', 'over', 'objects', 'sprites'];   // 2.24: reference()'s owner map
     const lerp = (a, b, f) => a + (b - a) * f;
 
@@ -489,10 +495,44 @@ const WBSCENE = (() => {
             return { s: pr.to, x: from ? lerp(from[0], tw[0], pr.f) : tw[0], y: from ? lerp(from[1], tw[1], pr.f) : tw[1], sx, sy };
         });
         const sub = subOf(vcam, view.S || 1, o);
+        // 2.26 (Shadow of the Beast III, KIT-GAP G27): the game's screen row 0 in the view = where the view's MARGINS put it: per frame the
+        // game's camera inside the limits less the view's (at a level's edge the view cannot go further and the margin shrinks), averaged
+        // as the camera is. Up to 2.25 it was the pair's camera less the view's, and held two things that are no place of the screen:
+        // the camera's smoothing (a jump of 4-5 px a frame against its mean) and the frames in which the game's camera shoots past a
+        // limit the view stops at (a landing) - the palette's rows and the layers' bands moved by 1-6 rows for a view or two.
+        // A fixed axis: the way of the game's camera from the fixed value, as before
+        const offY = o.fixedAxis && o.fixedAxis.axis === 'y' ? (fr) => viewCam(fr)[1] - o.fixedAxis.value : (fr) => { const v = viewCam(fr); return clampCam(v[0], v[1], fr.limits, fr.window, { x: 0, y: 0 })[1] - clampedOf(fr, 1); };
+        const cmY = o.camMean && o.camMean.tau > 0 ? windowMean(camRun, tv, o.camMean.tau, offY, { shape: o.camMean.shape || 'box', step: o.camMean.step }) : null;
+        const screenAt = cmY === null ? lerp(offY(A), offY(B), f) : cmY;
         return { A, B, f, OA, OB, of, cam: vcam, spriteCam, gcam, win, winAt: winOrigin(B), winRows: winRowsOf(B.window), map: B.map || null, limits: lim, objs, sprs, hud: B.hud || null, back: backOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped, vcam),
                  layers: layersOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped, vcam),   // 2.20
                  W: win.w + 2 * ext.x, H: win.h + 2 * ext.y, S: view.S || 1, ext, fixed: o.fixedAxis || null, n: B.n, sub,
-                 palScreen: o.palAnchor === 'screen' ? Math.round(gcam[1] - vcam[1]) : null };   // 2.3 (KIT-GAP 27): the band row of the game's screen row 0
+                 palScreen: o.palAnchor === 'screen' ? Math.round(screenAt) : null,   // 2.3 (KIT-GAP 27): the band row of the game's screen row 0
+                 palW: o.palWorld ? worldPal(camRun, B, o.palWorld, Math.floor(vcam[1]) - 1, win.h + 2 * ext.y + 3) : null };   // 2.26
+    }
+    /** 2.26: the palette rows of the colours lo .. hi by WORLD row, top .. top + rows - 1: from frame B where its palette has the row,
+     *  else from the nearest frame before it that had it, else after it (the run without a camera jump), else B's nearest row.
+     *  { lo, hi, top, rows, pal }: RGBA of 32 colours a row; only lo .. hi are filled. */
+    function worldPal(run, B, range, top, rows) {
+        const lo = Math.max(0, range[0] | 0), hi = Math.min(31, range[1] | 0), pal = new Uint8Array(rows * 128), at = run.indexOf(B);
+        const order = [B]; for (let i = at - 1; i >= 0; i--) order.push(run[i]); if (at >= 0) for (let i = at + 1; i < run.length; i++) order.push(run[i]);
+        const palRows = (w) => (w.palTop == null ? w.h : Math.max(1, (w.pal.length / 128) | 0));
+        for (let y = 0; y < rows; y++) {
+            let fr = null, r = 0;
+            for (const q of order) { r = top + y - q.cam[1] + (q.window.palTop | 0); if (r >= 0 && r < palRows(q.window)) { fr = q; break; } }
+            if (!fr) { fr = B; r = Math.min(Math.max(top + y - B.cam[1] + (B.window.palTop | 0), 0), palRows(B.window) - 1); }
+            pal.set(fr.window.pal.subarray(r * 128 + lo * 4, r * 128 + hi * 4 + 4), y * 128 + lo * 4);
+        }
+        return { lo, hi, top, rows, pal };
+    }
+    /** 2.26: { pal, wcol, wrow }: the window's palette with the world's rows (c.palW) under it (as the GPU's palette texture); wcol[idx] = 1 for a
+     *  colour that goes with the world, wrow[dy] = its row in pal on device row dy. Tables, one path: a choice of functions per pixel
+     *  made the whole reference a half slower also without palWorld. */
+    function colours(c, Hd, gameY) {
+        const w = c.palW, wcol = new Uint8Array(256), wrow = new Int32Array(Hd); if (!w) return { pal: c.win.pal, wcol, wrow };
+        const n = c.win.pal.length >> 7, pal = new Uint8Array((n + w.rows) * 128); pal.set(c.win.pal.subarray(0, n * 128)); pal.set(w.pal, n * 128);
+        wcol.fill(1, w.lo, w.hi + 1); for (let y = 0; y < Hd; y++) wrow[y] = n + Math.min(Math.max(gameY(y) - w.top, 0), w.rows - 1);
+        return { pal, wcol, wrow };
     }
     /** 2.5 (Xenon 2 KIT-GAP 8): the back layer's camera at display time - between the frames as the window's (the same pair
      *  and fraction, or camMean's window), on a wrapped axis the short way round, less the view's margins - and in whole
@@ -713,9 +753,10 @@ const WBSCENE = (() => {
         const palTop = win.palTop | 0, palRows = win.palTop == null ? win.h : Math.max(1, (win.pal.length / 128) | 0);   // 2.2 (KIT-GAP 24): the margins' own rows
         const scr = c.palScreen == null ? null : c.palScreen;                      // 2.3 (KIT-GAP 27): the band row minus the screen's offset
         const palRow = (wy, dy) => Math.min(Math.max((scr === null ? wy - winY : Math.floor(dy * bandH / bandHd) - scr) + palTop, 0), palRows - 1);
-        const put = (dx, dy, idx, row) => { const p = (dy * Wd + dx) * 4, q = (row * 32 + idx) * 4; out[p] = win.pal[q]; out[p + 1] = win.pal[q + 1]; out[p + 2] = win.pal[q + 2]; out[p + 3] = 255; if (mark) mark(dy * Wd + dx); };
-        const mix = (dx, dy, idx, row, a) => { const p = (dy * Wd + dx) * 4, q = (row * 32 + idx) * 4;   // 2.8: (below * (256 - a) + colour * a + 128) >> 8
-            for (let k = 0; k < 3; k++) out[p + k] = (out[p + k] * (256 - a) + win.pal[q + k] * a + 128) >> 8; out[p + 3] = 255; if (mark) mark(dy * Wd + dx); };
+        const { pal, wcol, wrow } = colours(c, Hd, gameY);                                                 // 2.26
+        const put = (dx, dy, idx, row) => { const p = (dy * Wd + dx) * 4, q = ((wcol[idx] === 0 ? row : wrow[dy]) * 32 + idx) * 4; out[p] = pal[q]; out[p + 1] = pal[q + 1]; out[p + 2] = pal[q + 2]; out[p + 3] = 255; if (mark) mark(dy * Wd + dx); };
+        const mix = (dx, dy, idx, row, a) => { const p = (dy * Wd + dx) * 4, q = ((wcol[idx] === 0 ? row : wrow[dy]) * 32 + idx) * 4;   // 2.8: (below * (256 - a) + colour * a + 128) >> 8
+            for (let k = 0; k < 3; k++) out[p + k] = (out[p + k] * (256 - a) + pal[q + k] * a + 128) >> 8; out[p + 3] = 255; if (mark) mark(dy * Wd + dx); };
         const scrOff = scr !== null ? scr : (c.ext ? c.ext.y : 0) | 0;               // 2.19 (SWIV): the window's top in band rows, for things fixed on the screen
         const screenRow = (dy) => Math.min(Math.max(Math.floor(dy * bandH / bandHd) - scrOff + palTop, 0), palRows - 1);
         return (idx, w, h, x, y, sx, sy, dev, a, qs, onScreen) => {                  // 1.8: the quad round(w * S) x round(h * S); its device pixel (i, j) shows image pixel (i * w) div qw
@@ -803,7 +844,8 @@ const WBSCENE = (() => {
         const palTop = win.palTop | 0, palRows = win.palTop == null ? win.h : Math.max(1, (win.pal.length / 128) | 0);   // 2.2 (KIT-GAP 24): the margins' own rows
         const scr = c.palScreen == null ? null : c.palScreen;                      // 2.3 (KIT-GAP 27): the band row minus the screen's offset
         const palRow = (wy, dy) => Math.min(Math.max((scr === null ? wy - winY : Math.floor(dy * bandH / bandHd) - scr) + palTop, 0), palRows - 1);
-        const put = (dx, dy, idx, row) => { const p = (dy * Wd + dx) * 4, q = (row * 32 + idx) * 4; out[p] = win.pal[q]; out[p + 1] = win.pal[q + 1]; out[p + 2] = win.pal[q + 2]; out[p + 3] = 255; };
+        const { pal, wcol, wrow } = colours(c, Hd, gameY);                                                 // 2.26
+        const put = (dx, dy, idx, row) => { const p = (dy * Wd + dx) * 4, q = ((wcol[idx] === 0 ? row : wrow[dy]) * 32 + idx) * 4; out[p] = pal[q]; out[p + 1] = pal[q + 1]; out[p + 2] = pal[q + 2]; out[p + 3] = 255; };
         for (let dy = 0; dy < Hd; dy++) for (let dx = 0; dx < Wd; dx++) {
             const wx = gameX(dx), wy = gameY(dy);
             let idx = -1, src = 0;                                                  // 2.24: src = the OWNERS index of what gave the pixel
@@ -840,8 +882,13 @@ const WBSCENE = (() => {
     int fdiv(int a, int b) { int q = a / b; return (a % b != 0 && a < 0) ? q - 1 : q; }   // floor division, b > 0
     uniform ivec2 u_winpos; uniform ivec2 u_winsize; uniform ivec4 u_winidx; uniform ivec4 u_palrows; uniform highp usampler2D u_grid; uniform sampler2D u_atlas; uniform ivec4 u_map; uniform ivec4 u_fixed; uniform sampler2D u_over; uniform int u_hasover;
     uniform sampler2D u_mid; uniform ivec2 u_w; uniform int u_midh;
+    uniform ivec4 u_palw;                                   // 2.26: the colours x .. y take the world row's palette: z = the world row of the first, w = how many (0 = none)
     uniform sampler2D u_back; uniform sampler2D u_or; uniform ivec4 u_bk; uniform ivec2 u_bcamd; uniform ivec3 u_bflags; uniform int u_hasor;   // 2.5
     int ix8(sampler2D t, ivec2 p) { return int(texelFetch(t, p, 0).r * 255.0 + 0.5); }
+    vec4 colour(int idx, int row, int wy) {                  // 2.26: the world rows lie below the window's in u_pal
+      if (u_palw.w > 0 && idx >= u_palw.x && idx <= u_palw.y) row = u_palrows.y + clamp(wy - u_palw.z, 0, u_palw.w - 1);
+      return texelFetch(u_pal, ivec2(idx, row), 0);
+    }
     ivec4 px8(ivec2 p) { return ivec4(texelFetch(u_mid, p, 0) * 255.0 + 0.5); }
     void main() {
       if (u_mode == 0) { o = texture(u_tex, v_uv); return; }
@@ -884,7 +931,7 @@ const WBSCENE = (() => {
           if (inWin && u_hasover == 1) { int v = ix8(u_over, b); if (v != 255) idx = v; }
         }
         if (idx < 0) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
-        o = texelFetch(u_pal, ivec2(idx, row), 0); return;
+        o = colour(idx, row, w.y); return;
       }
       // mode 1 (1.8): the image on the quad at u_qpos (band coordinates) of u_qsize device px; the device pixel d maps to
       // image pixel (d * image size) div quad size - whole numbers (2.0.1), as the reference
@@ -894,11 +941,11 @@ const WBSCENE = (() => {
       if (p.x < 0 || p.y < 0 || p.x >= ts.x || p.y >= ts.y) discard;
       int idx = int(texelFetch(u_tex, p, 0).r * 255.0 + 0.5); if (idx == 255) discard;
       if (u_mode == 4) {                                      // 2.8: the colour over the copy of what is below, whole numbers as the reference
-        ivec4 c = ivec4(texelFetch(u_pal, ivec2(idx, row), 0) * 255.0 + 0.5), b = ivec4(texelFetch(u_mid, ivec2(d.x, u_qsize.y - 1 - d.y), 0) * 255.0 + 0.5);
+        ivec4 c = ivec4(colour(idx, row, w.y) * 255.0 + 0.5), b = ivec4(texelFetch(u_mid, ivec2(d.x, u_qsize.y - 1 - d.y), 0) * 255.0 + 0.5);
         ivec3 v = (b.rgb * (256 - u_alpha) + c.rgb * u_alpha + 128) >> 8;
         o = vec4(vec3(v) / 255.0, 1.0); return;
       }
-      o = texelFetch(u_pal, ivec2(idx, row), 0);
+      o = colour(idx, row, w.y);
     }`;
 
     class Scene {
@@ -950,7 +997,7 @@ const WBSCENE = (() => {
                 const prog = this.prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
                 if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
                 gl.useProgram(prog); this.u = {};
-                for (const n of ['u_size', 'u_tex', 'u_pal', 'u_mode', 'u_camd', 'u_ratio', 'u_band', 'u_winpos', 'u_winsize', 'u_winidx', 'u_palrows', 'u_grid', 'u_atlas', 'u_map', 'u_fixed', 'u_over', 'u_hasover', 'u_qpos', 'u_qsize', 'u_qimg', 'u_mid', 'u_w', 'u_midh', 'u_back', 'u_or', 'u_bk', 'u_bcamd', 'u_bflags', 'u_hasor', 'u_alpha']) this.u[n] = gl.getUniformLocation(prog, n);
+                for (const n of ['u_size', 'u_tex', 'u_pal', 'u_mode', 'u_camd', 'u_ratio', 'u_band', 'u_winpos', 'u_winsize', 'u_winidx', 'u_palrows', 'u_palw', 'u_grid', 'u_atlas', 'u_map', 'u_fixed', 'u_over', 'u_hasover', 'u_qpos', 'u_qsize', 'u_qimg', 'u_mid', 'u_w', 'u_midh', 'u_back', 'u_or', 'u_bk', 'u_bcamd', 'u_bflags', 'u_hasor', 'u_alpha']) this.u[n] = gl.getUniformLocation(prog, n);
                 this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); this.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
                 const aPos = gl.getAttribLocation(prog, 'a_pos'), aUv = gl.getAttribLocation(prog, 'a_uv');
                 gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 16, 0); gl.enableVertexAttribArray(aUv); gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 16, 8);
@@ -995,7 +1042,10 @@ const WBSCENE = (() => {
             gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.texOver);
             if (win.over) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, win.w, win.h, 0, gl.RED, gl.UNSIGNED_BYTE, win.over);
             gl.uniform1i(u.u_hasover, win.over ? 1 : 0);
-            gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.texPal); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 32, palRows, 0, gl.RGBA, gl.UNSIGNED_BYTE, win.pal.subarray(0, palRows * 128));
+            gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.texPal); const pw = c.palW;
+            if (pw) { const all = new Uint8Array((palRows + pw.rows) * 128); all.set(win.pal.subarray(0, palRows * 128)); all.set(pw.pal, palRows * 128); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 32, palRows + pw.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, all); }   // 2.26
+            else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 32, palRows, 0, gl.RGBA, gl.UNSIGNED_BYTE, win.pal.subarray(0, palRows * 128));
+            gl.uniform4i(u.u_palw, pw ? pw.lo : 0, pw ? pw.hi : 0, pw ? pw.top : 0, pw ? pw.rows : 0);
             const map = c.map;
             if (map) {
                 gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.texAtlas);

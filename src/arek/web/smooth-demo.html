@@ -39,7 +39,8 @@ let S = 2, keys = 0, frames = [], done = 0, drawn = 0, shown = { cam: [0, 0], ob
 const SPEEDS = [[1.5, 0.25], [-0.75, 0.5], [2.25, -0.4]];                       // objects 1-3: game px per game frame
 let cam = 0, objs = SPEEDS.map((s, i) => [i + 1, 40 + 90 * i, 60 + 50 * i]);
 // the engine: a permit runs the game to frame n at once (as a coroutine resumed does); every frame gets its time
-const takt = WBTAKT.create({ fps: 50, ahead: 2, latC: 30, latO: 60, allow: (n) => { while (done < n) runFrame(); } });
+const EVEN = new URLSearchParams(location.search).get('even') === '1';           // ?even=1: the picture on the display's rhythm (wb-takt 1.9)
+const takt = WBTAKT.create({ fps: 50, ahead: 2, latC: 30, latO: 60, display: EVEN ? 'even' : undefined, allow: (n) => { while (done < n) runFrame(); } });
 WBTAKT.keyboard(window, { ArrowRight: 1, ArrowLeft: 2 }, (b) => { keys = b; });   // the keys at the event
 function runFrame() {                                                          // one game frame (50 Hz logic)
   const dir = keys & 1 ? 1 : keys & 2 ? -1 : 0;

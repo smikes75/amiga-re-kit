@@ -73,6 +73,20 @@ of the 4 steps before it and of the 4 behind it), not against the mean of the 9 
 side (a camera that follows the player and catches up) counted its last small step before the zero as a step back: 14.7 per
 mille on the game's page with a route that turns every 400 ms, 0.3 with a route that does not. Everything a turn is not
 (an object that runs past its pass and comes back, a small step back before a jump at a stop) is counted as before.
+1.13 (kit 1.26.0, Shadow of the Beast III's KIT-GAP G26): a step per DISPLAY FRAME beside the step per mark. A sample's time
+is the browser's requestAnimationFrame mark, and a step was judged per nominal interval of the marks (step / dt * nominal). That
+is even for a page that draws by the marks - and the marks are not the display: Chrome in a window on a Mac gives them
+15.7-17.7 ms apart while its frames reach the display 16.667 ms apart, WebKit gives whole milliseconds. Such a page moved its
+camera 1.57-1.77 px a display frame where the game moves 1.67, and passed with a jitter of 0.000; a page that draws on the
+display's own rhythm (wb-takt 1.9: display: 'even') failed for the same reason turned round. Now every step is brought to one
+display frame both ways - by the marks (as before) and by the count of display frames between the two samples (round(dt /
+nominal), 1 unless a frame was dropped) - and the run is judged on the basis on which its camera is more even (its objects,
+when the camera hardly moved; the marks' basis unless the other is better by more than 0.001 px, so a run with exact marks - a
+headless browser, wb-pagesim - is judged as it was, to the last digit). ``basis`` names it, ``cam_jitter_marks`` /
+``cam_jitter_frames`` (+ ``_max``) and ``obj_jitter_marks`` / ``obj_jitter_frames`` give both, ``mark_dev_ms`` is the deviation of
+the marks' intervals from the nominal one; the report shows the other basis when it differs, and a note says so when the page
+is even by the marks and over the limit per display frame. ``--basis marks|frames`` (``basis=``) fixes the basis: a page that
+draws on the display's rhythm is gated with ``--basis frames`` in a window.
 """
 import json
 import statistics
@@ -86,6 +100,7 @@ BACK_MEAN = 0.3                    # game px a display frame: an object whose 9 
 HOLD_MOVE = 0.3                    # game px a display frame: the median step of the 13 around a frame that makes it a moving one (1.10)
 HOLD_FRAC = 0.15                   # a step under this share of that median is a standstill (1.10)
 HOLD_MAX = 3                       # display frames: a standstill up to this long between steps of one direction is a hold (1.10)
+BASIS_EPS = 0.001                  # game px: the jitter per display frame must be smaller by more than this to be the basis (1.13)
 
 SAMPLE_START_JS = """() => { const H = globalThis.WBLONGRUN; const S = globalThis.__wbSmooth = { out: [], on: true };
     const f = (ts) => { if (!S.on) return;
@@ -235,21 +250,10 @@ def overjumps(steps, window=3, jump=OBJ_JUMP):
     return sum(1 for i in range(h, len(steps) - h) if abs(steps[i] - statistics.median(steps[i - h:i + h + 1])) > jump)
 
 
-def analyse(samples, scale=None, axis=0):
-    """``[[ts, cam, objs, missing, ahead(, player(, drawMs))], ...]`` of one run -> the metrics; ``scale``: S, device px per game px, when
-    the page draws its objects on whole device pixels (their steps on the screen are then judged within 1/S); ``axis``:
-    0 or 1, the camera's coordinate that is judged (1.6)."""
-    # 1.2: None marks a gap - the page's ready() was false (a map fly-over after a death, a menu); nothing is
-    # judged across it
-    pairs = [(i, a, b) for i, (a, b) in enumerate(zip(samples, samples[1:])) if a is not None and b is not None]
-    gaps = sum(1 for s in samples if s is None)
+def _motion(samples, pairs, norm, scale, axis):
+    """1.13: what of ``analyse`` depends on how a step is brought to one display frame - ``norm``: the factor of the step
+    that starts at sample i. The camera's and the objects' evenness, back steps and holds."""
     samples_in = [s for s in samples if s is not None]
-    dts = [b[0] - a[0] for _, a, b in pairs]
-    nominal = statistics.median(dts) if dts else 16.7
-    dropped = sum(1 for d in dts if d > 1.5 * nominal)
-    # a step is judged per nominal display interval (step / dt * nominal): the display's own timing jitter (the
-    # requestAnimationFrame timestamps, which a page interpolates by) does not count, an uneven motion does
-    norm = {i: (nominal / (b[0] - a[0]) if b[0] > a[0] else 1.0) for i, a, b in pairs}
     steps, last = [], None
     for i, a, b in pairs:
         if last is not None and i != last + 1:
@@ -316,6 +320,35 @@ def analyse(samples, scale=None, axis=0):
             h, m = holds(st)
             pl_held += h
             pl_mov += m
+    return {'cam_dev': cam_dev, 'cam_jitter': cam_jit, 'cam_jitter_max': cam_jit_max, 'cam_moving': len(moving),
+            'obj_dev': obj_dev, 'obj_jitter': obj_jit, 'obj_jitter_mean': obj_jit_mean, 'obj_back': obj_back, 'obj_moving': obj_moving, 'obj_over': obj_over,
+            'obj_holds': obj_held, 'obj_hold_moving': obj_hmov, 'player_holds': pl_held, 'player_moving': pl_mov}
+
+
+def analyse(samples, scale=None, axis=0, basis=None):
+    """``[[ts, cam, objs, missing, ahead(, player(, drawMs))], ...]`` of one run -> the metrics; ``scale``: S, device px per game px, when
+    the page draws its objects on whole device pixels (their steps on the screen are then judged within 1/S); ``axis``:
+    0 or 1, the camera's coordinate that is judged (1.6); ``basis`` (1.13): 'marks' / 'frames' - how a step is brought to one
+    display frame; None takes the one on which the camera is more even (see the module's 1.13)."""
+    # 1.2: None marks a gap - the page's ready() was false (a map fly-over after a death, a menu); nothing is
+    # judged across it
+    pairs = [(i, a, b) for i, (a, b) in enumerate(zip(samples, samples[1:])) if a is not None and b is not None]
+    gaps = sum(1 for s in samples if s is None)
+    samples_in = [s for s in samples if s is not None]
+    dts = [b[0] - a[0] for _, a, b in pairs]
+    nominal = statistics.median(dts) if dts else 16.7
+    dropped = sum(1 for d in dts if d > 1.5 * nominal)
+    # a step is judged per display frame. By the marks (step / dt * nominal): the requestAnimationFrame timestamps, which a
+    # page interpolates by, do not count, an uneven motion does. By the frames (1.13: step / the count of display frames in
+    # dt): what a display that shows its frames one even interval apart shows of a page, whatever the marks say
+    norms = {'marks': {i: (nominal / (b[0] - a[0]) if b[0] > a[0] else 1.0) for i, a, b in pairs},
+             'frames': {i: (1.0 / max(1, round((b[0] - a[0]) / nominal)) if nominal > 0 else 1.0) for i, a, b in pairs}}
+    both = {k: _motion(samples, pairs, norms[k], scale, axis) for k in ('marks', 'frames')}
+    if basis not in ('marks', 'frames'):
+        key = 'cam_jitter' if both['marks']['cam_moving'] >= 10 else 'obj_jitter'
+        basis = 'frames' if both['frames'][key] < both['marks'][key] - BASIS_EPS else 'marks'
+    m = both[basis]
+    mark_dev = statistics.pstdev([d - max(1, round(d / nominal)) * nominal for d in dts]) if len(dts) > 1 and nominal > 0 else 0.0
     miss = [s[3] for s in samples_in if s[3] is not None]
     missing_pct = 100.0 * (miss[-1] - miss[0]) / max(1, len(samples_in) - 1) if len(miss) > 1 else None
     ahead = [s[4] for s in samples_in if s[4] is not None]
@@ -323,12 +356,39 @@ def analyse(samples, scale=None, axis=0):
     draw_ms = [round(statistics.median(draws), 2), round(draws[min(len(draws) - 1, int(0.95 * len(draws)))], 2), round(draws[-1], 2)] if draws else None
     return {'draw_ms': draw_ms, 'draw_over': sum(1 for d in draws if d > nominal / 2) if draws else None,
             'frames': len(samples_in), 'gaps': gaps, 'refresh_hz': round(1000.0 / nominal, 1) if nominal else None, 'dropped': dropped,
-            'cam_dev': round(cam_dev, 4), 'cam_jitter': round(cam_jit, 4), 'cam_jitter_max': round(cam_jit_max, 4), 'cam_moving': len(moving),
-            'obj_dev': round(obj_dev, 4), 'obj_jitter': round(obj_jit, 4), 'obj_jitter_mean': round(obj_jit_mean, 4), 'obj_back': obj_back, 'obj_moving': obj_moving,
-            'obj_back_pm': round(1000.0 * obj_back / obj_moving, 2) if obj_moving else 0.0, 'obj_over': obj_over, 'missing_pct': missing_pct,
-            'obj_holds': obj_held, 'obj_hold_moving': obj_hmov, 'obj_holds_pm': round(1000.0 * obj_held / obj_hmov, 2) if obj_hmov else 0.0,
-            'player_holds': pl_held, 'player_moving': pl_mov, 'player_holds_pm': round(1000.0 * pl_held / pl_mov, 2) if pl_mov else 0.0,
-            'ahead': statistics.median(ahead) if ahead else None, 'axis': 'xy'[axis]}
+            'cam_dev': round(m['cam_dev'], 4), 'cam_jitter': round(m['cam_jitter'], 4), 'cam_jitter_max': round(m['cam_jitter_max'], 4), 'cam_moving': m['cam_moving'],
+            'obj_dev': round(m['obj_dev'], 4), 'obj_jitter': round(m['obj_jitter'], 4), 'obj_jitter_mean': round(m['obj_jitter_mean'], 4), 'obj_back': m['obj_back'], 'obj_moving': m['obj_moving'],
+            'obj_back_pm': round(1000.0 * m['obj_back'] / m['obj_moving'], 2) if m['obj_moving'] else 0.0, 'obj_over': m['obj_over'], 'missing_pct': missing_pct,
+            'obj_holds': m['obj_holds'], 'obj_hold_moving': m['obj_hold_moving'], 'obj_holds_pm': round(1000.0 * m['obj_holds'] / m['obj_hold_moving'], 2) if m['obj_hold_moving'] else 0.0,
+            'player_holds': m['player_holds'], 'player_moving': m['player_moving'], 'player_holds_pm': round(1000.0 * m['player_holds'] / m['player_moving'], 2) if m['player_moving'] else 0.0,
+            'ahead': statistics.median(ahead) if ahead else None, 'axis': 'xy'[axis],
+            'basis': basis, 'mark_dev_ms': round(mark_dev, 3),                    # 1.13
+            'cam_jitter_marks': round(both['marks']['cam_jitter'], 4), 'cam_jitter_max_marks': round(both['marks']['cam_jitter_max'], 4),
+            'cam_jitter_frames': round(both['frames']['cam_jitter'], 4), 'cam_jitter_max_frames': round(both['frames']['cam_jitter_max'], 4),
+            'obj_jitter_marks': round(both['marks']['obj_jitter'], 4), 'obj_jitter_frames': round(both['frames']['obj_jitter'], 4)}
+
+
+def basis_notes(r):
+    """1.13: what the other basis says when the run passes on the marks' - the page is even by the marks and its camera's
+    jitter per display frame is over the limit: on a display that shows its frames one even interval apart it is not even."""
+    if r.get('basis') == 'marks' and r.get('interp', True) is not False and r.get('cam_moving', 0) >= 10 \
+            and r.get('cam_jitter', 0) < LIMITS['cam_jitter'] <= r.get('cam_jitter_frames', 0):
+        return ["per display frame the camera's jitter is %.3f px (max %.3f): the page draws by the requestAnimationFrame marks, whose intervals "
+                "deviate %.2f ms from the display's (wb-takt 1.9: display: 'even'; --basis frames judges it)" % (
+                    r['cam_jitter_frames'], r['cam_jitter_max_frames'], r.get('mark_dev_ms', 0.0))]
+    return []
+
+
+def _other(r):
+    """1.13: the camera's jitter on the other basis, for the report - when the two differ."""
+    b = r.get('basis')
+    if b not in ('marks', 'frames'):
+        return ''
+    o = 'frames' if b == 'marks' else 'marks'
+    if abs(r.get('cam_jitter_' + o, 0) - r.get('cam_jitter_' + b, 0)) <= BASIS_EPS and abs(r.get('cam_jitter_max_' + o, 0) - r.get('cam_jitter_max_' + b, 0)) <= BASIS_EPS:
+        return ''
+    name = {'marks': 'by the marks', 'frames': 'per display frame'}
+    return ' %s; %s %.3f px (max %.3f)' % (name[b], name[o], r['cam_jitter_' + o], r['cam_jitter_max_' + o])
 
 
 def verdict(r, keys=True):
@@ -369,7 +429,7 @@ def verdict(r, keys=True):
     return not fails, fails
 
 
-def measure(page, seconds=30.0, stalls=10, stall_ms=150, reps=5, log=None, interp=None, axis=None, keys_move=None, game_latency=None):
+def measure(page, seconds=30.0, stalls=10, stall_ms=150, reps=5, log=None, interp=None, axis=None, keys_move=None, game_latency=None, basis=None):
     """The phases on an open page: (1.1) focus - a click into the game (``WBLONGRUN.focus``: a selector or [x, y],
     default the largest canvas; G41), prepare - ``WBLONGRUN.prepare()`` brings the page into the game and resolves
     when it is there (a promise or a value; G42); scroll - the keys of ``WBLONGRUN.route`` ([[key, ms], ...], cycled;
@@ -377,7 +437,8 @@ def measure(page, seconds=30.0, stalls=10, stall_ms=150, reps=5, log=None, inter
     dispatched in the page, alternating left and right; stalls - busy loops in the main thread, the sound's counters
     before and after. ``interp``: None asks the page (``WBLONGRUN.interp()``, default true), False / True say it.
     ``axis`` ('x' / 'y') and ``keys_move`` ('camera' / 'player'): None asks the page (``WBLONGRUN.axis``,
-    ``WBLONGRUN.keysMove``; 1.6); ``game_latency`` (ms): None asks the page (``WBLONGRUN.gameLatency``; 1.7). Returns the metrics dict."""
+    ``WBLONGRUN.keysMove``; 1.6); ``game_latency`` (ms): None asks the page (``WBLONGRUN.gameLatency``; 1.7); ``basis``: see ``analyse``
+    (1.13). Returns the metrics dict."""
     page.wait_for_function('globalThis.WBLONGRUN', timeout=30000)
     if page.evaluate('typeof globalThis.WBLONGRUN.prepare === "function"'):
         page.evaluate('async () => { await globalThis.WBLONGRUN.prepare(); return true; }')
@@ -404,7 +465,7 @@ def measure(page, seconds=30.0, stalls=10, stall_ms=150, reps=5, log=None, inter
     samples = page.evaluate(SAMPLE_STOP_JS)
     axis = axis or page.evaluate("globalThis.WBLONGRUN.axis || 'x'")
     keys_move = keys_move or page.evaluate("globalThis.WBLONGRUN.keysMove || 'camera'")
-    r = analyse(samples, page.evaluate('globalThis.WBLONGRUN.scale ? WBLONGRUN.scale() : null'), 1 if axis == 'y' else 0)
+    r = analyse(samples, page.evaluate('globalThis.WBLONGRUN.scale ? WBLONGRUN.scale() : null'), 1 if axis == 'y' else 0, basis=basis)
     r['latency_on'] = 'player' if keys_move == 'player' else 'camera'
     if game_latency is None:
         game_latency = page.evaluate("(() => { const g = globalThis.WBLONGRUN.gameLatency; return typeof g === 'function' ? g() : (g === undefined ? null : g); })()")
@@ -458,6 +519,8 @@ def measure(page, seconds=30.0, stalls=10, stall_ms=150, reps=5, log=None, inter
     r['status'] = page.evaluate('globalThis.WBLONGRUN.status ? String(WBLONGRUN.status()) : ""')
     r['late'] = page.evaluate('typeof globalThis.WBLONGRUN.late === "function" ? WBLONGRUN.late() : null')   # 1.8
     r['passed'], r['fails'] = verdict(r)
+    if basis_notes(r):
+        r['notes'] = basis_notes(r)
     return r
 
 
@@ -481,7 +544,7 @@ def load_average():
 
 
 def run(url, seconds=30.0, browsers=BROWSERS, stalls=10, stall_ms=150, log=print, viewport=(1280, 800), gpu=False, interp=None,
-        axis=None, keys_move=None, game_latency=None, headed=False, channel=None, init=None):
+        axis=None, keys_move=None, game_latency=None, headed=False, channel=None, init=None, basis=None):
     """The measurement in every browser of ``browsers`` that is installed: ``{browser: metrics}``. Every result carries
     the WebGL renderer (headless Chromium draws WebGL in software, SwiftShader) and the load average before and after;
     ``gpu``: launch Chromium on the GPU (``GPU_ARGS``; macOS: ANGLE on Metal); ``interp``: see ``measure``. 1.8: ``headed``
@@ -508,11 +571,11 @@ def run(url, seconds=30.0, browsers=BROWSERS, stalls=10, stall_ms=150, log=print
             page.goto(url)
             la0 = load_average()
             try:
-                out[name] = measure(page, seconds, stalls, stall_ms, interp=interp, axis=axis, keys_move=keys_move, game_latency=game_latency)
+                out[name] = measure(page, seconds, stalls, stall_ms, interp=interp, axis=axis, keys_move=keys_move, game_latency=game_latency, basis=basis)
                 out[name]['renderer'] = page.evaluate(RENDERER_JS)
                 out[name]['load'] = [la0, load_average()]
                 if 'swiftshader' in out[name]['renderer'].lower():
-                    out[name]['notes'] = ['WebGL drawn in software (SwiftShader): the presenter runs on the CPU here; --gpu measures the GPU']
+                    out[name].setdefault('notes', []).append('WebGL drawn in software (SwiftShader): the presenter runs on the CPU here; --gpu measures the GPU')
             finally:
                 br.close()
             log(format_result(name, out[name]))
@@ -526,7 +589,7 @@ def _back(r):
         + (', player holds %.1f per mille' % r['player_holds_pm'] if r.get('player_moving') else ''))
 
 
-def judge_samples(data, scale=None, axis=None, interp=None):
+def judge_samples(data, scale=None, axis=None, interp=None, basis=None):
     """1.8: samples made without a browser - a list ``[[ts, cam, objs, missing, ahead], ...]`` or ``{samples, scale, axis,
     interp, late, extrapolated, shown}`` (what wb-pagesim's run() returns, written as JSON) - judged as ``measure`` judges
     a page, without the keys and the sound. Returns the metrics dict."""
@@ -534,23 +597,25 @@ def judge_samples(data, scale=None, axis=None, interp=None):
         data = {'samples': data}
     sc = scale if scale is not None else data.get('scale')
     ax = axis or data.get('axis') or 'x'
-    r = analyse(data['samples'], sc, 1 if ax == 'y' else 0)
+    r = analyse(data['samples'], sc, 1 if ax == 'y' else 0, basis=basis)
     r['interp'] = bool(data.get('interp', True)) if interp is None else bool(interp)
     for k in ('late', 'extrapolated', 'shown', 'lost'):
         if data.get(k) is not None:
             r[k] = data[k]
     r['passed'], r['fails'] = verdict(r, keys=False)
+    if basis_notes(r):
+        r['notes'] = basis_notes(r)
     return r
 
 
 def format_samples(name, r):
     """1.8: one line of a ``--samples`` judgement."""
-    return ('%s: %s - %d frames at %s Hz, %d dropped; camera%s jitter %.3f px (%d steps), objects jitter %.3f px%s, missing passes %s%s%s; %s' % (
+    return ('%s: %s - %d frames at %s Hz, %d dropped; camera%s jitter %.3f px%s (%d steps), objects jitter %.3f px%s, missing passes %s%s%s; %s%s' % (
         name, 'PASSED' if r['passed'] else 'FAILED', r['frames'], r['refresh_hz'], r['dropped'], ' (y)' if r.get('axis') == 'y' else '',
-        r['cam_jitter'], r['cam_moving'], r['obj_jitter'], _back(r), '%.1f %%' % r['missing_pct'] if r['missing_pct'] is not None else 'n/a',
+        r['cam_jitter'], _other(r), r['cam_moving'], r['obj_jitter'], _back(r), '%.1f %%' % r['missing_pct'] if r['missing_pct'] is not None else 'n/a',
         (', objects past their newest pass in %d of %d frames' % (r['extrapolated'], r['shown'])) if r.get('shown') else '',
         (', records late %s / %s ms' % tuple(r['late'])) if r.get('late') else '',
-        '; '.join(r['fails']) if r['fails'] else 'every limit met'))
+        '; '.join(r['fails']) if r['fails'] else 'every limit met', ''.join(' · ' + n for n in r.get('notes', []))))
 
 
 def format_result(name, r):
@@ -560,10 +625,10 @@ def format_result(name, r):
     fmt = lambda v: ('%.0f' % v) if isinstance(v, (int, float)) else str(v)
     nj = '' if r.get('interp', True) is not False else ' (not judged: no interpolation)'
     aud = ('sound reserve %s ms, latency %s ms, dropouts %d over %s%s' % (fmt(a['reserve_ms']), fmt(a['latency_ms']), a['dropouts'], a['stalls'], ' (simulated by the page)' if a['simulated'] else '')) if a else 'no sound hook'
-    return ('%s: %s - %d frames at %s Hz, %d dropped; camera%s jitter %.3f px (max %.3f; %d steps, speed deviation %.3f), objects jitter %.3f px%s, missing passes %s%s; '
+    return ('%s: %s - %d frames at %s Hz, %d dropped; camera%s jitter %.3f px%s (max %.3f; %d steps, speed deviation %.3f), objects jitter %.3f px%s, missing passes %s%s; '
             'key -> camera %s ms %s%s; %s; %s' % (
                 name, 'PASSED' if r['passed'] else 'FAILED', r['frames'], r['refresh_hz'], r['dropped'], ' (y)' if r.get('axis') == 'y' else '',
-                r['cam_jitter'], r['cam_jitter_max'], r['cam_moving'], r['cam_dev'], r['obj_jitter'], _back(r),
+                r['cam_jitter'], _other(r), r['cam_jitter_max'], r['cam_moving'], r['cam_dev'], r['obj_jitter'], _back(r),
                 '%.1f %%' % r['missing_pct'] if r['missing_pct'] is not None else 'n/a', nj, r['latency_ms'], r['latency_all'],
                 ((', key -> player %s ms %s' % (r['player_ms'], r['player_all'])) if r.get('player_ms') is not None else '')
                 + (' (the game\'s own %.0f ms)' % r['game_latency_ms'] if r.get('game_latency_ms') else ''), aud,

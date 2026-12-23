@@ -47,6 +47,14 @@ function palette() {
   return pal;
 }
 const PAL = palette();
+// ?palworld=1 (wb-scene 2.26): the colours 4-11 are switched by the game on WORLD rows (a band of 24 rows its own shades), the others on the screen's
+const PALWORLD = Q.get('palworld') === '1';
+function palAt(cy) {
+  if (!PALWORLD) return PAL;
+  const pal = PAL.slice();
+  for (let r = 0; r < PALROWS; r++) { const wy = cy + r - (PALTOP || 0), b = Math.floor(wy / 24); for (let i = 4; i < 12; i++) { const p = (r * 32 + i) * 4; pal[p] = (i * 20 + b * 53) & 255; pal[p + 1] = (b * 97 + i) & 255; pal[p + 2] = (wy * 5) & 255; } }
+  return pal;
+}
 // the window's clean picture at a camera: the map, plus decorations the map does not have (drawn once by "the game") and holes (255)
 function cleanWindow(cx, cy, h) {
   h = h || H0; const idx = new Uint8Array(W0 * h);
@@ -83,6 +91,7 @@ let schedule = null;                                                       // 1.
 const opts = { pairOlder: parseInt(Q.get('pair') || '0', 10) };
 if (Q.get('mean') === '1') opts.camMean = { tau: 20 };
 if (Q.get('palscreen') === '1') opts.palAnchor = 'screen';                // 2.3 (KIT-GAP 27): the palette rows on the screen rows
+if (PALWORLD) opts.palWorld = [4, 11];                                     // 2.26
 if (Q.get('fine') === '1') opts.subpixel = true;                          // 1.5: the playfield shifted by the fraction of a device pixel
 const VIEWC = Q.get('view') === '1';                                      // 2.18: rec.camView leading cam by a fraction, window.origin 4 rows above
 const UNDER = Q.get('under') === '1';                                     // 1.4: the sprites above the HUD rows; the frog's head reaches into the top HUD
@@ -107,7 +116,7 @@ function gamePicture(rec) {
     if (v !== 255 && x >= 0 && x < W0 && y >= 0 && y < H0) idx[y * W0 + x] = v; } };
   for (const o of rec.objects) blit(o.idx, o.w, o.h, Math.round(o.x) - cx, Math.round(o.y) - cy);
   for (const s of rec.sprites.slice().sort((p, q) => q.k - p.k)) blit(s.idx, 16, s.h, s.x, s.y);
-  for (let y = 0; y < H0; y++) for (let x = 0; x < W0; x++) { const p = (y * W0 + x) * 4, q = (y * 32 + idx[y * W0 + x]) * 4; out[p] = PAL[q]; out[p + 1] = PAL[q + 1]; out[p + 2] = PAL[q + 2]; out[p + 3] = 255; }
+  for (let y = 0; y < H0; y++) for (let x = 0; x < W0; x++) { const p = (y * W0 + x) * 4, q = (y * 32 + idx[y * W0 + x]) * 4; out[p] = rec.window.pal[q]; out[p + 1] = rec.window.pal[q + 1]; out[p + 2] = rec.window.pal[q + 2]; out[p + 3] = 255; }
   return out;
 }
 // ?bug=obj | spr | pal: a fault planted in the page's own drawing (never in the game's picture) - the first object a pixel to the
@@ -129,7 +138,7 @@ function step() {
   if (pass !== null) for (const o of objs) { const d = OBJ[o.id - 1]; o.x += d.vx * 2; o.y += d.vy * 2; if (o.x < 0 || o.x > COLS * 16 - 24) d.vx = -d.vx; if (o.y < 0 || o.y > ROWS * 16 - 16) d.vy = -d.vy; }
   if (pass !== null) { takt.pass(t); scene.lastPass = t; }
   // 2.4: a third sprite standing in the world at (400, 150) (KIT-GAP 29), only while the hardware would show it
-  scene.frame(lastRec = { n: done, t, pass: scene.lastPass || t, cam: cam.slice(), camView: VIEWC ? [cam[0] - 0.375, cam[1] - 0.625 - (done & 1) * 0.5] : undefined, limits, window: { w: W0, h: H0, idx: VIEWC ? cleanWindow(cam[0], cam[1] - 4, H0 + 4) : cleanWindow(cam[0], cam[1]), origin: VIEWC ? [cam[0], cam[1] - 4] : undefined, pal: PAL, palTop: PALTOP === null ? undefined : PALTOP, over: overLayer(done), or: BACK ? orLayer(cam[0], cam[1]) : undefined }, map: BACK ? undefined : map,   // the back layer shows where window and map leave a hole
+  scene.frame(lastRec = { n: done, t, pass: scene.lastPass || t, cam: cam.slice(), camView: VIEWC ? [cam[0] - 0.375, cam[1] - 0.625 - (done & 1) * 0.5] : undefined, limits, window: { w: W0, h: H0, idx: VIEWC ? cleanWindow(cam[0], cam[1] - 4, H0 + 4) : cleanWindow(cam[0], cam[1]), origin: VIEWC ? [cam[0], cam[1] - 4] : undefined, pal: palAt(cam[1]), palTop: PALTOP === null ? undefined : PALTOP, over: overLayer(done), or: BACK ? orLayer(cam[0], cam[1]) : undefined }, map: BACK ? undefined : map,   // the back layer shows where window and map leave a hole
     back: BACK ? { cam: [Math.floor(cam[0] / 2), Math.floor(cam[1] / 2) - (done >> 2)], w: 64, h: 48, idx: BACKIMG, origin: [0, 0], wrap: 'xy' } : undefined,
     objects: objs.filter((o) => !(OBJ[o.id - 1].blink && (done & 1))).map((o) => ({ id: o.id, w: OBJ[o.id - 1].w, h: OBJ[o.id - 1].h, idx: OBJ[o.id - 1].idx, x: o.x, y: o.y, steady: o.id === 2, alpha: ALPHA ? (o.id === 1 ? ((done >> 3) % 5) / 4 : o.id === 3 ? 0.5 : 1) : undefined,
       scale: SCALE && o.id === 1 ? [0.25 + ((done >> 2) % 12) / 8, 0.5 + ((done >> 3) % 6) / 4] : undefined, anchor: SCALE && o.id === 1 ? [8, 8] : undefined }))

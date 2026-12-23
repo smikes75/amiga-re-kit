@@ -24,7 +24,7 @@ def js(expr):
 
 
 def test_version_and_files():
-    assert js('S.VERSION') == '2.25' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
+    assert js('S.VERSION') == '2.26' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
 
 
 def test_view_camera_inside_the_limits():
@@ -1007,3 +1007,62 @@ def test_with_the_camera_rows_blinks_jumps_and_the_order():
     assert 0 < r['run'][0] < 6                                                            # the mark ends the row: the views around it differ, the rest is the same
     assert sorted(r['late']) == ['true:2,1,3', 'true:2,3'] and r['lateOff'] == {'n': [0, 0], 'max': [0, 0]}   # there with the camera's frame, in its order, at its place from the first view
     assert r['parts'][0] == {'n': [0, 0], 'max': [0, 0]} and r['parts'][1] > 40 and r['parts'][2] == ['true,true,true']   # a part every other frame: with the lead part
+
+
+def test_the_screens_place_in_the_view_is_not_the_cameras_smoothing():
+    """2.26 (kit 1.26.0, Shadow of the Beast III's KIT-GAP G27 a): palScreen - where the game's screen row 0 is in the view - is what the
+    view's margins make it, not the pair's camera less the camera's mean: a camera that starts to move 4 px a frame, jumps and
+    falls leaves it at 0 (up to 2.25: -1 and 1 for a view or two each time), with a margin of 8 rows at 8, and on its way
+    to a level's edge the margin shrinks to 0. A game's camera that shoots past a limit the view stops at (a landing)
+    does not move the screen in the view. A fixed axis: the whole way of the game's camera."""
+    r = js("""(() => { const W = 32, H = 24, win = { w: W, h: H, idx: new Uint8Array(W * H).fill(9), pal: new Uint8Array(H * 128) };
+        const cams = [544, 544, 544, 544, 544, 548, 552, 556, 560, 562, 563, 563, 563, 562, 560, 556, 552, 548, 544, 544, 544, 544];
+        const fr = (y1) => cams.map((y, i) => ({ n: i, t: i * 20, cam: [0, y], limits: { x0: 0, x1: 0, y0: 0, y1 }, window: win, objects: [] }));
+        const M = { palAnchor: 'screen', camMean: { tau: 19.968, step: 1 } };
+        const run = (f, extY, o) => { const seen = new Set(); let off = 0; for (let t = 40; t < 420; t += 16.667 / 4) { const c = S.compose(f, t, { S: 3, extX: 0, extY }, o, null); seen.add(c.palScreen); off = Math.max(off, Math.abs(c.gcam[1] - extY - c.cam[1])); } return [[...seen].sort((a, b) => a - b), off]; };
+        return { plain: run(fr(2000), 0, M), ext: run(fr(2000), 8, M), lim: run(fr(556), 0, M), limnomean: run(fr(556), 0, { palAnchor: 'screen' }), edge: run(fr(2000).map((q) => Object.assign({}, q, { limits: { x0: 0, x1: 0, y0: 544, y1: 2000 } })), 8, M), nomean: run(fr(2000), 0, { palAnchor: 'screen' }), fixed: run(fr(2000), 0, Object.assign({ fixedAxis: { axis: 'y', value: 540 } }, M)), window: S.compose(fr(2000), 90, { S: 3 }, { camMean: { tau: 20 } }, null).palScreen }; })()""")
+    assert r['plain'][0] == [0] and r['plain'][1] > 0.5 and r['ext'][0] == [8]          # the smoothing is there, and not in palScreen
+    assert r['lim'][0] == [0] and r['limnomean'][0] == [0] and r['nomean'][0] == [0] and r['window'] is None   # the game's camera up to 7 rows past the limit
+    assert r['edge'][0] == list(range(0, 9))                                            # the camera from the level's top row to 19 below it: the margin opens to 8
+    assert min(r['fixed'][0]) == 4 and max(r['fixed'][0]) == 23                         # a fixed axis: the whole way of the game's camera
+
+
+def test_colours_that_go_with_the_world():
+    """2.26 (KIT-GAP G27 b): palWorld [lo, hi] - the game switches these colours on rows of the WORLD (the ground), the others on rows
+    of the screen (the sky). Between two frames every device pixel of the reference against the rule, worked out here: a
+    colour in the range by the world row under the pixel, any other by its screen row - also on rows frame B's window does
+    not have (from the newest frame that had them); without the option the ground's rows near a switch take a wrong row's
+    colours. The composition says which rows it holds."""
+    r = js("""(() => { const W = 32, H = 40, S0 = 3, WC = (wy, i) => [(wy * 7) & 255, i * 8, wy < 118 ? 10 : 200], SC = (sr, i) => [(sr * 5) & 255, i * 8, 99];
+        const map = { gen: 1, atlas: Uint8Array.from({ length: 256 }, (_, i) => ((i >> 4) + (i & 15)) & 31), nslots: 1, dirty: null, cols: 4, rows: 16, cells: new Uint16Array(64), origin: [0, 0] };
+        const idxAt = (wx, wy) => ((wy & 15) + (wx & 15)) & 31;
+        const frame = (n, cy) => { const pal = new Uint8Array(H * 128); for (let q = 0; q < H; q++) for (let i = 0; i < 32; i++) pal.set((i >= 9 && i <= 15 ? WC(cy + q, i) : SC(q, i)).concat(255), (q * 32 + i) * 4);
+            return { n, t: n * 20, cam: [0, cy], limits: { x0: 0, x1: 0, y0: 0, y1: 200 }, window: { w: W, h: H, idx: new Uint8Array(W * H).fill(255), pal }, map, objects: [{ id: 1, x: 6, y: 116, w: 8, h: 8, idx: Uint8Array.from({ length: 64 }, (_, i) => 8 + (i & 7)) }] }; };
+        const run = (cams, t, o) => { const c = S.compose(cams.map((y, n) => frame(n, y)), t, { S: S0, extX: 0, extY: 0 }, o, null), px = S.reference(c), cd = Math.floor(c.cam[1] * S0); let bad = 0, inW = 0, outB = 0;
+            for (let dy = 0; dy < H * S0; dy++) { const wy = Math.floor((dy + cd) / S0), sr = Math.floor(dy / S0); if (wy < c.B.cam[1] || wy >= c.B.cam[1] + H) outB++;
+                for (let dx = 0; dx < W * S0; dx++) { const wx = Math.floor(dx / S0); let i = idxAt(wx, wy); const ob = c.objs[0], ox = dx - Math.round(ob.x * S0), oy = dy + cd - Math.round(ob.y * S0); if (ox >= 0 && ox < 24 && oy >= 0 && oy < 24) i = 8 + (Math.floor(ox / 3) & 7);
+                    const w = i >= 9 && i <= 15 ? (inW++, WC(wy, i)) : SC(sr, i), p = (dy * W * S0 + dx) * 4; if (px[p] !== w[0] || px[p + 1] !== w[1] || px[p + 2] !== w[2]) bad++; } }
+            return { bad, inW, outB, cam: c.cam[1], palW: c.palW && [c.palW.lo, c.palW.hi, c.palW.top, c.palW.rows] }; };
+        const O = { palAnchor: 'screen', palWorld: [9, 15] }, up = [112, 108, 104, 100], down = [100, 104, 108, 112];
+        return { up: run(up, 50, O), down: run(down, 50, O), mean: run(up, 30, Object.assign({ camMean: { tau: 20, step: 1 } }, O)), without: run(up, 50, { palAnchor: 'screen' }), win: run(down, 50, { palWorld: [9, 15] }).palW, still: run([100], 0, O) }; })()""")
+    for k in ('up', 'down', 'mean', 'still'):
+        assert r[k]['bad'] == 0 and r[k]['inW'] > 1000, (k, r[k])
+    assert r['up']['cam'] == 102 and r['up']['outB'] == 6 and r['down']['outB'] == 6    # two rows B's window does not have, S = 3
+    assert r['without']['bad'] > 1000 and r['without']['palW'] is None and r['up']['palW'] == [9, 15, 101, 43] and r['win'][:2] == [9, 15]
+
+
+@pytest.mark.parametrize('tail', ['?s=2&palworld=1&palscreen=1&mean=1', '?s=1.9943&fine=1&alpha=1&palworld=1&palscreen=1&mean=1', '?s=2.5&palworld=1&paltop=1&back=1&scrobj=1'])
+def test_gpu_equals_the_reference_with_the_worlds_colours(tail):
+    """2.26: palWorld on the GPU against the reference while the camera moves down, 0 pixels apart."""
+    def go(p):
+        p.keyboard.down('ArrowDown'); p.keyboard.down('ArrowRight')
+        p.wait_for_timeout(500)
+        res = [p.evaluate('wbSceneTest.compare()') for _ in range(3)]
+        p.keyboard.up('ArrowDown'); p.keyboard.up('ArrowRight')
+        return res, p.evaluate('wbSceneTest.gl()'), p.evaluate('scene.last.palW && scene.last.palW.rows')
+    res, gl, rows = _run_page(tail, go)
+    if not gl:
+        pytest.skip('no WebGL2 in this Chromium')
+    assert rows == 200 + 2 * 28 + 3
+    for r in res:
+        assert r['bad'] == 0 and r['pixels'] > 100000 and r['objs'] >= 2 and r['glErr'] == 0, r

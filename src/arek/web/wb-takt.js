@@ -1,4 +1,4 @@
-// wb-takt.js 1.4 - the clock of a rebuild's page (amiga-re-kit, docs/WB-PLYNULOST.md, module C). Extracted from
+// wb-takt.js 1.9 - the clock of a rebuild's page (amiga-re-kit, docs/WB-PLYNULOST.md, module C). Extracted from
 // the Alien Breed II page (tools/web/main.js: PACE, pump, loopIn) and Superfrog's (web/main.js, web/worker.js):
 //   - the game's clock comes from requestAnimationFrame: frames of the game are allowed up to "now + the horizon", at
 //     most `ahead` beyond what the engine has done; the horizon (1.4, Alien Breed II G57) is one DISPLAY frame + 2 ms
@@ -31,9 +31,23 @@
 //   beyond `done` every display frame, without the clock (the page asks while the engine says it loads:
 //   engine_loading() & ~1); the result has turbo: true and the page shows the newest frame only (or its own "loading").
 //   The first tick without turbo starts the clock anew as reset(done) does - the page starts its scene anew too.
+// 1.9 (kit 1.26.0, Shadow of the Beast III's KIT-GAP G26): create({ display: 'even' }) - the picture's time on the display's
+//   own rhythm. A browser's requestAnimationFrame mark is an estimate of the frame's time: Chrome in a window on a Mac gives
+//   marks 15.7-17.7 ms apart (deviation 0.48 ms) while the frames reach the display 16.667 ms apart (0.001 ms), Safari
+//   rounds its marks to 1 ms. A picture composed at "mark - latC" then moves 1.57-1.77 px a frame where the game moves 1.67.
+//   takt.display(ts) follows the marks' rhythm instead of each mark: the period is the mean of 60 intervals (those within
+//   20 % of their median), then every mark moves the time by whole periods, 5 % of what the mark says otherwise, and the
+//   period by 0.0006 of it. A mark further than min(4 ms, 0.4 period) from the rhythm is taken as it is (another display,
+//   a stall the rhythm did not survive), nine such start the measuring anew; the time never goes back, is never further
+//   than that limit from the mark, and an exact mark gives the mark itself. A display without a steady rate (variable
+//   refresh) has no rhythm to follow and its marks are the truth: no period is taken while the two halves of the 60
+//   intervals differ by over 0.15 ms, and a running mean of the intervals over 0.3 ms off the period gives the period up -
+//   until it is measured the time is the mark. view(ts) takes its times from it (and returns it as `ts`); tick() grants by
+//   the mark as before. Without the option (the default) nothing changes.
+//   stats().even = [the period in ms (0 while it is measured), marks taken as they are], null without the option.
 'use strict';
 const WBTAKT = (() => {
-    const VERSION = '1.8';
+    const VERSION = '1.9';
     const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
     /** The display's rate from the last intervals: the median (Hz), 0 before 60 samples. */
     function medianHz(dts) {
@@ -58,6 +72,39 @@ const WBTAKT = (() => {
             this.latO = this.LATO; this.lens = []; this.lastPass = -1; this.missing = 0; this.granting = 0;
             this.now = typeof o.now === 'function' ? o.now : nowMs; this.lateR = new Float64Array(256); this.lateN = 0;   // 1.7
             this.turbo = false;                                                        // 1.8
+            this.even = o.display === 'even'; this.dg = { t: 0, P: 0, last: 0, dts: [], miss: 0, taken: 0, dr: 0, rm: new Float64Array(4), rt: new Float64Array(4), rn: 0, hm: -1, ht: 0 };   // 1.9
+        }
+        /** 1.9: the display's time of the frame whose mark is ts, on the display's own rhythm (see the header). The
+         *  same mark again gives the same time. A mark older than the newest one is no new frame: one of the last four
+         *  marks gives what it gave and goes on giving it (a paused page composes its frozen time every frame), any
+         *  other time comes back as it is. */
+        display(ts) {
+            const g = this.dg;
+            if (ts === g.last) return g.t;
+            if (ts < g.last) {
+                if (ts !== g.hm) { g.hm = ts; g.ht = ts; for (let i = 0; i < 4; i++) if (g.rm[i] === ts) g.ht = g.rt[i]; }
+                return g.ht;
+            }
+            const d = g.last ? ts - g.last : 0;
+            g.rm[g.rn & 3] = g.last; g.rt[g.rn++ & 3] = g.t; g.last = ts;
+            if (!(d > 3 && d < 1000)) { g.t = Math.max(g.t, ts); return g.t; }         // the first mark, a pause: from the mark
+            if (!g.P) {                                                                // the period: the mean of 60 intervals near their median
+                g.t = Math.max(g.t, ts); if (d < 100) g.dts.push(d); if (g.dts.length < 60) return g.t;
+                const m = g.dts.slice().sort((a, b) => a - b)[30], near = (x) => Math.abs(x - m) < 0.2 * m;
+                const mean = (a) => { const ok = a.filter(near); return ok.length ? ok.reduce((x, y) => x + y, 0) / ok.length : 0; };
+                const older = g.dts.slice(0, 30), newer = g.dts.slice(30);
+                if (Math.abs(mean(older) - mean(newer)) > 0.15) { g.dts = newer; return g.t; }   // no steady rate (a variable-rate display): the marks
+                g.P = mean(g.dts); g.dts = []; g.miss = 0; g.dr = 0; return g.t;
+            }
+            // the intervals' running mean against the period: a mark's own deviation cancels out in the next interval, a
+            // display whose rate changes does not - its marks are the truth, the rhythm is not
+            g.dr += (Math.max(-2, Math.min(2, d - Math.max(1, Math.round(d / g.P)) * g.P)) - g.dr) / 16;
+            if (Math.abs(g.dr) > 0.3) { g.P = 0; g.taken++; g.t = Math.max(g.t, ts); return g.t; }
+            const k = Math.max(1, Math.round((ts - g.t) / g.P)), e = ts - (g.t + k * g.P);
+            if (Math.abs(e) > Math.min(4, 0.4 * g.P)) { g.t = Math.max(g.t, ts); g.taken++; if (++g.miss > 8) g.P = 0; return g.t; }
+            g.miss = Math.max(0, g.miss - 0.05); g.P += 0.0006 * e; g.t += k * g.P + 0.05 * e;
+            if (Math.abs(g.t - ts) < 1e-6) g.t = ts;                                   // an exact mark is the time itself
+            return g.t;
         }
         /** The display's interval (ms) of one game frame: locked k / hz, else 1000 / fps. */
         fm() { return this.k ? 1000 * this.k / this.hz : 1000 / this.fps; }
@@ -66,6 +113,7 @@ const WBTAKT = (() => {
         /** Every display frame: measure the display, then (unless paused) grant frames up to now + the horizon.
          *  turbo (1.8): frames to grant beyond `done` now, whatever the clock says (loading); 0 / none = the clock. */
         tick(ts, done, paused, turbo) {
+            if (this.even) this.display(ts);                                           // 1.9: the rhythm goes on while nothing is drawn
             if (this.last) { const d = ts - this.last; if (d > 3 && d < 45) { this.dts.push(d); if (this.dts.length > 120) this.dts.shift(); } }
             this.last = ts; this.cnt++;
             if (this.dts.length >= 60 && this.cnt % 30 === 0) {
@@ -120,7 +168,8 @@ const WBTAKT = (() => {
         }
         /** The display times of this frame: the camera / sprites tv = ts - latC, the objects tvO = ts - latO (adaptive:
          *  the longest of the last 16 passes - the game's lead + 8 ms, within latO..latOMax, up 1 ms / down 0.1 ms per
-         *  display frame; fixed when the engine extrapolates); under the lock the camera is one frame less 2 ms behind. */
+         *  display frame; fixed when the engine extrapolates); under the lock the camera is one frame less 2 ms behind.
+         *  1.9: with display: 'even' they are taken from display(ts), which is returned as `ts` (else the mark itself). */
         view(ts, newest) {
             const FM = this.fm();
             if (!this.extrap && this.lens.length && this.latOMax > this.LATO) {
@@ -129,7 +178,8 @@ const WBTAKT = (() => {
                 this.latO += d > 0 ? Math.min(1, d) : Math.max(-0.1, d);
             } else this.latO = this.LATO;
             const latC = this.k ? FM - 2 : this.LATC, latO = this.k ? Math.max(this.latO, 2 * FM - 2) : this.latO;
-            return { tv: ts - latC, tvO: ts - latO, latC, latO };
+            const te = this.even ? this.display(ts) : ts;
+            return { tv: te - latC, tvO: te - latO, latC, latO, ts: te };
         }
         /** The pair around time t in `list` (objects with .t ascending): { a, b, f } with f in 0..1; without the next
          *  one, extrapolate from the previous pair (f up to 2, ext: true) when allowed, else the last one alone
@@ -163,7 +213,8 @@ const WBTAKT = (() => {
         }
         stats() {
             return { version: VERSION, hz: this.hz ? +this.hz.toFixed(2) : 0, k: this.k, fm: +this.fm().toFixed(3), granted: this.granted,
-                     ahead: this.lastT ? this.lastT - this.now() : 0, missing: this.missing, latC: this.k ? this.fm() - 2 : this.LATC, latO: this.latO, late: this.late() };
+                     ahead: this.lastT ? this.lastT - this.now() : 0, missing: this.missing, latC: this.k ? this.fm() - 2 : this.LATC, latO: this.latO, late: this.late(),
+                     even: this.even ? [+this.dg.P.toFixed(4), this.dg.taken] : null };
         }
     }
     /** The keys as bits, changed at the event: map = { KeyCode: bit }; onchange(bits) runs at once (the game takes
