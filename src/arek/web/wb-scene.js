@@ -1,4 +1,4 @@
-// wb-scene.js 2.26 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
+// wb-scene.js 2.27 - the scene of a rebuild on the display's clock (amiga-re-kit, docs/WB-PLYNULOST.md, module G, kit 0.9.0; 1.1 kit 0.9.1
 // after Superfrog's switch - KIT-GAPS 40-43: screen-fixed sprites, the means over the interpolated camera, a layer of
 // drawings without identity, a guard for a pass that never changes, one timebase; 1.2 kit 0.9.2 - KIT-GAPS 44-46: no
 // interpolation across a jump, sprites[].id, camMean for both axes; 1.3 kit 0.9.3 - objects[].ox/oy, the drawing's offset
@@ -59,6 +59,11 @@
 // -2..+1 rows against the HUD as the view's camera moved against the window and the HUD shimmered): band row - the window's top
 // in the band (palScreen when given, else extY), clamped to the palette's rows - on both paths. The ground and everything
 // that moves with it keep the world row's palette.
+// 2.27 kit 1.27.0 - a layer with a band goes with its band (Shadow of the Beast III, KIT-GAP G28): with palAnchor 'screen' the band stands on
+// the game's screen rows in the view (c.palScreen), the layer's picture stood on the margin's (extY) - the same but where the view
+// stops at a limit: there the band cut up to extY rows off the picture and the background showed under it. Now c.layers[].cam of such
+// a layer is less c.palScreen, in whole rows as the band and the palette. Without a band, with ground, sideways and without palAnchor:
+// as before.
 // 2.26 kit 1.26.0 - palWorld and the screen's place in the view (Shadow of the Beast III, KIT-GAP G27): c.palScreen is where the view's
 // margins put the game's screen, no longer moved by the camera's smoothing or by a game's camera past a limit; palWorld [lo, hi]
 // (c.palW) looks a range of colours up by the world's row, on both paths; docs/WB-PLYNULOST.md 2.28;
@@ -141,7 +146,8 @@
 //                                        (default under it, in its holes); cut = the ground is not drawn on its band; idx + origin
 //                                        as back's picture, or no idx: the page's adapter gives the pixels (wb-kresba game.layer).
 //                                        compose() gives every layer's camera at display time (c.layers, as back's: the same pair
-//                                        and fraction or camMean's window, less the view's margins). ground (2.23, optional) =
+//                                        and fraction or camMean's window, less the view's margins; 2.27: with palAnchor 'screen'
+//                                        a layer with a band less c.palScreen, as its band). ground (2.23, optional) =
 //                                        true: the layer is part of the map (one pixel of it = one of the map) - composed at
 //                                        the view's camera plus its own offset cam - rec.cam (interpolated between the frames as
 //                                        a layer's camera is), so it stays on its tiles where the view stops at the map's edge;
@@ -165,6 +171,8 @@
 //                                        per-pair rule of 2.4 (a thing that flies in the world and holds its screen position for a
 //                                        pass or two while the camera moves - a shot at its turn);
 //                                        alpha (2.8, optional, 0..1, default 1) = blended with what is below it (a fade-in);
+//                                        pal (wb-kresba 1.7, optional) = { lo, rgb }: colours of its own from index lo on - drawn by wb-kresba,
+//                                        reference() and the GPU path take the palette's rows;
 //                                        scale (2.10, optional) = [sx, sy], default 1: drawn at that size, interpolated between
 //                                        the pair; anchor (2.10, optional) = [ax, ay] in the object's own pixels, default [0, 0],
 //                                        the point of the image that stays at (x + ox, y + oy)
@@ -248,7 +256,7 @@
 // Pure functions (Node too): lerp, clampCam, windowMean, pairById, fnv1a, x17, reference. No game data.
 'use strict';
 const WBSCENE = (() => {
-    const VERSION = '2.26';
+    const VERSION = '2.27';
     const OWNERS = ['none', 'window', 'map', 'back', 'or', 'over', 'objects', 'sprites'];   // 2.24: reference()'s owner map
     const lerp = (a, b, f) => a + (b - a) * f;
 
@@ -504,10 +512,11 @@ const WBSCENE = (() => {
         const offY = o.fixedAxis && o.fixedAxis.axis === 'y' ? (fr) => viewCam(fr)[1] - o.fixedAxis.value : (fr) => { const v = viewCam(fr); return clampCam(v[0], v[1], fr.limits, fr.window, { x: 0, y: 0 })[1] - clampedOf(fr, 1); };
         const cmY = o.camMean && o.camMean.tau > 0 ? windowMean(camRun, tv, o.camMean.tau, offY, { shape: o.camMean.shape || 'box', step: o.camMean.step }) : null;
         const screenAt = cmY === null ? lerp(offY(A), offY(B), f) : cmY;
+        const palScreen = o.palAnchor === 'screen' ? Math.round(screenAt) : null;   // 2.3 (KIT-GAP 27): the band row of the game's screen row 0
         return { A, B, f, OA, OB, of, cam: vcam, spriteCam, gcam, win, winAt: winOrigin(B), winRows: winRowsOf(B.window), map: B.map || null, limits: lim, objs, sprs, hud: B.hud || null, back: backOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped, vcam),
-                 layers: layersOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped, vcam),   // 2.20
+                 layers: layersOf(frames, A, B, f, tv, o, ext, view.S || 1, sub, jumped, vcam, palScreen),   // 2.20
                  W: win.w + 2 * ext.x, H: win.h + 2 * ext.y, S: view.S || 1, ext, fixed: o.fixedAxis || null, n: B.n, sub,
-                 palScreen: o.palAnchor === 'screen' ? Math.round(screenAt) : null,   // 2.3 (KIT-GAP 27): the band row of the game's screen row 0
+                 palScreen,
                  palW: o.palWorld ? worldPal(camRun, B, o.palWorld, Math.floor(vcam[1]) - 1, win.h + 2 * ext.y + 3) : null };   // 2.26
     }
     /** 2.26: the palette rows of the colours lo .. hi by WORLD row, top .. top + rows - 1: from frame B where its palette has the row,
@@ -543,8 +552,9 @@ const WBSCENE = (() => {
      *  2.23: a layer with ground is part of the map - the view's camera (vcam: clamped at the map's edge, its mean, a fixed axis)
      *  plus the layer's OFFSET from the game's camera (cam - rec.cam per frame) at display time: the offset is interpolated as a
      *  layer's camera is (the pair and fraction or camMean's window, the short way round, not across a jump) - a layer that
-     *  flows over the map (water, 3 rows a pass) moves evenly and stays on the map. */
-    function layerAt(of, frames, A, B, f, tv, o, ext, S, sub, jumped, vcam) {
+     *  flows over the map (water, 3 rows a pass) moves evenly and stays on the map.
+     *  2.27: scrY = c.palScreen (null without palAnchor 'screen'): the view's row of the game's screen row 0, for a layer with a band. */
+    function layerAt(of, frames, A, B, f, tv, o, ext, S, sub, jumped, vcam, scrY) {
         const bk = of(B); if (!bk) return null;
         const wrap = wrapOf(bk.wrap);
         if (bk.ground && vcam) {
@@ -570,16 +580,16 @@ const WBSCENE = (() => {
             bc = [windowMean(run, tv, o.camMean.tau, (fr) => near(fr, 0), sh), windowMean(run, tv, o.camMean.tau, (fr) => near(fr, 1), sh)];
         }
         else { const fa = of(A) ? [near(A, 0), near(A, 1)] : null, from = fa && !jumped(fa, bk.cam) ? fa : bk.cam; bc = [lerp(from[0], bk.cam[0], f), lerp(from[1], bk.cam[1], f)]; }
-        bc = [bc[0] - ext.x, bc[1] - ext.y];
+        bc = [bc[0] - ext.x, bc[1] - (bk.band && scrY != null ? scrY : ext.y)];   // 2.27: a picture with a band stands where the band does
         const d = sub ? [Math.round(bc[0] * S - sub.w[0] / 256), Math.round(bc[1] * S - sub.w[1] / 256)] : [Math.floor(bc[0] * S), Math.floor(bc[1] * S)];
         return { rec: bk, cam: bc, d, origin: bk.origin || bk.cam, wrap };
     }
     /** 2.20 (Shadow of the Beast III): rec.layers - every layer of frame B at display time, in the record's order (the page
      *  draws them bottom up): { id, rec, cam (its pixel at the view's top-left, fractions), d, origin, wrap, band, over, cut }. */
-    function layersOf(frames, A, B, f, tv, o, ext, S, sub, jumped, vcam) {
+    function layersOf(frames, A, B, f, tv, o, ext, S, sub, jumped, vcam, scrY) {
         if (!B.layers || !B.layers.length) return null;
         const pick = (id) => (fr) => { const ls = fr.layers; if (ls) for (let i = 0; i < ls.length; i++) if (ls[i].id === id) return ls[i]; return null; };
-        return B.layers.map((L) => Object.assign(layerAt(pick(L.id), frames, A, B, f, tv, o, ext, S, sub, jumped, vcam), { id: L.id, band: L.band || null, over: !!L.over, cut: !!L.cut, ground: !!L.ground }));
+        return B.layers.map((L) => Object.assign(layerAt(pick(L.id), frames, A, B, f, tv, o, ext, S, sub, jumped, vcam, scrY), { id: L.id, band: L.band || null, over: !!L.over, cut: !!L.cut, ground: !!L.ground }));
     }
     function wrapOf(wr) { return [wr === true || wr === 'x' || wr === 'xy', wr === true || wr === 'y' || wr === 'xy']; }
     /** The back layer's index at its game pixel (gx, gy), 255 outside a picture that does not wrap. */

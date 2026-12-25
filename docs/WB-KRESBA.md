@@ -108,7 +108,8 @@ game.terrain = (wy, x0, w, out) => {...};            // the ground; with layers 
 - **The order**, bottom up: colour 0 of every row (the Copper's background), the layers that are not `over` in the record's
   order, the ground with its holes, `game.ground`, the layers that are `over`, the objects, the sprites, `game.top`.
 - **`band`** = window rows `[y0, y1)` the layer shows on, fixed on the screen. Without it the layer shows wherever it has
-  pixels (a picture that does not wrap vertically is its own band). The band and `cut` are taken from the newer frame
+  pixels (a picture that does not wrap vertically is its own band). With `palAnchor: 'screen'` the layer's picture goes with
+  its band where the view stops at a limit (wb-scene 2.27). The band and `cut` are taken from the newer frame
   of the pair, the layer's camera from the mean: for a layer that is anchored in the WORLD and moves vertically
   (Shadow of the Beast III's floor at a jump) the two part and black stripes show. Leave such a layer's band free -
   wider than its rows by the camera's reach, no `cut` - give the layer in every record, and let the adapter cut the
@@ -177,6 +178,42 @@ one palette per device row of the view (rows with the same pair share one) and h
 a device row the ground and a layer with `ground` are two copies, each with its own world rows. A thing that uses no colour of
 the range is drawn as before, from the same cached images. A page needs no palette of its own between the stages.
 
+## 1.7 (kit 1.27.0): an object in its own colours, the memory of the drawing
+
+- **`objects[].pal = { lo, rgb }`** (Shadow of the Beast III, KIT-GAP G29): `rgb` = r, g, b of the colours `lo`, `lo + 1` ... one
+  after another. The game has one set of seven colours for its foreground and rewrites it at a zone's border. In its own window
+  nobody sees a thing of the other zone then; a wider view shows both, and the one at the edge took the wrong colours. With `pal`
+  the object and its extras (`game.after`) take those indices from `rgb` on every row, the others from the rows as before; its
+  place, fraction, alpha, the foreground over it, `game.frame` and `game.op` as for any object (a flash whose colour is in the
+  range takes the object's). An object that uses only its own colours is one image wherever it stands. `compose()` does nothing with
+  it, and `WBSCENE.reference` and the GPU path do not know it.
+- **The layers' strips** (KIT-GAP G30) keep their canvases: two for each layer by its place in the paint, which only grow, and one image
+  data for all. Up to 1.6 there were two for all layers, so bands of different heights made a new canvas and new image data for
+  every strip of every paint. The palettes per device row of `palWorld` are used again too.
+- **Equal rows of a strip** (KIT-GAP G31): at S device px a game px a strip shows every row of the layer S times one after another.
+  Rows with the same row of the layer and the same palette are copied, as the ground's are since 1.2; a row of the layer's
+  picture is taken in pieces when the layer stands on whole columns of it (its origin; the camera's fraction does not matter).
+- **The images kept between paints** have a limit in MB beside the count of 800: `opt.cacheMB`, default 2 x S x S, at least
+  16. The least recently used go at the end of a paint, never one that this paint drew, and give their memory back at once.
+  `info()` tells `mb` and `dropped`. A page that needs more than the limit in a few paints makes images again: raise it when
+  `dropped` grows all the time.
+
+Measured on the games' pages in headless Chromium, both versions painting the same compositions in turn (every 2nd - 6th view
+compared, 25-30 s of random play a run): Shadow of the Beast III, worlds 1-4, 0 pixels differ in 1 143 views, Turrican II's first level
+0 in 710. `pal` against the page's own drawing of such objects: 0 pixels in 3 080 views of worlds 1-4 (the foreground's objects given
+other colours; a real thing of another zone was drawn 2 000 times, about half of them in compared views; in world 3 with the terrain's cover off, as the page's own drawing cuts it
+out of the picture beforehand). World 2 at 8x: 178 -> 6.5 canvases and 50 -> 0.2 MB of image data a second at 21 paints a
+second. The paint's median in worlds 1-4: 3.0-4.7 -> 2.6-4.0 ms; Turrican II (no layers there) unchanged. The limit's default: 50 s of Turrican
+II took 15 MB at 3x where it allows 18, SWIV 2 MB at 4x; Shadow of the Beast III's own measurement at 7x 17-81 MB of 98.
+With the equal rows copied (G31, measured after the rest): 0 pixels in 1 759 views of worlds 1-4 against 1.6, the paint's median 2.5-4.0 ->
+1.7-2.8 ms at 2x; five layers in bands at 7x in Node 1.6 -> 0.9 ms; 15 000 random compositions with the same image data as before.
+The game's own check of the candidate (Shadow of the Beast III): `arek web fidelity` 0 of 33 177 600 pixels, `arek web test` 175 / 0 in three
+modes, replays equal at 50 / 60 / 144 Hz; in Chrome in a window, world 2 at 7x, 35.9 -> 6.9 MB/s of image data against its own patched copy of
+1.6. A thing with `pal` under the terrain (world 3, 324 views at 1x, 3x and 7x): with `pal` equal to the rows' colours the same pixels as without
+it; against the page's own drawing up to 56 device pixels in 84 views, in the one column where the thing goes behind the
+terrain - the kit cuts by a mask on device pixels, as for every object, the page had cut the picture beforehand.
+Not measured: a computer that is really hot, Safari, a 120 Hz display, the later levels of Turrican II and SWIV.
+
 ## Checks
 
 - `tests/test_wb_kresba.py`: at a whole camera, alpha 1 and whole device pixels the drawing is wb-scene's reference
@@ -191,6 +228,11 @@ the range is drawn as before, from the same cached images. A page needs no palet
 - 1.5: a thing composed with the camera is the reference's picture and is cut by the foreground; one on the screen by its pair is not.
 - 1.6: `test_colours_that_go_with_the_world` - a ground with holes, a sky layer and a floor that is part of the map between two frames, every
   pixel by the rules, a quarter of a game row further as the mean of the two copies; objects and a sprite against the reference.
+- wb-scene 2.27: `test_a_band_shows_its_whole_picture_where_the_view_stops` - two bands of a sky, every row of the view by the rules,
+  inside the map and at both limits.
+- 1.7: `test_an_object_in_colours_of_its_own` - against the same view drawn with those colours in every row of the palette, 12 cases;
+  `test_the_strips_of_layers_are_made_once`, `test_the_images_have_a_limit_in_megabytes` - what a paint makes and keeps, counted in Node;
+  `test_equal_rows_of_a_strip_are_copied_and_a_row_is_taken_in_pieces` - the image data of the strips by the rules, 1 296 cases, and how many rows were copied.
 - `tests/test_web_fidelity.py` (1.4): the stages in order, the stage of an object's, a sprite's, the ground's and
   `game.top`'s pixel, the count of every stage's pixels, the recorder's picture = the canvas = wb-scene's still picture.
 - SWIV (kit session, its page read-only): every 10th paint of its `sw_draw.js` painted again by `wb-kresba.js` with an

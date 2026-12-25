@@ -7,6 +7,20 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.27.0 (2026-12-25)
+
+- wb-kresba 1.7: `objects[].pal = { lo, rgb }` - an object in colours of its own instead of the palette's rows (Shadow of the Beast III's
+  KIT-GAP G29: things of two zones in one wide view; `docs/WB-KRESBA.md`, 1.7).
+- wb-kresba 1.7 (KIT-GAP G30): the layers' strips keep their canvases - bands of different heights made a new one for every strip of every
+  paint (world 2 at 8x: 178 -> 6.5 canvases, 50 -> 0.2 MB of image data a second); the kept images have a limit in MB beside
+  the count (`opt.cacheMB`, default 2 x S x S, at least 16). The picture is the same.
+- wb-kresba 1.7 (KIT-GAP G31): a strip's device rows that show the same row of the layer in the same palette are copied, a row of the
+  layer's picture is taken in pieces instead of pixel by pixel. Five layers in bands at 7x: 1.6 -> 0.9 ms a paint (Node). The
+  picture is the same.
+- wb-scene 2.27 (Shadow of the Beast III's KIT-GAP G28): with `palAnchor: 'screen'` the picture of a layer with a `band` goes with
+  the band where the view stops at a vertical limit; up to 2.26 the band cut up to `extY` rows off it and the background showed
+  (`docs/WB-PLYNULOST.md`, 2.29). Without a band, with `ground` or without `extY` nothing changes.
+
 ## 1.26.0 (2026-12-23)
 
 - wb-takt 1.9: `create({ display: 'even' })` - the picture's time on the display's own rhythm (Shadow of the Beast III's

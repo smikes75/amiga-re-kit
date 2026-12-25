@@ -744,7 +744,7 @@ An object's id must be what holds for its life: the game's node and the part, no
 own (Xenon 2). The game after it has six sprite bands at four speeds, a floor in five more and two playfields:
 `rec.layers = [{ id, cam, w, h, wrap, band, over, cut, idx, origin }]` - any number, each composed as `back` is (the same
 pair of frames and fraction or camMean's window, the short way round a wrapped axis, not across a jump, less the view's
-margins) into `c.layers`, in the record's order. They are drawn by `wb-kresba` 1.3 (docs/WB-KRESBA.md): Enhanced draws
+margins; a layer with a band under `palAnchor: 'screen'`: 2.29) into `c.layers`, in the record's order. They are drawn by `wb-kresba` 1.3 (docs/WB-KRESBA.md): Enhanced draws
 from the game's state, and `reference()` / the GPU path - the chips' picture taken apart - keep `back` only.
 
 **2.23 (kit 1.16.2, Shadow of the Beast III): a thing the camera follows, a thing that flies (wb-scene 2.21).** The
@@ -1188,3 +1188,15 @@ the edge of the ground. One drawing took 5.3 ms against 4.8 in world 3 and 3.9 a
 game's session then drew the same frames at the same times both ways, with its own correction and with `palWorld`: 0 pixels differ in 900
 views of worlds 1-5, on the spot and running (without `palWorld` 220 of 720 views of worlds 1-4 differ; world 5 does not switch these
 colours by rows, so there it only shows that the option does no harm).
+
+**2.29 (kit 1.27.0, Shadow of the Beast III): a layer with a band goes with its band (wb-scene 2.27).** With `palAnchor:
+'screen'` a layer's `band` and the palette stand on the rows of the game's screen (`c.palScreen`), the layer's picture stood
+where the margin puts it (`cam - extY`). Both are the same place until the view stops at a limit: at the map's lower edge the
+screen lies up to `extY` rows lower in the view, and the band cut that many rows off its picture and left the background
+under it (KIT-GAP G28; `extY` 12: picture at row 62, band at row 74). The picture of a layer with a band is now composed
+at `cam - c.palScreen`, in whole rows as the band and the palette, on the way to the limit too. Unchanged: a layer
+without a band (it keeps the margin's place and moves by fractions), one with `ground`, the sideways axis (a band has no
+sides, and the palette does not depend on it) and a page without `palAnchor: 'screen'`, whose bands stand on the margin's rows
+themselves. With `extY` 0 nothing changes. Checked by the composition (inside the map, at both limits, on the way, with
+`camMean` and without) and by the picture `wb-kresba` draws; not on a game: Shadow of the Beast III has gone over to
+a view without a vertical margin.

@@ -24,7 +24,7 @@ def js(expr):
 
 
 def test_version_and_files():
-    assert js('S.VERSION') == '2.26' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
+    assert js('S.VERSION') == '2.27' and 'wb-scene.js' in web.FILES and (WEB / 'scene-demo.html').exists()
 
 
 def test_view_camera_inside_the_limits():
@@ -832,6 +832,31 @@ def test_layers_have_a_camera_of_their_own():
     assert r['cams'] == [[-2.5, -2], [11, -7], [97, 5], [297, -2]]
     r = js(with_mk(body % (0, 0, 0, '{}')))                                              # at frame A
     assert r['cams'][1] == [10, -5] and r['cams'][0] == [-1.5, 0] and r['cams'][2] == [100, 7]
+
+
+def test_a_layer_with_a_band_goes_with_its_band_where_the_view_stops():
+    """2.27 (Shadow of the Beast III's KIT-GAP G28): with palAnchor 'screen' a layer's band stands on the game's screen rows in the view
+    (c.palScreen), its picture stood on the margin's: the same but where the view stops at a limit - there the band cut rows off the
+    picture and showed the background under it. The picture of a layer with a band goes with the band, in whole rows; a layer without
+    a band, one of the ground, the other axis and a page without palAnchor stay as they were."""
+    r = js("""(() => { const win = { w: 288, h: 192, idx: new Uint8Array(288 * 192).fill(255), pal: new Uint8Array(192 * 128), palTop: 0 };
+        const at = (ys, tv, opt, more) => { const fr = ys.map((y, i) => ({ n: i, t: i * 20, cam: [100, y], limits: { x0: 100, x1: 1000, y0: 0, y1: 400 }, window: win, objects: [], sprites: [],
+                layers: [{ id: 'sky', cam: [0, -50], band: [50, 60] }, { id: 'far', cam: [0, -50] }, { id: 'floor', cam: [100, y - 50], band: [50, 60], ground: true }] }));
+            const c = S.compose(fr, tv, { S: 3, extX: 48, extY: 12 }, Object.assign({ subpixel: true, palAnchor: 'screen' }, opt || {}), null), r9 = (v) => Math.round(v * 1e9) / 1e9;
+            const top = c.palScreen === null ? c.ext.y : c.palScreen;
+            return { scr: c.palScreen, sky: r9(-c.layers[0].cam[1] - top), far: r9(-c.layers[1].cam[1] - 50), floor: r9(c.layers[2].cam[1] - c.cam[1]), x: r9(c.layers[0].cam[0]), d: c.layers[0].d[1] + Math.round(3 * (top + 50)) }; };
+        const still = (y) => [y, y, y, y], M = { camMean: { tau: 19.968, step: 1 } }, down = [370, 376, 382, 388, 394, 400, 400, 400];
+        const way = (o) => { const out = []; for (let t = 40; t <= 130; t += 2.5) out.push(at(down, t, o)); return out; };
+        return { mid: [at(still(300), 55), at(still(300), 55, M)], low: [at(still(400), 55), at(still(400), 55, M)], high: [at(still(0), 55), at(still(0), 55, M)],
+                 plain: at(still(400), 55, { palAnchor: null }), way: way({}), wayMean: way(M) }; })()""")
+    assert all(e['scr'] == 12 for e in r['mid']) and all(e['scr'] == 24 for e in r['low']) and all(e['scr'] == 0 for e in r['high'])
+    every = r['mid'] + r['low'] + r['high'] + r['way'] + r['wayMean']
+    assert all(e['sky'] == 50 for e in every), [e['sky'] for e in every]                # the picture's first row = the band's first row, on the way to the limit too
+    assert all(abs(e['d']) <= 1 for e in every), [e['d'] for e in every]               # in device rows as well (to the ground's fraction)
+    assert {e['scr'] for e in r['way']} >= {12, 15, 18, 24} and {e['scr'] for e in r['wayMean']} >= {12, 15, 18, 24}
+    assert all(e['far'] == 12 for e in every) and all(e['floor'] == -50 for e in every)  # without a band: the margin's rows; of the ground: its offset cam - rec.cam from the view's camera
+    assert all(e['x'] == -48 for e in every)                                           # at the left limit (x0 = 100) nothing moves sideways
+    assert r['plain'] == {'scr': None, 'sky': 50, 'far': 12, 'floor': -50, 'x': -48, 'd': r['plain']['d']}
 
 
 def test_a_layer_of_the_ground_stays_on_the_map_where_the_view_stops():

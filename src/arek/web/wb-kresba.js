@@ -1,4 +1,4 @@
-// wb-kresba.js 1.6 (kit 1.26.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
+// wb-kresba.js 1.7 (kit 1.27.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
 // (amiga-re-kit, docs/WB-KRESBA.md; decision 2026-11-17: Enhanced = the exact translated logic + a renderer of its own; SWIV's web/sw_draw.js made general).
 // 1.1 (Turrican II KIT-GAP, kit 1.0.100): the view starts at c.cam (compose() gives the view's top-left; 1.0 took ext off it again,
 // so with margins the whole picture was ext px off - SWIV has none); the hardware sprites c.sprs are drawn as WBSCENE.reference
@@ -22,6 +22,12 @@
 // 1.6 (kit 1.26.0, wb-scene 2.26's palWorld, Shadow of the Beast III's KIT-GAP G27): with c.palW the colours lo .. hi take the palette of
 // the WORLD row under the device row - in the ground, the layers, the objects, their extras and the sprites - and the others
 // their screen (or window) row as before; without it nothing changes.
+// 1.7 (kit 1.27.0, Shadow of the Beast III's KIT-GAPs G29 and G30): objects[].pal = { lo, rgb } - an object in colours of its own (a game
+// that rewrites a set of colours at a zone's border: a wider view shows things of both zones at once); the layers' strips keep
+// their canvases from paint to paint (each layer its own two, they only grow - bands of different heights made a new canvas and new
+// image data for every strip of every paint: 198 MB/s at 7x); the cache of images has a limit in MB beside the count of
+// 800 (opt.cacheMB) and gives the memory of a dropped image back at once. KIT-GAP G31: a strip's device rows that show the same row of
+// the layer in the same palette are copied, a row of the layer's picture is taken in pieces. Without pal the picture is 1.6's.
 // 1.4 (kit 1.23.0, arek web fidelity): opt.stage(name) is called after every stage of the drawing - 'back' (colour 0 of the rows under
 // the layers), 'layer ID' after each layer, 'ground' (the terrain, the window layer and game.ground), 'objects', 'sprites', 'top'
 // (game.top) - and WBKRESBA.stages(ctx, w, h) is a recorder for it: it reads the canvas at every stage and keeps, for every pixel,
@@ -40,6 +46,8 @@
 //                                     Any coordinates may be asked for: a layer that repeats wraps them itself. Not called for a
 //                                     layer whose record holds a picture (idx)
 //   cover(wy, x0, w, out) -> bool     1 where the foreground covers world row wy (objects that are behind it are hidden there)
+//   (an object's record may carry pal = { lo, rgb }, 1.7: rgb = r, g, b of the colours lo, lo + 1 ... one after another; the object and
+//                                     its extras take those colours from it on every row, any other colour from the rows as before)
 //   frame(ob) -> { pix, w, h, ox, oy, key, used? } | null    the object's picture by its identity (graphics from the disk, a frame
 //                                     built at run time from RAM ...): indices, 255 transparent; null = the composition's own ob.idx
 //   skip(ob) -> bool                  not drawn at all (SWIV: a band object whose node the window object draws whole)
@@ -59,7 +67,9 @@
 //      grid, a boss without a hook) over the terrain where it is not 255; 'all' = c.win.idx (at window.origin, its rows) and then
 //      c.win.over, as WBSCENE.reference's playfield; both after game.indices and below the objects, not interpolated (frame B);
 //      sprites (true) - 1.1: draw c.sprs; holes (false) - 1.3: the ground's index 255 is a hole also without layers;
-//      stage (none) - 1.4: a function called with the stage's name after each stage (see stages()).
+//      stage (none) - 1.4: a function called with the stage's name after each stage (see stages());
+//      cacheMB (CACHE_MB) - 1.7: the images kept between paints, in MB (4 bytes a device pixel); the least recently used go first, at the end
+//      of a paint, never one that this paint drew.
 //      Not drawn: c.back, c.win.or, c.hud.
 // Returns { pos, ms }: pos = [id, x, y] where each object was really drawn (world px, its logical anchor - websmooth's objs),
 // ms = the paint's time (WBLONGRUN.drawMs). Palette: c.win.pal rows (RGBA) from c.win.palTop; an object with the ground takes the
@@ -67,13 +77,28 @@
 // c.W x c.H game px from c.cam (compose() gives the view's top-left, the window at ext inside it); a camera fraction on x and y.
 'use strict';
 (function (root) {
-    const VERSION = '1.6';
+    const VERSION = '1.7', CACHE_MB = 2, CACHE_MIN = 16;                       // 1.7: the images' limit = CACHE_MB x S x S, at least CACHE_MIN
     const fnv = (a) => { let h = 0x811c9dc5; for (let i = 0; i < a.length; i++) h = Math.imul(h ^ a[i], 16777619); return h >>> 0; };
     const usedOf = (pix) => { let u = 0; for (let i = 0; i < pix.length; i++) if (pix[i] !== 255) u |= 1 << (pix[i] & 31); return u >>> 0; };
     function create(doc) {
-        const st = { cache: new Map(), used: new Map(), pos: [], ms: undefined, msMax: 0, sprs: 0 };
+        const st = { cache: new Map(), used: new Map(), pos: [], ms: undefined, msMax: 0, sprs: 0, mb: 0, dropped: 0 };
+        let turn = 0, fresh = false, lastMax = 0;                               // 1.7: the paint's number (on every image it draws), an image was made
         const canvas = (w, h) => { const c = doc.createElement('canvas'); c.width = Math.max(1, w); c.height = Math.max(1, h); return c; };
-        const keep = (key, cv) => { if (st.cache.size > 800) st.cache.delete(st.cache.keys().next().value); st.cache.set(key, cv); return cv; };
+        const keep = (key, cv) => { cv._n = turn; cv._b = 4 * cv.width * cv.height; fresh = true; st.cache.set(key, cv); return cv; };
+        const kept = (key) => { const cv = st.cache.get(key); if (cv) { cv._n = turn; st.cache.delete(key); st.cache.set(key, cv); } return cv; };   // the Map's order = the order of use
+        // 1.7: at the end of a paint the least recently used images over 800 or over the limit in bytes go, those of this paint stay whatever
+        // they take. The sum is made anew (a page may take images out itself); a dropped canvas gives its memory back at once
+        function trim(max) {
+            if (!fresh && max === lastMax) return; fresh = false; lastMax = max;
+            let b = 0; for (const cv of st.cache.values()) b += cv._b;
+            for (const [key, cv] of st.cache) { if ((b <= max && st.cache.size <= 800) || cv._n === turn) break; b -= cv._b; st.cache.delete(key); cv.width = cv.height = 0; st.dropped++; }
+            st.mb = b / 1048576;
+        }
+        // 1.7: an object's own colours: { lo, hi, rgb, mask (the bits lo .. hi), sig (into the image's key) }
+        function ownOf(p) {
+            const lo = p && p.rgb ? p.lo | 0 : -1, n = lo < 0 ? 0 : Math.min(32 - lo, (p.rgb.length / 3) | 0); if (n <= 0) return null;
+            return { lo, hi: lo + n - 1, rgb: p.rgb, mask: n >= 32 ? 0xffffffff : (((1 << n) - 1) << lo) >>> 0, sig: '|p' + lo + '.' + n + '.' + fnv(p.rgb) };
+        }
         // the colours an image uses, per its rows: the key changes only when one of ITS colours changes (a pulsing colour elsewhere
         // does not recolour every image - SWIV: colour 7 every 4 frames filled the cache, 38-51 fps)
         function sigOf(p32, used, h, rp) {
@@ -85,18 +110,19 @@
         // indices coloured by their rows' palettes, enlarged k x by the nearest neighbour, with a transparent border of 1 device px
         // 1.2: rpd (optional) = the palette row per DEVICE row j of the k-times taller image - an image whose device rows straddle two
         // screen rows (palScreen, its top off the game-row grid) takes each device row's own row, as the reference
-        function image(key, pix, w, h, k, rp, pal, op, sc, fc, rpd) {
-            let cv = st.cache.get(key); if (cv) { st.cache.delete(key); st.cache.set(key, cv); return cv; }
+        function image(key, pix, w, h, k, rp, pal, op, sc, fc, rpd, own) {   // 1.7: own = colours that do not come from the rows (ownOf)
+            let cv = kept(key); if (cv) return cv;
             const hh = rpd ? h * k : h, small = canvas(w, hh), g0 = small.getContext('2d'), img = g0.createImageData(w, hh), d = img.data;
             for (let y = 0; y < hh; y++) { const q0 = (rpd ? rpd(y) : rp(y)) * 128, yr = rpd ? Math.floor(y / k) : y;
                 for (let x = 0; x < w; x++) { let c = pix[yr * w + x]; if (c === 255) continue; if (op === 1) c = sc; else if (op === 2) c = fc;
-                    const q = q0 + (c & 31) * 4, o = (y * w + x) * 4; d[o] = pal[q]; d[o + 1] = pal[q + 1]; d[o + 2] = pal[q + 2]; d[o + 3] = 255; } }
+                    const o = (y * w + x) * 4; if (own && (c & 31) >= own.lo && (c & 31) <= own.hi) { const j = ((c & 31) - own.lo) * 3; d[o] = own.rgb[j]; d[o + 1] = own.rgb[j + 1]; d[o + 2] = own.rgb[j + 2]; d[o + 3] = 255; continue; }
+                    const q = q0 + (c & 31) * 4; d[o] = pal[q]; d[o + 1] = pal[q + 1]; d[o + 2] = pal[q + 2]; d[o + 3] = 255; } }
             g0.putImageData(img, 0, 0);
             cv = canvas(w * k + 2, h * k + 2); const g = cv.getContext('2d'); g.imageSmoothingEnabled = false; g.drawImage(small, 1, 1, w * k, h * k);
             return keep(key, cv);
         }
         function softOf(key, cv, k, w, h, dw, dh, blur) {
-            const bk = key + '|soft' + blur; let b = st.cache.get(bk); if (b) return b;
+            const bk = key + '|soft' + blur; let b = kept(bk); if (b) return b;
             const p = Math.ceil(3 * blur); b = canvas(dw + 2 * p, dh + 2 * p); const g = b.getContext('2d'); g.filter = 'blur(' + blur.toFixed(2) + 'px)';
             g.drawImage(cv, 1, 1, w * k, h * k, p, p, dw, dh); b._p = p; return keep(bk, b);
         }
@@ -122,7 +148,8 @@
         // the weights as they are (a copy that is all holes is left out and takes its share with it); cuts = [[r0, r1]] rows of
         // the band cleared before it is put
         let acc = null, bgcv = null, bgimg = null, lrow = null;
-        const lcv = [], limg = [];
+        const lcv = []; let limg = null, ln = 0, lHd = 0;                        // 1.7: two canvases a layer (its place in the paint: ln), one image data for all
+        const wpool = []; let wn = 0;                                          // 1.7: worldPal's arrays, used again by the next paint
         function mix(ctx, Wd, y0, hh, draws, cuts) {
             draws = draws.filter((d) => d[0] && d[9] > 0.002); if (!draws.length || hh <= 0) return;
             ctx.globalAlpha = 1;
@@ -138,7 +165,7 @@
         // 1.3: one layer on the view's device rows r0 .. r1 - 1. Device row r shows the layer's row floor((r + cd) * VH / Hd) (cd = its
         // camera in device rows) with the palette of its screen row pr(r); a fraction of a device row / column = the next copy weighted
         function layerOn(ctx, L, G, o, S, VW, VH, Wd, Hd, r0, r1, p32, pr, wp) {   // 1.6: wp(i) = copy i's own palettes per device row
-            const hh = r1 - r0; if (hh <= 0) return;
+            const slot = ln; ln += 2; const hh = r1 - r0; if (hh <= 0) return;
             const rec = L.rec, cols = VW + 2, lcx = L.cam[0], lcy = L.cam[1], left = Math.floor(lcx), fx = (lcx - left) * S;
             const lx = o.blend ? Math.floor(fx) : Math.round(fx), ax = o.blend ? fx - lx : 0, cy = o.blend ? Math.floor(lcy * S) : Math.round(lcy * S), ay = o.blend ? lcy * S - cy : 0;
             const org = L.origin || rec.origin || rec.cam;
@@ -150,17 +177,24 @@
                 const out = lrow.subarray(0, cols); let ok = true;
                 if (pic) { let y = ly - pic.oy; if (pic.wy) y = ((y % pic.h) + pic.h) % pic.h;
                     if (y < 0 || y >= pic.h) ok = false;
+                    else if (pic.w > 0 && Number.isInteger(left - pic.ox) && rec.idx.subarray) {   // 1.7 (G31): whole columns: in pieces, not pixel by pixel
+                        const a0 = y * pic.w, x0 = left - pic.ox;
+                        if (pic.wx) for (let i = 0, x = ((x0 % pic.w) + pic.w) % pic.w; i < cols; x = 0) { const n = Math.min(cols - i, pic.w - x); out.set(rec.idx.subarray(a0 + x, a0 + x + n), i); i += n; }
+                        else { const b = Math.max(0, -x0), e = Math.min(cols, pic.w - x0); out.fill(255); if (e > b) out.set(rec.idx.subarray(a0 + x0 + b, a0 + x0 + e), b); } }
                     else for (let i = 0; i < cols; i++) { let x = left + i - pic.ox; if (pic.wx) x = ((x % pic.w) + pic.w) % pic.w; out[i] = x >= 0 && x < pic.w ? rec.idx[y * pic.w + x] : 255; } }
                 else { out.fill(255); ok = !!G.layer(rec, ly, left, cols, out); }
                 a = ok ? out.slice() : null; got.set(ly, a); return a; };
             const strip = (i, cd) => {
-                if (!lcv[i] || lcv[i].width !== cols || lcv[i].height !== hh) { lcv[i] = canvas(cols, hh); limg[i] = lcv[i].getContext('2d').createImageData(cols, hh); }
-                const d32 = new Uint32Array(limg[i].data.buffer), m = wp ? wp(i) : null, c32 = m ? m.p32 : p32, cr = m ? m.row : pr; let any = false;
+                const n = slot + i; if (!lcv[n] || lcv[n].width !== cols || lcv[n].height < hh) lcv[n] = canvas(cols, hh);
+                if (!limg || limg.width !== cols || limg.height < hh) limg = lcv[n].getContext('2d').createImageData(cols, hh);
+                const d32 = new Uint32Array(limg.data.buffer), m = wp ? wp(i) : null, c32 = m ? m.p32 : p32, cr = m ? m.row : pr; let any = false;
+                let la, lq = -1;                                               // 1.7 (G31): S device rows in a row show one row of the layer in one palette: copied, as devLayer does
                 for (let r = r0; r < r1; r++) { const a = rowOf(Math.floor((r + cd) * VH / Hd)), o0 = (r - r0) * cols, q32 = cr(r) * 32;
+                    if (a === la && q32 === lq) { d32.copyWithin(o0, o0 - cols, o0); continue; } la = a; lq = q32;
                     if (!a) { d32.fill(0, o0, o0 + cols); continue; }
                     for (let x = 0; x < cols; x++) { const ix = a[x]; if (ix === 255) d32[o0 + x] = 0; else { d32[o0 + x] = c32[q32 + (ix & 31)]; any = true; } } }
                 if (!any) return null;
-                lcv[i].getContext('2d').putImageData(limg[i], 0, 0); return lcv[i]; };
+                lcv[n].getContext('2d').putImageData(limg, 0, 0, 0, 0, cols, hh); return lcv[n]; };
             const S0 = strip(0, cy), S1 = ay > 0.002 ? strip(1, cy + 1) : null;
             const at = (cv, dx, wgt) => [cv, 0, 0, cols, hh, dx, 0, cols * S, hh, wgt];
             const draws = [at(S0, -lx, (1 - ax) * (1 - ay)), at(S1, -lx, (1 - ax) * ay)];
@@ -182,6 +216,7 @@
             const sg = typeof o.stage === 'function' ? o.stage : null;      // 1.4: told after every stage (stages())
             const Ls = c.layers || [], holes = Ls.length > 0 || !!o.holes;     // 1.3: layers with a camera of their own; the ground's 255 = a hole
             const ext = c.ext || { x: 0, y: 0 }, VW = c.W, VH = c.H, Wd = Math.round(VW * S), Hd = Math.round(VH * S), k = Math.max(1, Math.floor(S));
+            turn++; ln = wn = 0; if (lHd !== Hd) { lHd = Hd; lcv.length = wpool.length = 0; limg = null; }   // 1.7: another scale: the strips' canvases anew
             const win = c.win, pal = win.pal, prow = pal.length / 128, palTop = win.palTop | 0, winY = c.B.cam[1];
             const p32 = new Uint32Array(pal.buffer, pal.byteOffset, pal.length / 4);
             const palRow = (wy) => Math.min(Math.max(wy - winY + palTop, 0), prow - 1);
@@ -197,7 +232,7 @@
             const PW = c.palW || null, wmask = PW ? PW.hi - PW.lo >= 31 ? 0xffffffff : ((1 << (PW.hi - PW.lo + 1)) - 1) << PW.lo >>> 0 : 0;
             const w32 = PW ? new Uint32Array(PW.pal.buffer, PW.pal.byteOffset, PW.pal.length / 4) : null, made = new Map();
             const worldPal = (name, base, cd) => { const id = name + cd; let m = made.get(id); if (m) return m;
-                const q32 = new Uint32Array(Hd * 32), at = new Int32Array(Hd); let lb = -1, lw = -1;
+                const wp = wpool[wn] || (wpool[wn] = { q32: new Uint32Array(Hd * 32), at: new Int32Array(Hd) }), q32 = wp.q32, at = wp.at; wn++; let lb = -1, lw = -1;   // rows left from before are never asked for (at)
                 for (let r = 0; r < Hd; r++) { const b = base(r, cd), w = Math.min(Math.max(Math.floor((r + cd) * VH / Hd) - PW.top, 0), PW.rows - 1);
                     if (b === lb && w === lw) { at[r] = at[r - 1]; continue; }
                     lb = b; lw = w; at[r] = r; q32.set(p32.subarray(b * 32, b * 32 + 32), r * 32); q32.set(w32.subarray(w * 32 + PW.lo, w * 32 + PW.hi + 1), r * 32 + PW.lo); }
@@ -286,8 +321,9 @@
                 const gx = sx ? ext.x + e.scr[0] + ox : e.x + ox - vx, gy = sy ? ext.y + e.scr[1] + oy : e.y + oy - vy;   // in the view (game px, fractions)
                 const wy0 = Math.floor(vy + gy), sr0 = Math.floor(gy) - scr0 + palTop;
                 const rp = scrP !== null ? bandRows(gy) : sy ? (yy) => Math.min(Math.max(sr0 + yy, 0), prow - 1) : (yy) => palRow(wy0 + yy);   // 1.2: palScreen - the screen rows it is drawn on
-                const tw = thingRows(used, gy, scrP === null && sy), t32 = tw ? tw.p32 : p32, rpd = tw ? tw.rpd : devRows(gy), sig = rpd ? 'd' + sigOf(t32, used, h * k, rpd) : sigOf(p32, used, h, rp);
-                const cv = image(key + '|' + sig + '|' + k, pix, w, h, k, rp, tw ? tw.pal : pal, op, sc, flc, rpd);
+                const own = ob.pal ? ownOf(ob.pal) : null, ur = own ? (used & ~own.mask) >>> 0 : used;   // 1.7: ur = the colours it takes from the rows; none = one image wherever it is
+                const tw = thingRows(ur, gy, scrP === null && sy), t32 = tw ? tw.p32 : p32, rpd = tw ? tw.rpd : own && !ur ? null : devRows(gy), sig = rpd ? 'd' + sigOf(t32, ur, h * k, rpd) : sigOf(p32, ur, h, own && !ur ? () => 0 : rp);
+                const ck = key + (own ? own.sig : '') + '|' + sig + '|' + k, cv = image(ck, pix, w, h, k, rp, tw ? tw.pal : pal, op, sc, flc, rpd, own);
                 const px = gx * S, py = gy * S, dw = w * S, dh = h * S;
                 ctx.globalAlpha = a / 256;
                 const anchor = [gx - ox + vx, gy - oy + vy];
@@ -314,7 +350,7 @@
                     }
                 }
                 if (!done) {
-                    if (o.soft > 0 && op === 1) { const b = softOf(key + '|' + sig + '|' + k, cv, k, w, h, Math.round(dw), Math.round(dh), o.soft * S); ctx.imageSmoothingEnabled = true; ctx.drawImage(b, px - b._p, py - b._p); pos.push([ob.id, anchor[0], anchor[1]]); }
+                    if (o.soft > 0 && op === 1) { const b = softOf(ck, cv, k, w, h, Math.round(dw), Math.round(dh), o.soft * S); ctx.imageSmoothingEnabled = true; ctx.drawImage(b, px - b._p, py - b._p); pos.push([ob.id, anchor[0], anchor[1]]); }
                     else if (!o.subpixel || (Math.abs(px - Math.round(px)) < 0.01 && Math.abs(py - Math.round(py)) < 0.01 && k === S)) {
                         ctx.imageSmoothingEnabled = false; ctx.drawImage(cv, 1, 1, w * k, h * k, Math.round(px), Math.round(py), dw, dh); pos.push([ob.id, Math.round(px) / S - ox + vx, Math.round(py) / S - oy + vy]); }
                     else { ctx.imageSmoothingEnabled = true; ctx.drawImage(cv, 1, 1, w * k, h * k, px, py, dw, dh); pos.push([ob.id, anchor[0], anchor[1]]); }
@@ -322,9 +358,9 @@
                 if (G.after) {                                                 // extras at the object's anchor with its palette rows
                     const ax0 = gx - ox, ay0 = gy - oy, a0 = a / 256;
                     G.after(ob, (im, ikey, alpha, ax, ay) => {
-                        const rq = (yy) => rp(yy + ay + (im.oy || 0) - oy), iu = im.used !== undefined ? im.used : (im.used = usedOf(im.pix)), iw = thingRows(iu, ay0 + ay + (im.oy || 0), scrP === null && sy);
+                        const rq = (yy) => rp(yy + ay + (im.oy || 0) - oy), iu0 = im.used !== undefined ? im.used : (im.used = usedOf(im.pix)), iu = own ? (iu0 & ~own.mask) >>> 0 : iu0, iw = thingRows(iu, ay0 + ay + (im.oy || 0), scrP === null && sy);
                         const isig = iw ? 'd' + sigOf(iw.p32, iu, im.h * k, iw.rpd) : sigOf(p32, iu, im.h, rq);
-                        const icv = image(ikey + '|' + isig + '|' + k, im.pix, im.w, im.h, k, rq, iw ? iw.pal : pal, 0, sc, flc, iw ? iw.rpd : undefined);
+                        const icv = image(ikey + (own ? own.sig : '') + '|' + isig + '|' + k, im.pix, im.w, im.h, k, rq, iw ? iw.pal : pal, 0, sc, flc, iw ? iw.rpd : undefined, own);
                         const qx = (ax0 + ax + (im.ox || 0)) * S, qy = (ay0 + ay + (im.oy || 0)) * S; ctx.globalAlpha = a0 * alpha; ctx.imageSmoothingEnabled = !!o.subpixel;
                         if (o.subpixel) ctx.drawImage(icv, 1, 1, im.w * k, im.h * k, qx, qy, im.w * S, im.h * S); else ctx.drawImage(icv, 1, 1, im.w * k, im.h * k, Math.round(qx), Math.round(qy), im.w * S, im.h * S);
                         ctx.globalAlpha = a0; });
@@ -354,11 +390,12 @@
             if (sg) sg('sprites');
             if (G.top) { G.top(ctx, v); if (sg) sg('top'); }
             ctx.restore();
+            trim((o.cacheMB > 0 ? o.cacheMB : Math.max(CACHE_MIN, CACHE_MB * S * S)) * 1048576);   // 1.7
             let ms;
             if (t0) { ms = performance.now() - t0; st.ms = st.ms === undefined ? ms : st.ms * 0.95 + ms * 0.05; if (ms > st.msMax) st.msMax = ms; }
             return { pos, ms };
         }
-        return { VERSION, st, paint, clear() { st.cache.clear(); st.used.clear(); }, info: () => ({ cache: st.cache.size, ms: st.ms, msMax: st.msMax }) };
+        return { VERSION, st, paint, clear() { for (const cv of st.cache.values()) cv.width = cv.height = 0; st.cache.clear(); st.used.clear(); st.mb = 0; }, info: () => ({ cache: st.cache.size, mb: st.mb, dropped: st.dropped, ms: st.ms, msMax: st.msMax }) };
     }
     /** 1.4 (kit 1.23.0, arek web fidelity): the recorder of paint()'s stages on a canvas of w x h device pixels: pass its
      *  stage as opt.stage; result() -> { pixels (RGBA as drawn), owner (a byte a pixel: the index into layers of the stage

@@ -75,7 +75,7 @@ def test_version_and_files():
         pytest.skip('no node')
     r = subprocess.run([node, '-e', "const K = require(%s); console.log(JSON.stringify([K.VERSION, typeof K.create, K.usedOf(new Uint8Array([1, 255, 3]))]))"
                         % json.dumps(str(WEB / 'wb-kresba.js'))], capture_output=True, text=True, check=True)
-    assert json.loads(r.stdout) == ['1.6', 'function', 10] and 'wb-kresba.js' in web.FILES
+    assert json.loads(r.stdout) == ['1.7', 'function', 10] and 'wb-kresba.js' in web.FILES
 
 
 def test_kresba_is_the_reference_and_its_colours_cover_and_blend():
@@ -427,3 +427,183 @@ def test_colours_that_go_with_the_world():
     assert out['old'] > 500                                                              # with the whole palette on the screen's rows the ground near its switch differs
     assert out['frac']['worst'] <= 2 and out['frac']['mixed'] > 1000, out['frac']
     assert [t[0] for t in out['things']] == [0, 0, 0, 0] and all(t[1] > 5000 and t[2:] == [2, 1] for t in out['things']), out['things']
+
+
+PAGE_BAND = r"""
+(() => {
+  // wb-scene 2.27 (Shadow of the Beast III, KIT-GAP G28): a sky of two bands that fills its rows, the view at the map's lower and upper limit
+  const W = 48, H = 32, EY = 6, S = 2, pal = new Uint8Array(H * 128); for (let r = 0; r < H; r++) for (let i = 0; i < 32; i++) pal.set([r * 8, i * 8, i ? 120 : 0, 255], (r * 32 + i) * 4);
+  const frame = (n, y) => ({ n, t: n * 20, cam: [0, y], limits: { x0: 0, x1: 0, y0: 0, y1: 100 }, window: { w: W, h: H, idx: new Uint8Array(W * H).fill(255), pal }, objects: [], sprites: [],
+    layers: [{ id: 'a', cam: [0, -4], band: [4, 14] }, { id: 'b', cam: [0, -14], band: [14, 24] }] });
+  const layer = (L, ly, x0, w, out) => { out.fill(ly < 0 || ly >= 10 ? 255 : (L.id === 'a' ? 1 : 12) + ly, 0, w); return true; };
+  const K = WBKRESBA.create(document), cv = document.createElement('canvas');
+  return [50, 100, 0].map((y) => { const c = WBSCENE.compose([0, 1, 2, 3].map((n) => frame(n, y)), 50, { S, extX: 0, extY: EY }, { palAnchor: 'screen' }, null);
+    cv.width = c.W * S; cv.height = c.H * S; const g = cv.getContext('2d'); K.paint(g, c, S, { terrain: (wy, x0, w, o) => { o.fill(255, 0, w); return true; }, layer }, { subpixel: false });
+    const px = g.getImageData(0, 0, cv.width, cv.height).data; let bad = 0, seen = 0;
+    for (let dy = 0; dy < cv.height; dy++) { const sr = (dy >> 1) - c.palScreen, i = sr >= 4 && sr < 24 ? (sr < 14 ? 1 + sr - 4 : 12 + sr - 14) : 0, q = (dy * cv.width + 20) * 4, r = Math.min(Math.max(sr, 0), H - 1);
+      if (i) seen++; if (px[q] !== r * 8 || px[q + 1] !== i * 8 || px[q + 2] !== (i ? 120 : 0)) bad++; }
+    return { scr: c.palScreen, bad, seen }; });
+})()
+"""
+
+
+def test_a_band_shows_its_whole_picture_where_the_view_stops():
+    """wb-scene 2.27 (Shadow of the Beast III's KIT-GAP G28): at a limit of the camera a band of the sky cut rows off its layer's picture and
+    left the background under it. Every device row of the view against the rules, inside the map and at both limits."""
+    pytest.importorskip('playwright')
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as pw:
+            b = pw.chromium.launch()
+            p = b.new_page()
+            errs = []
+            p.on('pageerror', lambda e: errs.append(str(e)))
+            p.set_content('<!doctype html><html><body></body></html>')
+            p.add_script_tag(path=str(WEB / 'wb-scene.js'))
+            p.add_script_tag(path=str(WEB / 'wb-kresba.js'))
+            out = p.evaluate(PAGE_BAND)
+            b.close()
+    except Exception as e:
+        if 'Executable doesn' in str(e) or 'playwright install' in str(e):
+            pytest.skip('no chromium for playwright')
+        raise
+    assert not errs, errs
+    assert [o['scr'] for o in out] == [6, 12, 0], out
+    assert all(o['bad'] == 0 and o['seen'] == 40 for o in out), out
+
+
+FAKE_DOC = r"""
+const made = { cv: 0, bytes: 0, w32: 0 };
+const ctx = () => ({ createImageData: (w, h) => { made.bytes += 4 * w * h; return { width: w, height: h, data: new Uint8ClampedArray(4 * w * h) }; }, putImageData() {}, drawImage() {}, clearRect() {}, fillRect() {}, save() {}, restore() {}, setTransform() {} });
+const doc = { createElement: () => { made.cv++; const c = { width: 0, height: 0 }, g = ctx(); c.getContext = () => g; return c; } };
+const pal = new Uint8Array(216 * 128).fill(200), page = ctx(), G = { terrain: (wy, x0, w, out) => { out.fill(255); return true; } };
+const layer = (id, y0, y1, x) => ({ id, cam: [x, 0], band: [y0, y1], wrap: [1, 0], rec: { id, idx: new Uint8Array(400 * 216).fill(3), w: 400, h: 216, cam: [0, 0] } });
+const comp = (n, bands, more) => Object.assign({ W: 384, H: 216, cam: [100 + n * 1.67, 50], B: { cam: [100, 50] }, ext: { x: 0, y: 0 }, palScreen: 0, objs: [], sprs: [], win: { pal, palTop: 0, w: 288, h: 192 },
+  layers: bands.map((b, i) => Object.assign(layer('v' + i, b[0], b[1], n * 0.2 * (i + 1) + 0.3), i & 1 ? { cam: [n * 0.3, n * 0.13] } : {})) }, more || {});
+"""
+
+
+def fake(body):
+    r = subprocess.run([shutil.which('node') or pytest.skip('no node'), '-e', 'const K0 = require(%s);' % json.dumps(str(WEB / 'wb-kresba.js')) + FAKE_DOC + 'console.log(JSON.stringify((() => {' + body + '})()))'],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-2000:]
+    return json.loads(r.stdout)
+
+
+def test_the_strips_of_layers_are_made_once():
+    """1.7 (kit 1.27.0, Shadow of the Beast III's KIT-GAP G30): layers in bands of different heights made a canvas and image data for every
+    strip of every paint (5 bands at 7x: 134 MB/s). Now each layer has its two canvases, which only grow, and all share one image data:
+    nothing is made once every band has been drawn, also when a band's height, the fraction of the camera or the number of layers
+    changes; another scale starts anew. The palettes per device row (palWorld) are used again too."""
+    r = fake("""const K = K0.create(doc), A = [[0, 20], [20, 52], [52, 90], [90, 150], [150, 216]], B = [[0, 30], [30, 40], [40, 90], [90, 160]];
+        const w32 = globalThis.Uint32Array; let big = 0; globalThis.Uint32Array = class extends w32 { constructor(a, ...r) { super(a, ...r); if (typeof a === 'number' && a >= 1000) big++; } };
+        const palW = { lo: 5, hi: 11, top: 49, rows: 219, pal: new Uint8Array(219 * 128) }, run = (n0, n1, S, bands, more) => { const c0 = made.cv, b0 = made.bytes, w0 = big; for (let n = n0; n < n1; n++) K.paint(page, comp(n, bands(n), more), S, G, {}); return [made.cv - c0, made.bytes - b0, big - w0]; };
+        const first = run(0, 20, 7, () => A), same = run(20, 80, 7, () => A), warm = run(80, 100, 7, (n) => (n & 1 ? A : B)), both = run(100, 160, 7, (n) => (n & 1 ? A : B));
+        const w = run(160, 170, 7, () => A, { palW }), wsame = run(170, 200, 7, () => A, { palW }), scale = run(200, 210, 3, () => A), back = run(210, 240, 3, () => A);
+        return { first, same, warm, both, w, wsame, scale, back }; """)
+    assert r['first'][0] > 5 and r['same'] == [0, 0, 0] and r['both'] == [0, 0, 0], r
+    assert r['w'][2] > 0 and r['wsame'] == [0, 0, 0] and r['scale'][0] > 5 and r['back'] == [0, 0, 0], r
+
+
+def test_equal_rows_of_a_strip_are_copied_and_a_row_is_taken_in_pieces():
+    """1.7 (KIT-GAP G31): at S device px a game px a strip has S equal rows one after another, each was filled pixel by pixel, and so was a row
+    of the layer's picture. The image data of every strip against the rules, pixel by pixel: a picture narrower and wider than the view
+    that repeats or not, off the view, at a fraction of a column, as a plain array, pixels from game.layer with rows of nothing,
+    another palette on every row, whole and fractional scales, one copy and two."""
+    r = fake("""const VW = 20, VH = 12, cols = VW + 2, P = 5, pals = new Uint8Array(VH * 128); for (let i = 0; i < pals.length; i++) pals[i] = i % 4 === 3 ? 255 : (i * 37 + (i >> 7) * 11) & 255;
+        const p32 = new Uint32Array(pals.buffer), puts = []; let copies = 0; const cw = Uint32Array.prototype.copyWithin; Uint32Array.prototype.copyWithin = function (...a) { copies++; return cw.apply(this, a); };
+        const D = { createElement: () => { const c = { width: 0, height: 0 }, g = Object.assign(ctx(), { putImageData(im, x, y, dx, dy, dw, dh) { if (dh) puts.push(new Uint32Array(im.data.buffer.slice(0, 4 * dw * dh))); } }); c.getContext = () => g; return c; } };
+        const K = K0.create(D), mod = (a, b) => ((a % b) + b) % b, own = (ly, x) => (mod(ly, 4) === 1 ? 255 : mod(x + ly, 3) ? mod(x * 5 + ly, 32) : 255), game = { terrain: G.terrain, layer: (L, ly, x0, w, out) => { for (let i = 0; i < w; i++) out[i] = own(ly, x0 + i); return mod(ly, 4) !== 1; } };
+        let bad = 0, strips = 0, cases = 0, seen = 0; const saved = {};
+        for (const S of [1, 3, 7, 2.5]) for (const w of [1, P, 50]) for (const wrap of [null, [1, 0], [1, 1]]) for (const ox of [0, 7, -4, 0.25]) for (const kind of ['typed', 'array', 'layer']) for (const cam of [[0, 0], [-13, 3], [30.5, -2.3]]) {
+            const h = 9, Hd = Math.round(VH * S), idx = Uint8Array.from({ length: w * h }, (_, i) => ((i * 7) % 5 ? (i * 13 + 3) & 31 : 255)), rec = { id: 'v', w, h, cam: [ox, 1], idx: kind === 'layer' ? undefined : kind === 'array' ? Array.from(idx) : idx };
+            const at = (ly, x) => { if (kind === 'layer') return own(ly, x); let px = x - ox, py = ly - 1; if (wrap && wrap[0]) px = mod(px, w); if (wrap && wrap[1]) py = mod(py, h); if (px < 0 || px >= w || py < 0 || py >= h) return 255; const v = idx[py * w + px]; return v === undefined ? 0 : v; };
+            const paint = (layers) => { puts.length = copies = 0; K.paint(page, { W: VW, H: VH, cam: [0, 0], B: { cam: [0, 0] }, ext: { x: 0, y: 0 }, palScreen: 0, objs: [], sprs: [], win: { pal: pals, palTop: 0, w: VW, h: VH }, layers }, S, game, { holes: true }); return copies; };
+            const ground = paint([]), copied = paint([{ id: 'v', cam, band: null, wrap, rec }]) - ground;      // the ground copies its equal rows since 1.2
+            const cy = Math.floor(cam[1] * S), left = Math.floor(cam[0]), want = []; for (const cd of cam[1] * S - cy > 0.002 ? [cy, cy + 1] : [cy]) { const a = new Uint32Array(cols * Hd); let any = false;
+                for (let q = 0; q < Hd; q++) for (let x = 0; x < cols; x++) { const v = at(Math.floor((q + cd) * VH / Hd), left + x); if (v !== 255) { any = true; seen++; a[q * cols + x] = p32[Math.min(Math.floor(q * VH / Hd), VH - 1) * 32 + (v & 31)]; } } if (any) want.push(a); }
+            cases++; strips += want.length; if (want.length !== puts.length || want.some((a, i) => a.length !== puts[i].length || a.some((v, j) => v !== puts[i][j]))) bad++; if (cam[1] === 0) (saved[S] = saved[S] || new Set()).add(copied); }
+        return { bad, cases, strips, seen, saved: Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, [...v]])) }; """)
+    assert r['bad'] == 0 and r['cases'] == 1296 and r['strips'] > 1296 and r['seen'] > 800000, r
+    assert r['saved'] == {'1': [0], '3': [24], '7': [72], '2.5': [18]}, r                          # rows of the view less the rows of the layer it shows
+
+
+def test_the_images_have_a_limit_in_megabytes():
+    """1.7 (KIT-GAP G30): the cache held 800 images whatever their size - 323 MB at 7x after some minutes. opt.cacheMB (default 2 MB x S x S, at
+    least 16) beside the count: the least recently used go at the end of a paint, their memory at once (width = height = 0), an
+    image of this paint never, whatever the paint takes; an image taken out by the page is not counted."""
+    r = fake("""const K = K0.create(doc), ob = (i) => ({ id: i, key: 'k' + i, w: 32, h: 32, idx: new Uint8Array(1024).fill(1 + (i % 20)), x: 100, y: 60 }), objs = (is) => is.map((i) => ({ o: ob(i), x: 100, y: 60, scr: [0, 10], a: 256 }));
+        const paint = (is, S, opt) => { K.paint(page, comp(0, [], { objs: objs(is) }), S, G, opt || {}); return [K.info().cache, Math.round(K.info().mb * 100) / 100, K.info().dropped]; };
+        const one = 4 * 130 * 130 / 1048576, has = (i) => [...K.st.cache.keys()].some((k) => k.includes(':k' + i + ':'));   // an image of 32 x 32 at 4x with its border
+        const o = { cacheMB: 10.5 * one }, r = {}; for (let i = 0; i < 10; i++) paint([i], 4, o);
+        r.ten = paint([0], 4, o); const cv1 = [...K.st.cache.entries()].find(([k]) => k.includes(':k1:'))[1]; r.eleven = paint([10], 4, o); r.lru = [has(0), has(1), has(2), cv1.width, cv1.height];
+        const many = Array.from({ length: 15 }, (_, i) => 20 + i); r.many = paint(many, 4, o); r.all = many.every(has); r.again = paint(many, 4, o); r.less = paint([20], 4, o); paint([99], 4, o); r.after = [K.info().cache, has(20), has(99)];
+        for (const k of [...K.st.cache.keys()].slice(0, 5)) K.st.cache.delete(k); r.page = paint([50], 4, o);
+        const K2 = K0.create(doc); for (let i = 0; i < 900; i++) K2.paint(page, comp(0, [], { objs: objs([i]) }), 1, G, {}); r.count = [K2.info().cache, K2.info().dropped];
+        const K3 = K0.create(doc); for (let i = 0; i < 700; i++) K3.paint(page, comp(0, [], { objs: objs([i]) }), 4, G, {}); r.byDefault = [K3.info().mb <= 32 && K3.info().mb > 31.9, K3.info().dropped > 0]; K3.clear(); r.clear = [K3.info().cache, K3.info().mb];
+        r.one = one; return r; """)
+    assert r['ten'][0] == 10 and r['ten'][2] == 0 and r['eleven'][0] == 10 and r['eleven'][2] == 1
+    assert r['lru'] == [True, False, True, 0, 0]                                           # 0 was used again, so 1 went, and its memory with it
+    assert r['many'][0] == 15 and r['all'] and r['again'] == r['many'], r                  # more than the limit in one paint: all stay, none is made twice
+    assert r['less'][0] == 15 and r['after'] == [10, True, True], r                          # nothing new was made: nothing goes; 20 was used last but one
+    assert r['page'][1] <= 10.5 * r['one'] and r['page'][0] == 6, r
+    assert r['count'] == [800, 100] and r['byDefault'] == [True, True] and r['clear'] == [0, 0], r
+
+
+PAGE_OWN = r"""
+(() => {
+  // 1.7 (KIT-GAP G29): objects[].pal - an object in its own colours. The expected picture is the same composition drawn with those colours in EVERY
+  // row of the window's palette (no other thing uses them: LO .. HI are the object's alone)
+  const W = 48, H = 32, CY = 100, S = 2, LO = 17, N = 7, own = Uint8Array.from({ length: N * 3 }, (_, i) => (i * 37 + 11) & 255);
+  const base = new Uint8Array(H * 128), all = new Uint8Array(H * 128); for (let r = 0; r < H; r++) for (let i = 0; i < 32; i++) { const v = [(r * 7) & 255, i * 8, (r * 3 + i * 5) & 255, 255]; base.set(v, (r * 32 + i) * 4); all.set(i >= LO && i < LO + N ? [...own.slice((i - LO) * 3, (i - LO) * 3 + 3), 255] : v, (r * 32 + i) * 4); }
+  const ground = (wx, wy) => 1 + ((wx * 7 + wy * 3) % 9), terrain = (wy, x0, w, out) => { for (let i = 0; i < w; i++) out[i] = ground(x0 + i, wy); return true; };
+  const pix = Uint8Array.from({ length: 99 }, (_, i) => (i % 7 === 0 ? 255 : i % 5 === 0 ? 3 + (i % 4) : LO + (i % N))), only = pix.map((v) => (v === 255 || v >= LO ? v : LO)), rest = pix.map((v) => (v === 255 ? v : 10 + (v % 6)));
+  const frame = (n, dy, o, pal) => ({ n, t: n * 20, cam: [0, CY + dy], limits: { x0: 0, x1: 0, y0: 0, y1: 1000 }, window: { w: W, h: H, idx: new Uint8Array(W * H), pal }, sprites: [],
+    objects: [{ id: 1, x: 5, y: CY + 6, w: 9, h: 11, idx: rest, ground: true }, Object.assign({ id: 2, x: 9 + n * 1.3, y: CY + 9, w: 9, h: 11, idx: pix, ground: true }, o), { id: 3, x: 22, y: CY + 12, w: 9, h: 11, idx: rest, ground: true }] });
+  const K = WBKRESBA.create(document), cv = document.createElement('canvas');
+  const draw = (o, pal, t, opts, game, opt) => { const c = WBSCENE.compose([0, 1, 2].map((n) => frame(n, 3 - n, o, pal)), t, { S, extX: 0, extY: 0 }, opts, null); cv.width = c.W * S; cv.height = c.H * S; const g = cv.getContext('2d');
+    K.paint(g, c, S, Object.assign({ terrain }, game), opt); return g.getImageData(0, 0, cv.width, cv.height).data; };
+  const PAL = { lo: LO, rgb: own }, cmp = (name, o, t, opts, game, opt) => { const a = draw(Object.assign({ pal: PAL }, o), base, t, opts, game, opt), b = draw(o, all, t, opts, game, opt), z = draw(o, base, t, opts, game, opt); let bad = 0, changed = 0;
+    for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) bad++; if (a[i] !== z[i]) changed++; } return [name, bad, changed]; };
+  const SC = { palAnchor: 'screen' }, PW = { palAnchor: 'screen', palWorld: [2, 6] }, behind = { behind: (ob) => ob.id === 2, cover: (wy, x0, w, o) => { for (let i = 0; i < w; i++) o[i] = (x0 + i + wy) % 3 === 0 ? 1 : 0; return true; } };
+  const extra = { after: (ob, put) => { if (ob.id === 2) put({ pix: Uint8Array.from([LO, LO + 1, 4, LO + 2]), w: 2, h: 2, ox: 0, oy: 0 }, 'dot', 1, -3, 2); } };
+  const res = [cmp('whole', {}, 40, {}, {}, { subpixel: false }), cmp('between', {}, 30, SC, {}, {}), cmp('world rows', {}, 30, {}, {}, {}), cmp('palWorld', {}, 30, PW, {}, {}), cmp('own only', { idx: only }, 30, PW, {}, {}),
+    cmp('alpha', { alpha: 0.5 }, 30, SC, {}, {}), cmp('behind', {}, 40, SC, behind, {}), cmp('behind between', {}, 30, SC, behind, {}), cmp('extra', {}, 30, SC, extra, {}), cmp('screen', { screen: true, ground: undefined, x: 12, y: CY + 9 }, 30, SC, {}, {}),
+    cmp('flash', {}, 30, SC, { op: (ob) => (ob.id === 2 ? 2 : 0), flashColour: LO + 2 }, {}), cmp('frame()', {}, 30, SC, { frame: (ob) => (ob.id === 2 ? { pix, w: 9, h: 11, ox: 1, oy: 2, key: 'q' } : null) }, {})];
+  // the key of the image: two objects with one picture and two sets of colours, then a set changed in place
+  const n0 = K.info().cache; const two = { lo: LO, rgb: own.slice().reverse() }, a = draw({ pal: PAL }, base, 40, {}, {}, { subpixel: false }), b = draw({ pal: two }, base, 40, {}, {}, { subpixel: false }); two.rgb[4] ^= 255; const d = draw({ pal: two }, base, 40, {}, {}, { subpixel: false });
+  const ne = (p, q) => { let n = 0; for (let i = 0; i < p.length; i++) if (p[i] !== q[i]) n++; return n; };
+  // an object with nothing but its own colours is one image wherever it stands; a record without rgb or with a wrong lo is drawn from the rows
+  const K1 = WBKRESBA.create(document), g1 = cv.getContext('2d'); for (let t = 20; t <= 40; t += 2.5) K1.paint(g1, WBSCENE.compose([0, 1, 2].map((n) => Object.assign(frame(n, 3 - n, { idx: only, pal: PAL }, base), { objects: [frame(n, 3 - n, { idx: only, pal: PAL }, base).objects[1]] })), t, { S, extX: 0, extY: 0 }, SC, null), S, { terrain }, {});
+  const plain = draw({}, base, 30, SC, {}, {}), odd = [{ lo: 3 }, { lo: -2, rgb: own }, { lo: 32, rgb: own }, { lo: LO, rgb: [] }, {}].map((p) => ne(plain, draw({ pal: p }, base, 30, SC, {}, {})));
+  return { res, sets: [ne(a, b) > 0, ne(b, d) > 0], one: K1.info().cache, odd };
+})()
+"""
+
+
+def test_an_object_in_colours_of_its_own():
+    """1.7 (kit 1.27.0, Shadow of the Beast III's KIT-GAP G29): objects[].pal = { lo, rgb } - the game has one set of seven colours for its
+    foreground and rewrites it at a zone's border; a wider view shows things of both zones, and the one at the edge took the other's
+    colours. The object is drawn as any other - its place, fraction, alpha, the foreground over it, a flash, its extras, a picture
+    from frame() - with those colours on every row, its other colours from the rows."""
+    pytest.importorskip('playwright')
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as pw:
+            b = pw.chromium.launch()
+            p = b.new_page()
+            errs = []
+            p.on('pageerror', lambda e: errs.append(str(e)))
+            p.set_content('<!doctype html><html><body></body></html>')
+            p.add_script_tag(path=str(WEB / 'wb-scene.js'))
+            p.add_script_tag(path=str(WEB / 'wb-kresba.js'))
+            out = p.evaluate(PAGE_OWN)
+            b.close()
+    except Exception as e:
+        if 'Executable doesn' in str(e) or 'playwright install' in str(e):
+            pytest.skip('no chromium for playwright')
+        raise
+    assert not errs, errs
+    assert all(bad == 0 for _, bad, _ in out['res']), out['res']
+    assert all(changed > 50 for _, _, changed in out['res']), out['res']                    # without pal the picture is another one
+    assert out['sets'] == [True, True] and out['one'] == 1 and out['odd'] == [0] * 5, out
