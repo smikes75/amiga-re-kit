@@ -17,6 +17,8 @@ const takt = WBTAKT.create({ fps: 50.08, ahead: 2, latC: 20 /* 30 with a corouti
 // no border on the canvas (the presenter sets its CSS size; a 1 px border with border-box resamples the picture by 2 px)
 // (wb.css draws no frame around it since kit 1.0.66; `arek web test` checks the canvas's content box against its backing)
 const pr = new WBOBRAZ.Presenter(document.getElementById('screen'), { gl: 'auto' });
+//   a page whose picture is made on a 2D canvas (wb-kresba.js, present({ source })): { gl: 'auto', source: '2d' } - in Safari 2D canvases all the
+//   way (a texture made of one costs 10-19 ms a frame there), WebGL elsewhere (wb-obraz 1.13)
 const screen = new WBOBRAZ.Screen(document.querySelector('.game'), pr.canvas);
 // the scene: one record per game frame in, the composition out - into the presenter's framebuffer, nowhere else
 const scene = new WBSCENE.Scene({ takt, camMean: { tau: 20 }, pairOlder: 2, extrapolateObjects: 1, jumpMax: 40 });

@@ -22,7 +22,7 @@ def js(expr):
 
 
 def test_version_and_scale():
-    assert js('O.VERSION') == '1.12'
+    assert js('O.VERSION') == '1.13'
     assert js('O.deviceScale(2, 320, 320, 1.25, 10)') == 3          # round(2 * 1.25)
     assert js('O.deviceScale(2, 336, 448, 2, 10)') == 3             # wider window: zoom counts in W0
     assert js('O.deviceScale(6, 320, 320, 2, 2.4)') == 4            # limited by the window
@@ -104,7 +104,7 @@ def test_web_copy_and_package_files(tmp_path, capsys):
     assert cli.main(['web', 'copy', str(tmp_path / 'web')]) == 0
     out = capsys.readouterr().out
     data = (tmp_path / 'web' / 'wb-obraz.js').read_bytes()
-    assert hashlib.sha256(data).hexdigest() in out and 'wb-obraz 1.12' in out
+    assert hashlib.sha256(data).hexdigest() in out and 'wb-obraz 1.13' in out
 
 
 def test_png_decoder_reads_the_kits_png():
@@ -246,6 +246,126 @@ def test_present_rect_on_the_2d_path():
     assert r['ok'] is True and r['ok2'] is True and r['last'] is None
     assert r['calls'][0] == ['draw', 640, 256, 0, 0, 640, 256, 2, 0, 12, 8, False]        # rect [1, 0, 6, 4] at S 2: device (2, 0, 12, 8), nearest
     assert r['calls'][1] == ['draw', 640, 256, 0, 0, 640, 256, 0, 0, 16, 8, True]
+
+
+def test_a_2d_source_takes_the_2d_path_in_webkit():
+    """1.13 (kit 1.28.0, Shadow of the Beast III's KIT-GAP G33: Safari): WebKit reads a 2D canvas back through the processor for a texture - with
+    source: '2d' a Presenter on 'auto' does not ask for WebGL there (navigator.vendor 'Apple Computer, Inc.': Safari and every browser
+    on iOS). Everything else as before: another browser, no word about the source, gl 'on' and 'off'."""
+    r = js("""(() => { const out = {}; for (const [name, vendor] of [['safari', 'Apple Computer, Inc.'], ['chrome', 'Google Inc.'], ['firefox', ''], ['none', undefined]]) {
+        Object.defineProperty(globalThis, 'navigator', { value: { vendor }, configurable: true, writable: true });
+        for (const o of [{ gl: 'auto', source: '2d' }, { source: '2d' }, { gl: 'auto' }, { gl: 'on', source: '2d' }, { gl: 'off', source: '2d' }]) {
+            const asked = [], c = { style: {}, getContext: (kind) => { asked.push(kind); return kind === '2d' ? {} : null; } }; let gl; try { gl = new O.Presenter(c, o).gl; } catch (e) { gl = 'error'; }
+            (out[name] = out[name] || []).push(asked.join('+') + (gl === false ? '' : ' ' + gl)); } } return out; })()""")
+    other = ['webgl2+2d', 'webgl2+2d', 'webgl2+2d', 'webgl2 error', '2d']                    # a fake canvas without WebGL2: 'auto' falls back, 'on' says so
+    assert r == {'safari': ['2d', '2d', 'webgl2+2d', 'webgl2 error', '2d'], 'chrome': other, 'firefox': other, 'none': other}, r
+
+
+PATHS_PAGE = r"""
+(() => {
+  // 1.13: one picture on both paths, pixel by pixel. Neighbouring pixels differ by at most RANGE levels: a software sampler (Chromium without a graphics card)
+  // weighs in sixteenths
+  const RANGE = 48; let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff, mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  const noise = (w, h) => { const p = new Uint8Array(w * h * 4); for (let i = 0; i < p.length; i++) p[i] = i % 4 === 3 ? 255 : 100 + rnd() * RANGE; return p; };
+  const canvasOf = (w, h) => { const c = mk(w, h); c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(noise(w, h).buffer), w, h), 0, 0); return c; };
+  const read = (pr) => { const [w, h] = pr.backing; if (!pr.g) return pr.ctx.getImageData(0, 0, w, h).data; const gl = pr.g, b = new Uint8Array(w * h * 4), o = new Uint8Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); for (let y = 0; y < h; y++) o.set(b.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4); return o; };
+  const P = [new WBOBRAZ.Presenter(mk(8, 8), { gl: 'on' }), new WBOBRAZ.Presenter(mk(8, 8), { gl: 'off' })], out = [];
+  for (const [W, H, S] of [[100, 40, 5], [96, 40, 3], [75, 30, 2]]) for (const [par, sh] of [[1, 1], [1.04, 1], [0.8572, 1], [1, 0.83], [1.04, 0.83], [1.04, 0.62]])
+    for (const [kind, content] of [['pixels', { pixels: noise(W, H) }], ['scene', { source: canvasOf(W * S, H * S), rect: [0, 0, W, H] }], ['smooth', { source: canvasOf(W * 2, H), rect: [0, 0, W, H], smooth: true }]]) {
+      const im = P.map((p) => { p.size(W, H, S, par, 1.25, sh); p.present(content); return read(p); }), [w, h] = P[0].backing, [cw, ch] = P[0].content; let max = 0, black = 0;
+      // the content's last column and first row lie half outside the picture under a fraction: their one mixed row / column is the edge's
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0, i = (y * w + x) * 4; c < 3; c++) { const d = Math.abs(im[0][i + c] - im[1][i + c]); if (x >= cw || y >= ch) black = Math.max(black, im[0][i + c], im[1][i + c]); else if (d > max) max = d; }
+      out.push([kind + ' ' + [S, par, sh].join(' '), max, black]); }
+  return out;
+})()
+"""
+
+
+@pytest.mark.parametrize('browser', ['chromium', 'webkit'])
+def test_the_2d_path_draws_what_the_webgl_path_draws(browser):
+    """1.13 (KIT-GAP G33): the picture on the 2D path is the WebGL path's, also under a pixel aspect and the stepless shrink: every game pixel S x S
+    device pixels first, then one linear sample at exactly par x shrink. Up to 1.12 the columns resampled themselves (soft) and a
+    scene drawn at S was resampled by the nearest column (uneven). A picture in pixels, a scene already in device pixels, a smooth one."""
+    pytest.importorskip('playwright')
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as pw:
+            b = getattr(pw, browser).launch()
+            p = b.new_page()
+            p.set_content('<!doctype html><html><body></body></html>')
+            p.add_script_tag(path=str(WEB / 'wb-obraz.js'))
+            if not p.evaluate("!!document.createElement('canvas').getContext('webgl2')"):
+                b.close()
+                pytest.skip('no WebGL2 in this %s' % browser)
+            out = p.evaluate(PATHS_PAGE)
+            b.close()
+    except Exception as e:
+        if 'Executable doesn' in str(e) or 'playwright install' in str(e):
+            pytest.skip('no %s for playwright' % browser)
+        raise
+    assert len(out) == 54 and all(o[2] == 0 for o in out), [o for o in out if o[2]]
+    assert all(o[1] <= 6 for o in out), [o for o in out if o[1] > 6]
+
+
+SOFT_PAGE = r"""
+(() => {
+  // 1.13: the blur on both paths, pixel by pixel, and how wide a sharp edge gets
+  let seed = 5; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff, mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  const filled = (W, H, f) => { const p = new Uint8Array(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; for (let c = 0; c < 3; c++) p[i + c] = f(x, y, c); p[i + 3] = 255; } return p; };
+  const read = (pr) => { const [w, h] = pr.backing; if (!pr.g) return pr.ctx.getImageData(0, 0, w, h).data; const gl = pr.g, b = new Uint8Array(w * h * 4), o = new Uint8Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); for (let y = 0; y < h; y++) o.set(b.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4); return o; };
+  // the rule of docs/WB-KRESBA.md 1.8: within one present() no canvas is changed after it was drawn from
+  let drawn = new Set(), changed = 0; for (const C of [CanvasRenderingContext2D, globalThis.OffscreenCanvasRenderingContext2D]) if (C) for (const fn of ['drawImage', 'fillRect', 'clearRect', 'putImageData']) {
+    const was = C.prototype[fn]; C.prototype[fn] = function (...a) { if (drawn.has(this.canvas)) changed++; if (fn === 'drawImage') drawn.add(a[0]); return was.apply(this, a); }; }
+  const width = (im, w, y, x0, x1) => { let s = 0, m = 0, v = 0; const d = []; for (let x = x0; x < x1; x++) d.push(im[(y * w + x + 1) * 4] - im[(y * w + x) * 4]); d.forEach((q, i) => { s += q; m += q * i; }); m /= s; d.forEach((q, i) => { v += q * (i - m) ** 2; }); return Math.sqrt(Math.max(0, v / s)); };
+  const P = ['on', 'off'].map((gl) => new WBOBRAZ.Presenter(mk(8, 8), { gl })), out = { rows: [], css: [], again: 0 };
+  for (const [W, H, S, blur] of [[60, 30, 2, 40], [60, 30, 3, 20], [50, 24, 4, 20], [40, 20, 6, 20], [36, 16, 6, 35], [30, 14, 8, 20], [24, 12, 12, 20]]) for (const [par, sh] of [[1, 1], [1.04, 1], [0.8572, 1], [1.04, 0.83]]) {
+    const edge = filled(W, H, (x) => x < W / 2 ? 0 : 255), noise = filled(W, H, () => 100 + rnd() * 48), row = [[S, blur, par, sh].join(' ')], ims = [];
+    for (const px of [noise, edge]) {
+      const im = P.map((p) => { p.size(W, H, S, par, 1.25, sh); p.look({ blur }); drawn = new Set(); p.present({ pixels: px }); drawn = new Set(); return read(p); }), [w, h] = P[0].backing, [cw, ch] = P[0].content; let max = 0, black = 0;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0, i = (y * w + x) * 4; c < 3; c++) if (x >= cw || y >= ch) black = Math.max(black, im[0][i + c], im[1][i + c]); else max = Math.max(max, Math.abs(im[0][i + c] - im[1][i + c]));
+      row.push(max, black); ims.push(im); if (px === edge) row.push(...im.map((q) => width(q, w, h >> 1, Math.round(cw / 2) - 12, Math.round(cw / 2) + 12))); }
+    // a presenter that has shown larger pictures before draws the same as a new one
+    const q = new WBOBRAZ.Presenter(mk(8, 8), { gl: 'off' }); q.look({ blur }); q.size(W, H, S, par, 1.25, sh); q.present({ pixels: edge }); const n = read(q); let off = 0; for (let i = 0; i < n.length; i++) off = Math.max(off, Math.abs(n[i] - ims[1][1][i])); out.again = Math.max(out.again, off);
+    out.rows.push(row); out.css.push(P[1].canvas.style.filter || 'none'); }
+  out.changed = changed; const p = P[1], held = () => p.under.map((c) => c ? 1 : 0).join('');
+  p.size(40, 20, 6, 1, 2); p.look({ blur: 20, brightness: 120 }); out.knobs = [p.canvas.style.filter, held()]; p.look({ blur: 60 }); out.wide = [p.canvas.style.filter, held()];
+  p.look({ blur: 20 }); p.present({ pixels: filled(40, 20, () => 9) }); out.on = held(); p.look({ blur: 0, brightness: 100 }); out.off = [p.canvas.style.filter, held()]; return out;
+})()
+"""
+
+
+@pytest.mark.parametrize('browser', ['chromium', 'webkit'])
+def test_a_small_blur_on_the_2d_path_of_webkit_is_the_webgl_paths(browser):
+    """1.13 (Shadow of the Beast III on the first candidate of 1.28.0): WebKit's CSS blur() has a smallest width - 1.84 device pixels at dpr 2 where the
+    Enhanced default at S = 6 asks for 0.96, so the 2D path showed a picture twice as soft. There it is made on 2D canvases: as wide as the shader's, the
+    other knobs still CSS, the padding black, no canvas changed after it was drawn from, nothing left of a larger picture. Chromium runs the
+    same code under WebKit's name."""
+    pytest.importorskip('playwright')
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as pw:
+            b = getattr(pw, browser).launch()
+            p = b.new_page()
+            p.set_content('<!doctype html><html><body></body></html>')
+            p.evaluate("Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' })")
+            p.add_script_tag(path=str(WEB / 'wb-obraz.js'))
+            if not p.evaluate("!!document.createElement('canvas').getContext('webgl2')"):
+                b.close()
+                pytest.skip('no WebGL2 in this %s' % browser)
+            r = p.evaluate(SOFT_PAGE)
+            b.close()
+    except Exception as e:
+        if 'Executable doesn' in str(e) or 'playwright install' in str(e):
+            pytest.skip('no %s for playwright' % browser)
+        raise
+    assert len(r['rows']) == 28 and set(r['css']) == {'none'} and r['changed'] == 0, r
+    assert all(q[2] == q[4] == 0 for q in r['rows']), r['rows']                          # the padding
+    a, c = (9, 30) if browser == 'chromium' else (5, 12)                                # noise of 48 levels, an edge of 255 (Chromium's software sampler weighs in sixteenths)
+    assert all(q[1] <= a and q[3] <= c and abs(q[5] - q[6]) < .1 for q in r['rows']), [q for q in r['rows'] if q[1] > a or q[3] > c or abs(q[5] - q[6]) >= .1]
+    assert r['again'] == 0, r['again']
+    assert r['knobs'] == ['brightness(1.2)', '11'] and r['wide'] == ['brightness(1.2) blur(1.44px)', '00'] and r['on'] == '11' and r['off'] == ['none', '00'], r
 
 
 RECT_PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0;background:#000">

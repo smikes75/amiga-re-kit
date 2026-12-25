@@ -31,7 +31,8 @@ const K = WBKRESBA.create(document);
 const game = {
   terrain(wy, x0, w, out) {...},   // palette indices of world row wy from world column x0 (the game's buffer where it drew into
                                    // the ground, its map elsewhere); false = nothing there
-  cover(wy, x0, w, out) {...},     // 1 where the foreground covers (the game's foreground plane, its map's attribute)
+  cover(wy, x0, w, out, ob) {...}, // 1 where the foreground covers (the game's foreground plane, its map's attribute); 1.8: ob = the
+                                   // object it is asked for
   frame(ob) {...},                 // the object's picture by its identity: { pix, w, h, ox, oy, key } (the disk's graphics, a frame
                                    // the game builds at run time read from RAM); null = the composition's own pixels
   skip(ob), behind(ob), op(ob),    // not drawn / behind the foreground / 1 shadow, 2 flash (shadowColour, flashColour)
@@ -40,7 +41,7 @@ const game = {
   indices(tidx, v), ground(ctx, v), top(ctx, v),   // stage hooks: stamps into the terrain, water over it, overlays
 };
 const { pos, ms } = K.paint(ctx, scene.compose(ts, view), S, game, { blend: true, subpixel: true, soft: 1 });
-presenter.present({ source: ctx.canvas, rect: [0, 0, W, H] });
+presenter.present({ source: ctx.canvas, rect: [0, 0, W, H] });   // presenter = new WBOBRAZ.Presenter(screen, { gl: 'auto', source: '2d' }): see 1.8
 ```
 
 - The view is `c.W x c.H` game px from `c.cam` (compose() gives the view's top-left, the window at `ext` inside it; 1.0 took
@@ -214,6 +215,38 @@ it; against the page's own drawing up to 56 device pixels in 84 views, in the on
 terrain - the kit cuts by a mask on device pixels, as for every object, the page had cut the picture beforehand.
 Not measured: a computer that is really hot, Safari, a 120 Hz display, the later levels of Turrican II and SWIV.
 
+## 1.8 (kit 1.28.0): the cover knows its object, the drawing in Safari
+
+- **`game.cover(wy, x0, w, out, ob)`** (Shadow of the Beast III, KIT-GAP G32): the fifth parameter is the object that `behind(ob)` was asked for.
+  A game can have things behind the foreground for two reasons at once: a playfield's object only on the rows where the other
+  playfield has priority, a sprite wherever there is terrain. An adapter that does not read it is not changed.
+- The masks of covered objects share one image data, which only grows. Up to 1.7 each made its own in every paint.
+- **Within one paint no canvas is changed after it was drawn from** (KIT-GAP G33, Safari). WebKit draws canvases in its graphics process.
+  When a canvas that was drawn into another one is changed again right after, the page waits for that process and the canvas is
+  copied. Up to 1.7 one canvas held the sum of every layer and of the ground in turn, and two held the picture and the mask of
+  every covered object. Now each layer (by its place in the paint), the ground and each covered object have canvases of their
+  own. They only grow, also while the view's size changes with every paint (a mode transition); a smaller view that holds for
+  two paints gives their memory back. The sum of a layer is as large as its band: 4 bytes a device pixel, 12 MB for a layer
+  over a whole view of 2396 x 1296.
+- **The page in Safari**: `new WBOBRAZ.Presenter(canvas, { gl: 'auto', source: '2d' })` (wb-obraz 1.13). This drawer's picture is a 2D canvas, and
+  WebKit reads a 2D canvas back through the processor to make a texture of it. With `source: '2d'` the picture stays on 2D canvases
+  there, other browsers keep WebGL; the picture is the same (`tests/test_wb_obraz.py`). A page that also uses
+  `present({ draw })` leaves the option out: that needs WebGL everywhere (`presenter.gl` tells which path it is).
+
+Measured on the game's page (worlds 1-3, Chromium on the graphics processor, 25 s of random play a world): 0 pixels differ from 1.7 in
+1 105 views; in 1.36 million calls `ob` was always the object `behind` had been asked for; the terrain covered something in
+150 000 of them. The same page in the system's WebKit (Safari's engine, in a window of a test program, 60 Hz, world 2, two runs of 4 s),
+frames a second and `present()` on the main thread:
+
+| the canvas | kit 1.27.0 | 1.28.0, the page unchanged | 1.28.0, `source: '2d'` |
+|---|---|---|---|
+| 2396 x 1296 | 39.5-42.0, 19 ms | 58.3-59.3, 10 ms | 60.0, 0.1 ms |
+| 3196 x 1728 | 24.7-26.5, 31 ms | 38.1-38.8, 20 ms | 60.0, 0.1 ms |
+
+There 1.7 also drew 129 of 12 000 random scenes wrongly when they followed each other at once (one canvas in several roles within a
+paint); 1.8 drew none wrongly. Not measured: Safari itself on a 120 Hz display, a computer that is really hot, what a 2D source costs in
+Firefox (it keeps WebGL).
+
 ## Checks
 
 - `tests/test_wb_kresba.py`: at a whole camera, alpha 1 and whole device pixels the drawing is wb-scene's reference
@@ -233,6 +266,10 @@ Not measured: a computer that is really hot, Safari, a 120 Hz display, the later
 - 1.7: `test_an_object_in_colours_of_its_own` - against the same view drawn with those colours in every row of the palette, 12 cases;
   `test_the_strips_of_layers_are_made_once`, `test_the_images_have_a_limit_in_megabytes` - what a paint makes and keeps, counted in Node;
   `test_equal_rows_of_a_strip_are_copied_and_a_row_is_taken_in_pieces` - the image data of the strips by the rules, 1 296 cases, and how many rows were copied.
+- 1.8: `test_the_cover_is_told_its_object` - things covered on some rows, everywhere and nowhere on the same rows at 1x, 2x, 3x and 7x against the same
+  things with the covered pixels cut out of their pictures beforehand; `test_the_masks_share_one_image_data`;
+  `test_no_canvas_is_changed_after_it_was_drawn_from` - 432 paints of every kind, counted in Node (7 728 such changes before);
+  `test_the_canvases_of_sums_and_covered_objects_only_grow`.
 - `tests/test_web_fidelity.py` (1.4): the stages in order, the stage of an object's, a sprite's, the ground's and
   `game.top`'s pixel, the count of every stage's pixels, the recorder's picture = the canvas = wb-scene's still picture.
 - SWIV (kit session, its page read-only): every 10th paint of its `sw_draw.js` painted again by `wb-kresba.js` with an

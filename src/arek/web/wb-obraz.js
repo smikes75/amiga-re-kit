@@ -50,9 +50,18 @@
 // Screen.crt({ ..., shrink }) take it; the canvas stays on whole device pixels (box = backing, §1 holds). The Original CRT
 // keeps one line per game row at the fractional period (P * shrink, antialiased edges), the Enhanced grid stays in device
 // pixels. shrink 1 (or none) = the whole-pixel picture of 1.11, byte for byte.
+// 1.13 (kit 1.28.0, Shadow of the Beast III's KIT-GAP G33: Safari): new Presenter(canvas, { gl: 'auto', source: '2d' }) - a page whose
+// picture is made on a 2D canvas (wb-kresba) and handed over as `source` says so. WebKit reads such a canvas back through the
+// processor for texImage2D (5 - 12 ms of the main thread in every frame, by its size; Chromium 0.2 ms), so there 'auto' takes the
+// 2D path; elsewhere, and with gl: 'on', nothing changes. And the 2D path draws what the WebGL path draws under an aspect and a
+// shrink: every game pixel S x S device pixels first, then one linear sample (1.4 - 1.12: the game's columns resampled themselves
+// - soft - and a `rect` picture by the nearest column - uneven). Without an aspect and a shrink only `smooth: true` changes there: it
+// samples linearly, as WebGL does (it was bicubic). The monitor's knobs stay the browser's CSS filter on the 2D path, the blur too - but in
+// WebKit: its blur() has a smallest width, 1.8 device pixels at dpr 2, twice what the Enhanced default asks for at S = 6. There the 2D path
+// softens the picture itself (softness, soften) as much as the WebGL path does, up to 2.2 device pixels; CSS above that.
 'use strict';
 const WBOBRAZ = (() => {
-    const VERSION = '1.12';
+    const VERSION = '1.13';
     const CRT_DETAILS = ['fine', 'standard', 'strong'];
     const CRT_SHAPES = ['lines', 'grid'];
     // 1.3 values (Alien Breed / Turrican II, 2026-10-22: larger steps between the levels)
@@ -114,27 +123,73 @@ const WBOBRAZ = (() => {
         const S = Math.ceil(real);
         return { S, shrink: real / S, real };
     }
-    let blitTmp = null;
+    /** 1.13: WebGL reads a 2D canvas back through the processor here (WebKit: Safari, every browser on iOS). */
+    const readsBack = () => typeof navigator !== 'undefined' && /^Apple/.test(navigator.vendor || '');
+    let blitTmp = null, blitBig = null;
+    const sized = (c, w, h) => { if (!c) c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : document.createElement('canvas'); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } return c; };
+    const smooth = (g, on) => { g.imageSmoothingEnabled = on; if (on) g.imageSmoothingQuality = 'low'; };   // 1.13: the WebGL path's linear sample ('high' is bicubic, and made of smaller pictures when shrunk)
+    /** 1.13: the last pass on the 2D path as the WebGL path samples it: the sw x sh part at (x, y) of the fw x fh content in whole device
+     *  pixels, scaled by exactly sx, sy (the aspect, the shrink), into the cw x ch content of a bw wide backing. The content's size is
+     *  rounded: the columns count from the left, the rows from the bottom (as GL's do); a last column or a first row that the picture
+     *  covers in part gets its edge under it, what reaches beyond the content is black again (bw 0: a layer with a rim, see softness). */
+    function lastPass(g, src, x, y, sw, sh, fw, fh, sx, sy, cw, ch, bw) {
+        const oy = ch - fh * sy, X = x * sx, Y = oy + y * sy, w = sw * sx, h = sh * sy, col = x + sw === fw && fw * sx < cw, row = y === 0 && oy > 0; smooth(g, true);
+        if (!bw) rim(g, src, sw, sh, X, Y, w, h, cw, ch, RIM, x <= 0, y <= 0, x + sw >= fw, y + sh >= fh);
+        else if (col || row) rim(g, src, sw, sh, X, Y, w, h, cw, ch, 0, false, row, col, false);
+        g.drawImage(src, 0, 0, sw, sh, X, Y, w, h);
+        if (bw > cw && fw * sx > cw) { g.fillStyle = '#000'; g.fillRect(cw, 0, bw - cw, ch); }
+    }
+    /** 1.13: the WebGL path's blur on 2D canvases, for WebKit: two passes, each the mean of the picture shifted by (dx, dy) and by (-dx, -dy), part of a
+     *  device pixel - the linear sample between the pixels is what softens - the first over one diagonal, the second over the other. The variances add
+     *  up to those of the shader's kernel (whole device pixels, radius ceil(3 sigma)), along the columns scaled by sx, along the rows for
+     *  sigma * sy, as the shader's two halves run. `side` = the weight of one shifted copy: 1/2, less with a copy in the middle, which a
+     *  wider blur needs. Against the shader: a sharp edge at most 2 % of its step off up to sigma 2. -> null when there is nothing to see.
+     *  The picture lies on the layers with a rim of RIM device pixels around the content, its edges carried on, so that no copy ever shows or
+     *  samples what is beyond the picture (WebKit samples past a drawImage's source rectangle when nothing is scaled). */
+    const SOFT_MAX = 2.2, RIM = 4;
+    function softness(sigma, sx, sy) {
+        const spread = (s) => { let n = 1, v = 0; for (let k = 1; k <= Math.ceil(3 * s); k++) { const w = 2 * Math.exp(-k * k / (2 * s * s)); n += w; v += w * k * k; } return v / n; };
+        const px = spread(sigma) * sx * sx / 2, py = spread(sigma * sy) / 2, p = (px + py) / 2;        // of one pass
+        if (!(p > .01)) return null;
+        let side = .5; if (p > .5) { let n = 1; for (let k = 1; k < 9; k++) n += 2 * Math.exp(-k * k / (2 * p)); side = (1 - 1 / n) / 2; }
+        const reach = (e) => { const n = Math.floor(Math.sqrt(e)); return n + (e - n * n) / (2 * n + 1); };   // the shift whose linear sample has the mean square e
+        return { side, dx: reach(px / (2 * side)), dy: reach(py / (2 * side)) };
+    }
+    /** One of the two passes: the w x h picture `src` (the rim included) into g at (o, o). */
+    function soften(g, src, w, h, o, dx, dy, side) {
+        smooth(g, true); if (side < .5) g.drawImage(src, 0, 0, w, h, o, o, w, h);
+        g.globalAlpha = side / (1 - side); g.drawImage(src, 0, 0, w, h, o + dx, o + dy, w, h);
+        g.globalAlpha = side; g.drawImage(src, 0, 0, w, h, o - dx, o - dy, w, h); g.globalAlpha = 1;
+    }
+    /** The rim of the sw x sh picture `src` that is drawn next into the rectangle X, Y, w, h of the cw x ch content: its outermost column or row carried on from one
+     *  device pixel inside to m beyond the content, at the sides (left, top, right, bottom) asked for. The whole picture is drawn, a pixel Z wide across the
+     *  edge and its middle where the strip begins, and clipped to the strip: a part of a canvas that is also scaled cost WebKit one frame of 50 - 75 ms, the
+     *  83rd of the page that did it. */
+    function rim(g, src, sw, sh, X, Y, w, h, cw, ch, m, L, T, R, B) {
+        const Z = 3 * RIM, xs = [[X, w, X, w]], ys = [[Y, h, Y, h]];                            // a strip's start and size, the whole picture's start and size
+        if (L) xs.push([-m, X + 1 + m, X + 1 - Z / 2, sw * Z]); if (R) xs.push([X + w - 1, cw + m - X - w + 1, X + w - 1 + Z / 2 - sw * Z, sw * Z]);
+        if (T) ys.push([-m, Y + 1 + m, Y + 1 - Z / 2, sh * Z]); if (B) ys.push([Y + h - 1, ch + m - Y - h + 1, Y + h - 1 + Z / 2 - sh * Z, sh * Z]);
+        xs.forEach(([x, dw, px, pw], i) => ys.forEach(([y, dh, py, ph], j) => {
+            if (i || j) { g.save(); g.beginPath(); g.rect(x, y, dw, dh); g.clip(); g.drawImage(src, 0, 0, sw, sh, px, py, pw, ph); g.restore(); } }));
+    }
     /** Draw the W x H game picture `src` (a canvas, image or bitmap) into the backing `c` as its content (1.4): every
      *  game row exactly S device rows; with par = 1 every column exactly S device columns (no smoothing), otherwise the
-     *  columns are resampled horizontally only (a W*S*par x H pass with smoothing, then rows replicated without). */
-    let blitBig = null;
-    function blit(c, src, W, H, S, par, shrink) {
-        const [w, h] = contentSize(W, H, S, par, shrink), g = c.getContext('2d');
-        if (shrink > 0 && shrink < 1) {                                           // 1.12: whole S first, then the linear shrink
-            if (!blitBig) blitBig = (typeof OffscreenCanvas !== 'undefined') ? new OffscreenCanvas(W * S, H * S) : document.createElement('canvas');
-            if (blitBig.width !== W * S || blitBig.height !== H * S) { blitBig.width = W * S; blitBig.height = H * S; }
-            const t = blitBig.getContext('2d'); t.imageSmoothingEnabled = false; t.drawImage(src, 0, 0, W, H, 0, 0, W * S, H * S);
-            g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(blitBig, 0, 0, W * S, H * S, 0, 0, w, h);
-            return [w, h];
+     *  columns are resampled horizontally only (1.13: S times first, then linearly by the aspect, as the WebGL path; then the rows
+     *  replicated without smoothing). */
+    function blit(c, src, W, H, S, par, shrink) { return put(c.getContext('2d'), c.width, src, W, H, S, par, shrink); }
+    function put(g, bw, src, W, H, S, par, shrink) {                             // bw = the backing's width, 0 = a layer with a rim
+        par = par > 0 ? par : 1; const k = shrink > 0 && shrink < 1 ? shrink : 1;
+        const [w, h] = contentSize(W, H, S, par, k), fw = Math.round(W * S), fh = Math.round(H * S);
+        if (k < 1) {                                                              // 1.12: whole S first, then the linear shrink
+            blitBig = sized(blitBig, fw, fh); const b = blitBig.getContext('2d'); smooth(b, false); b.drawImage(src, 0, 0, W, H, 0, 0, fw, fh);
+            lastPass(g, blitBig, 0, 0, fw, fh, fw, fh, par * k, k, w, h, bw);
+        } else if (par === 1) { smooth(g, false); if (!bw) rim(g, src, W, H, 0, 0, w, h, w, h, RIM, 1, 1, 1, 1); g.drawImage(src, 0, 0, W, H, 0, 0, w, h); }
+        else {
+            blitBig = sized(blitBig, fw, H); const b = blitBig.getContext('2d'); smooth(b, false); b.drawImage(src, 0, 0, W, H, 0, 0, fw, H);   // 1.13: every column S times, 1 row per row
+            blitTmp = sized(blitTmp, w, H); const t = blitTmp.getContext('2d'); lastPass(t, blitBig, 0, 0, fw, H, fw, H, par, 1, w, H, w);   // the aspect
+            smooth(g, false); if (!bw) rim(g, blitTmp, w, H, 0, 0, w, h, w, h, RIM, 1, 1, 1, 1);
+            g.drawImage(blitTmp, 0, 0, w, H, 0, 0, w, h);                              // rows replicated S times, exact
         }
-        if (w === W * S) { g.imageSmoothingEnabled = false; g.drawImage(src, 0, 0, W, H, 0, 0, w, h); return [w, h]; }
-        if (!blitTmp) blitTmp = (typeof OffscreenCanvas !== 'undefined') ? new OffscreenCanvas(w, H) : document.createElement('canvas');
-        if (blitTmp.width !== w || blitTmp.height !== H) { blitTmp.width = w; blitTmp.height = H; }
-        const t = blitTmp.getContext('2d');
-        t.imageSmoothingEnabled = true; t.imageSmoothingQuality = 'high';
-        t.drawImage(src, 0, 0, W, H, 0, 0, w, H);                                  // horizontal resample at 1 row per row
-        g.imageSmoothingEnabled = false; g.drawImage(blitTmp, 0, 0, w, H, 0, 0, w, h);   // rows replicated S times, exact
         return [w, h];
     }
     /** Period P and dark band D in device pixels (§2): Original P = max(2, S), D = round(P * row); Enhanced fixed P, D = 1. */
@@ -279,13 +334,15 @@ const WBOBRAZ = (() => {
     const isShared = (v) => typeof SharedArrayBuffer !== 'undefined' && v && v.buffer instanceof SharedArrayBuffer;
 
     /** The visible game canvas (1.5): the WebGL2 path when the browser has it and opts.gl is not 'off' ('on' insists:
-     *  no fallback), otherwise the 2D path - the same API, so a page is written once; .gl is true on the WebGL path. Methods:
+     *  no fallback), otherwise the 2D path - the same API, so a page is written once; .gl is true on the WebGL path.
+     *  1.13: opts.source '2d' = the page's pictures are 2D canvases: 'auto' takes the 2D path in WebKit. Methods:
      *    size(W, H, S, par, dpr, shrink) -> { backing, content, redrawn }   allocates the backing (padded, §1.4), the framebuffer
      *        (W*S x H*S always; 1.12: shrink < 1 - the stepless zoom - makes the content W*S*par*shrink x H*S*shrink, sampled linearly)
      *        and the textures in one call (W, H may change every frame, e.g. during the mode transition), sets the CSS size;
      *        1.5.1: a resized canvas shows the last picture again at once (redrawn) - from the last frame when W x H is
      *        the same, from the framebuffer when W*S x H*S is; otherwise (redrawn false) present() in the same frame
-     *    look({ brightness, contrast, saturation, blur })   §3; the WebGL path in the shader, the 2D path as CSS filter
+     *    look({ brightness, contrast, saturation, blur })   §3; the WebGL path in the shader, the 2D path as CSS filter (1.13: a small blur in WebKit
+     *        on 2D canvases, seen from the next present() on, as in the shader)
      *    present({ pixels | source, draw }) -> bool          pixels: W x H RGBA (Uint8Array / Uint8ClampedArray /
      *        ImageData; a view over a SharedArrayBuffer is copied), source: a canvas / image / bitmap; draw(gl, fbo,
      *        { w: W*S, h: H*S }): the game draws into the presenter's framebuffer in device pixels before the aspect,
@@ -304,9 +361,9 @@ const WBOBRAZ = (() => {
             this.canvas = canvas; this.W = 0; this.H = 0; this.S = 1; this.par = 1; this.dpr = 1;
             this.content = [0, 0]; this.backing = [0, 0]; this.lookv = { brightness: 100, contrast: 100, saturation: 100, blur: 0 };
             this.lost = false; this.restores = 0; this._onLost = []; this._onRestore = [];
-            const want = opts.gl || 'auto';
+            const want = opts.gl || 'auto', flat = want === 'off' || (want === 'auto' && opts.source === '2d' && readsBack());   // 1.13
             this.g = null; this.gl = false;
-            if (want !== 'off' && canvas.getContext) {
+            if (!flat && canvas.getContext) {
                 const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, preserveDrawingBuffer: !!opts.preserve });
                 if (gl) {
                     this._glInit(gl); this.gl = true;
@@ -326,6 +383,7 @@ const WBOBRAZ = (() => {
                 }
                 else if (want === 'on') throw new Error('wb-obraz: no WebGL2');
             }
+            this.soft = null; this.under = [null, null];                          // 1.13: the blur made on 2D canvases and the two canvases under the visible one
             if (!this.g) { this.ctx = canvas.getContext('2d'); this.frame = null; }
         }
         onLost(fn) { this._onLost.push(fn); return this; }
@@ -403,10 +461,25 @@ const WBOBRAZ = (() => {
             if (!this.copy || this.copy.length !== p.length) this.copy = new Uint8Array(p.length);
             this.copy.set(p); return this.copy;
         }
-        _blit2d(src) {
-            const g = this.ctx, [bw, bh] = this.backing;
-            g.fillStyle = '#000'; g.fillRect(0, 0, bw, bh);
-            blit(this.canvas, src, this.W, this.H, this.S, this.par, this.shrink);
+        _blit2d(src) { put(this._stage(), this.soft ? 0 : this.backing[0], src, this.W, this.H, this.S, this.par, this.shrink); this._soften(); }
+        /** 1.13: the context the 2D path draws the content into, black: the visible canvas's, or - the blur made here - the one of the first of two layers under it,
+         *  the content at (0, 0) and its rim around it. Each layer is drawn from only once it is done (docs/WB-KRESBA.md, 1.8); they only grow,
+         *  and go when the blur is switched off. */
+        _stage() {
+            const g = this.soft ? this._layer(0) : this.ctx, r = this.soft ? RIM : 0, [w, h] = this.soft ? this.content : this.backing;
+            if (r) g.setTransform(1, 0, 0, 1, r, r);
+            g.fillStyle = '#000'; g.fillRect(-r, -r, w + 2 * r, h + 2 * r); return g;
+        }
+        _layer(i) {
+            const w = this.content[0] + 2 * RIM, h = this.content[1] + 2 * RIM, c = this.under[i];
+            if (!(c && c.width >= w && c.height >= h)) this.under[i] = sized(c, Math.max(w, c ? c.width : 0), Math.max(h, c ? c.height : 0));
+            return this.under[i].getContext('2d');
+        }
+        _soften() {
+            const s = this.soft; if (!s) return;
+            const g = this.ctx, [w, h] = this.content, [bw, bh] = this.backing, lw = w + 2 * RIM, lh = h + 2 * RIM;
+            soften(this._layer(1), this.under[0], lw, lh, 0, s.dx, s.dy, s.side); soften(g, this.under[1], lw, lh, -RIM, s.dx, -s.dy, s.side);
+            g.fillStyle = '#000'; if (bw > w) g.fillRect(w, 0, bw - w, bh); if (bh > h) g.fillRect(0, h, bw, bh - h);
         }
         _scale() {
             const gl = this.g, [fw, fh] = this.fboSize;
@@ -432,7 +505,12 @@ const WBOBRAZ = (() => {
         }
         look(v) {
             this.lookv = Object.assign({}, this.lookv, v || {});
-            if (!this.g && this.canvas.style) this.canvas.style.filter = filter(this.lookv, this.S * (this.shrink || 1) / this.dpr);
+            if (!this.g) {
+                const k = this.shrink || 1, sigma = this.lookv.blur > .05 ? this.lookv.blur / 100 * 0.8 * this.S : 0, own = readsBack() && sigma * k * Math.max(1, this.par) <= SOFT_MAX;
+                this.soft = own ? softness(sigma, this.par * k, k) : null;            // 1.13: WebKit
+                if (!this.soft) for (let i = 0; i < 2; i++) if (this.under[i]) { this.under[i].width = this.under[i].height = 0; this.under[i] = null; }
+                if (this.canvas.style) this.canvas.style.filter = filter(own ? Object.assign({}, this.lookv, { blur: 0 }) : this.lookv, this.S * k / this.dpr);
+            }
             return this.lookv;
         }
         _upload(content) {
@@ -489,7 +567,7 @@ const WBOBRAZ = (() => {
             const S = this.S, [rx, ry, rw, rh] = content.rect, sz = content.size || [content.source.width, content.source.height];
             const dr = [Math.round(rx * S), Math.round(ry * S), Math.round(rw * S), Math.round(rh * S)];
             if (!this.g) {
-                const g = this.ctx, [bw, bh] = this.backing, par = this.par;
+                const [cw, ch] = this.content, par = this.par;
                 let src = content.source;
                 if (content.pixels) {
                     if (!this.rectFrame) this.rectFrame = document.createElement('canvas');
@@ -498,11 +576,17 @@ const WBOBRAZ = (() => {
                     if (isShared(p)) p = this._unshared(p);
                     this.rectFrame.getContext('2d').putImageData(content.pixels.data && !isShared(content.pixels.data) ? content.pixels : new ImageData(new Uint8ClampedArray(p.buffer, p.byteOffset, sz[0] * sz[1] * 4), sz[0], sz[1]), 0, 0); src = this.rectFrame;
                 }
-                g.fillStyle = '#000'; g.fillRect(0, 0, bw, bh);
-                const k = this.shrink || 1;
-                g.imageSmoothingEnabled = !!content.smooth || k < 1; if (content.smooth || k < 1) g.imageSmoothingQuality = 'high';                                         // 1.12: the stepless shrink on the 2D path
-                g.drawImage(src, 0, 0, sz[0], sz[1], Math.round(rx * S * par * k), Math.round(ry * S * k), Math.round(rw * S * par * k), Math.round(rh * S * k));
-                this.last = null;
+                const g = this._stage(), k = this.shrink || 1, fw = Math.round(this.W * S), fh = Math.round(this.H * S);
+                if (par === 1 && k === 1) {
+                    smooth(g, !!content.smooth); if (this.soft) rim(g, src, sz[0], sz[1], ...dr, cw, ch, RIM, dr[0] <= 0, dr[1] <= 0, dr[0] + dr[2] >= cw, dr[1] + dr[3] >= ch);
+                    g.drawImage(src, 0, 0, sz[0], sz[1], dr[0], dr[1], dr[2], dr[3]); }
+                else {                                                         // 1.13: the picture at the content's device pixels (a scene the page drew at S is there already), then the aspect and the shrink
+                    if (sz[0] !== dr[2] || sz[1] !== dr[3]) {
+                        this.rectBig = sized(this.rectBig, dr[2], dr[3]); const t = this.rectBig.getContext('2d'); t.clearRect(0, 0, dr[2], dr[3]);
+                        smooth(t, !!content.smooth); t.drawImage(src, 0, 0, sz[0], sz[1], 0, 0, dr[2], dr[3]); src = this.rectBig; }
+                    lastPass(g, src, dr[0], dr[1], dr[2], dr[3], fw, fh, par * k, k, cw, ch, this.soft ? 0 : this.backing[0]);
+                }
+                this._soften(); this.last = null;
                 return true;
             }
             const gl = this.g, [fw, fh] = this.fboSize;
@@ -524,7 +608,7 @@ const WBOBRAZ = (() => {
             return true;
         }
         fill(kind) {
-            if (!this.g && !(this.shrink < 1)) { testPattern(this.canvas, kind, this.W, this.H, this.S, this.par); this.last = null; return true; }   // 1.12: shrunk - through present
+            if (!this.g && !(this.shrink < 1) && !this.soft) { testPattern(this.canvas, kind, this.W, this.H, this.S, this.par); this.last = null; return true; }   // 1.12: shrunk - through present
             return this.present({ pixels: patternPixels(kind, this.W, this.H) });
         }
         info() { return { gl: this.gl, content: this.content, backing: this.backing, lost: this.lost, restores: this.restores, shrink: this.shrink || 1 }; }

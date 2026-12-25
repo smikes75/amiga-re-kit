@@ -111,6 +111,25 @@ One visible canvas, WebGL2 when the browser has it or the 2D path with the same 
 WebGL canvas copied into a 2D canvas every frame stutters in Safari (the 2D canvas the CPU writes to lives in CPU
 memory, the copy waits for the GPU).
 
+1.13 (kit 1.28.0, Shadow of the Beast III's KIT-GAP G33): the other direction is slow in Safari too. A picture made on a 2D canvas and
+handed over as `source` becomes a texture, and WebKit reads it back through the processor for that: 10 ms of the main
+thread in every frame at 2396 x 1296 device pixels, 19 ms at 3196 x 1728 (Chromium 0.2 ms). So a picture stays on one kind of
+canvas all the way:
+
+- What draws in WebGL draws into the presenter's framebuffer: `present({ draw })`.
+- What draws on a 2D canvas (`wb-kresba.js`) asks for `new Presenter(canvas, { gl: 'auto', source: '2d' })`. In WebKit the presenter then
+  takes the 2D path; other browsers keep WebGL. Both paths draw the same picture, also under a pixel aspect and a stepless zoom.
+- Within one frame no 2D canvas is changed after it was drawn from: WebKit waits for its graphics process at every such
+  change (`docs/WB-KRESBA.md`, 1.8).
+- The blur of the monitor's knobs is made in the shader on the WebGL path and by the browser's CSS filter on the 2D path. WebKit's `blur()`
+  has a smallest width: at dpr 2 it gives 1.84 device pixels for anything asked for up to 2, twice the Enhanced default (20 % at
+  S = 6: 0.96). So on the 2D path in WebKit the presenter softens the picture itself, on two more canvases of the content's size.
+  A sharp edge comes out as wide as the shader makes it (0.43 to 1.92 device pixels, S = 3 to 12, within 0.03). One picture takes
+  about 1 ms of an Apple M5's graphics processor at 2396 x 1296 and 2 ms at 3196 x 1728; the game's page holds 60 frames a second.
+  Above 2.2 device pixels (46 % at S = 6) the CSS filter is used, up to 15 % wider or narrower than the shader's.
+- WebKit also held one frame of a page for 50-75 ms, about 80 frames after the start, when a part of a canvas was drawn scaled
+  (`drawImage` with a source rectangle smaller than the canvas). The presenter draws whole canvases and clips them instead.
+
 ## F. The measurement (`arek web smooth`, kit 0.8.1) - done
 
     arek web smooth URL [--seconds 30] [--browser chromium|webkit|all] [--stalls 10] [--stall-ms 150] [--gpu] [--json]
@@ -154,7 +173,7 @@ The page's hooks (`globalThis.WBLONGRUN` 1.1; `arek web longrun` reads the same 
 | `late()` (optional, 1.8, kit 1.0.78) | `[median, max]` ms, how long after its time a game frame's record reached the page (wb-takt 1.7 `takt.late()`); reported |
 | `fps` (optional, 1.13, kit 1.23.0) | the game's own rate, a number or a function, for `arek web fidelity` (J); `--fps`, else 50 |
 | `picture()` (optional, 1.13, kit 1.23.0) | `{ n, w, h, original, enhanced, owner?, layers? }` or null, may be a promise: both pictures of one game frame for `arek web fidelity` (J) |
-| `hold(n)` (optional, 1.14, kit 1.23.2) | the tool says where it reads next: no game frame beyond frame n as `done()` counts, `Infinity` = nowhere (H); `arek web replay` its last frame, `arek web fidelity` `Infinity` for the pace and the next frame for the picture |
+| `hold(n)` (optional, 1.14, kit 1.23.2) | the tool says where it reads next: no game frame beyond frame n as `done()` counts, `Infinity` = nowhere (H); `arek web replay` its last frame, `arek web fidelity` `Infinity` for the pace and the next frame for the picture; an engine in a thread needs `engine_aud_low(0)` while a limit stands (H) |
 | `keysMove` (optional, 1.6) | `'camera'` (default) or `'player'`: when the keys move the player and not the camera, the key latency judged is key -> player (`player()` needed) and the camera is not probed; `--keys-move` |
 
 1.4 (kit 0.8.5, Superfrog KIT-GAPS 38): without interpolation a 50 Hz game on a 60 Hz display repeats every sixth
@@ -347,7 +366,7 @@ ASYNCIFY is needed (a game's build takes minutes instead of tens of them). The p
 The sound: every frame's samples go into the ring with a count written (`engine_aud_written`); the AudioWorklet of
 module D reads the ring from the shared memory and writes the count read (`engine_aud_read`); under
 `engine_aud_low(samples)` (15 ms) the thread computes on without a permit, so a stalled main thread does not
-interrupt the sound. Such a frame takes the page's live input (the keys as held now), not an input scheduled
+interrupt the sound (0 while a tool holds the game: `hold(n)`, H). Such a frame takes the page's live input (the keys as held now), not an input scheduled
 by frame - that entry does not exist yet (Alien Breed SE92 lost fire presses that way; the kit's engine reads
 `engine_keys` live). `engine_stop` parks the thread (a longjmp in its own thread), `engine_parked` tells when it
 has, and `engine_run` after a new `engine_init` wakes it (a restart, a saved position). `engine_init` takes the ring's write position and the count written back to zero and the count read to none
@@ -905,7 +924,12 @@ nothing itself:
     WBLONGRUN.hold = (n) => { limit = base + n; permit(); };       // base: where done() counts from
 
 `permit()` in `hold()` matters: wb-takt grants a frame once, so when the limit rises the page gives the withheld
-permit itself - a page that did not stood for ever after its hold was lifted. A page that keeps a hold of its own for
+permit itself - a page that did not stood for ever after its hold was lifted. **An engine in its own thread needs one
+thing more:** under `engine_aud_low` samples of sound it computes on without a permit, so past the limit too - the clamp
+alone does not hold it when the sound runs low. While a limit stands the low mark is 0 (`hold = (n) => { limit = base + n;
+engineAudLow(limit === Infinity ? low : 0); permit(); }`), as it is while an event is pending or the game is paused. Shadow of
+the Beast III's own tool compared the picture with the RAM of the frame after it on a loaded computer, 4-43 frames
+of 2 000; where the sound does not run (no gesture yet, a replay's inputs on that page) it cannot happen. A page that keeps a hold of its own for
 kits before 1.23.2 drops it once `hold()` was called; a page without the hook is driven as before. Measured on the
 scene page (`?ahead=2`, 302 frames at 30 / 50 / 144 Hz): told, EQUAL on 302 at every rate; `&hold=0`, 303 / 302 / 302
 and DIFFERS. A test page that holds in `done()` as Turrican II's did: the pace at 30 Hz 60 % untold, 100 % told; its

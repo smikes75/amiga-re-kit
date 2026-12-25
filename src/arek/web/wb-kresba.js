@@ -1,4 +1,4 @@
-// wb-kresba.js 1.7 (kit 1.27.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
+// wb-kresba.js 1.8 (kit 1.28.0) - wb-scene's composition drawn from the GAME'S STATE on a 2D canvas, not from the chips' picture
 // (amiga-re-kit, docs/WB-KRESBA.md; decision 2026-11-17: Enhanced = the exact translated logic + a renderer of its own; SWIV's web/sw_draw.js made general).
 // 1.1 (Turrican II KIT-GAP, kit 1.0.100): the view starts at c.cam (compose() gives the view's top-left; 1.0 took ext off it again,
 // so with margins the whole picture was ext px off - SWIV has none); the hardware sprites c.sprs are drawn as WBSCENE.reference
@@ -28,6 +28,10 @@
 // image data for every strip of every paint: 198 MB/s at 7x); the cache of images has a limit in MB beside the count of
 // 800 (opt.cacheMB) and gives the memory of a dropped image back at once. KIT-GAP G31: a strip's device rows that show the same row of
 // the layer in the same palette are copied, a row of the layer's picture is taken in pieces. Without pal the picture is 1.6's.
+// 1.8 (kit 1.28.0, Shadow of the Beast III's KIT-GAPs G32 and G33): game.cover is told the object it is asked for; the masks of covered
+// objects share one image data (each made a new one in every paint: 4-5 MB/s). G33 (Safari): within one paint no canvas is changed
+// after it was drawn from - the sum of every layer, that of the ground and the layer and mask of every covered object have canvases
+// of their own; one shared by all made WebKit wait for its graphics process at every change (ten layers: 13 ms a paint). The picture is 1.7's.
 // 1.4 (kit 1.23.0, arek web fidelity): opt.stage(name) is called after every stage of the drawing - 'back' (colour 0 of the rows under
 // the layers), 'layer ID' after each layer, 'ground' (the terrain, the window layer and game.ground), 'objects', 'sprites', 'top'
 // (game.top) - and WBKRESBA.stages(ctx, w, h) is a recorder for it: it reads the canvas at every stage and keeps, for every pixel,
@@ -45,7 +49,8 @@
 //                                     its columns x0 .. x0 + w - 1: palette indices, 255 = nothing; false = nothing on that row.
 //                                     Any coordinates may be asked for: a layer that repeats wraps them itself. Not called for a
 //                                     layer whose record holds a picture (idx)
-//   cover(wy, x0, w, out) -> bool     1 where the foreground covers world row wy (objects that are behind it are hidden there)
+//   cover(wy, x0, w, out, ob) -> bool 1 where the foreground covers world row wy (objects that are behind it are hidden there);
+//                                     1.8: ob = the object it is asked for (one that is behind only on some rows, another everywhere)
 //   (an object's record may carry pal = { lo, rgb }, 1.7: rgb = r, g, b of the colours lo, lo + 1 ... one after another; the object and
 //                                     its extras take those colours from it on every row, any other colour from the rows as before)
 //   frame(ob) -> { pix, w, h, ox, oy, key, used? } | null    the object's picture by its identity (graphics from the disk, a frame
@@ -77,7 +82,7 @@
 // c.W x c.H game px from c.cam (compose() gives the view's top-left, the window at ext inside it); a camera fraction on x and y.
 'use strict';
 (function (root) {
-    const VERSION = '1.7', CACHE_MB = 2, CACHE_MIN = 16;                       // 1.7: the images' limit = CACHE_MB x S x S, at least CACHE_MIN
+    const VERSION = '1.8', CACHE_MB = 2, CACHE_MIN = 16;                       // 1.7: the images' limit = CACHE_MB x S x S, at least CACHE_MIN
     const fnv = (a) => { let h = 0x811c9dc5; for (let i = 0; i < a.length; i++) h = Math.imul(h ^ a[i], 16777619); return h >>> 0; };
     const usedOf = (pix) => { let u = 0; for (let i = 0; i < pix.length; i++) if (pix[i] !== 255) u |= 1 << (pix[i] & 31); return u >>> 0; };
     function create(doc) {
@@ -126,12 +131,20 @@
             const p = Math.ceil(3 * blur); b = canvas(dw + 2 * p, dh + 2 * p); const g = b.getContext('2d'); g.filter = 'blur(' + blur.toFixed(2) + 'px)';
             g.drawImage(cv, 1, 1, w * k, h * k, p, p, dw, dh); b._p = p; return keep(bk, b);
         }
-        let tcv = null, timg = null, tidx = null, trow = null, layer = null, mcv = null, mb = null, crow = null, w2 = null;
+        // 1.8 (G33): within one paint no canvas is changed after it was drawn from. WebKit waits for the graphics process and copies the
+        // canvas at every such change (Safari: 13 ms a paint for ten layers over one canvas, 0.4 ms for every covered object); so the
+        // sum of every layer and of the ground, and the layer and the mask of every covered object, have canvases of their own, by their
+        // place in the paint. They only grow; a canvas that is replaced gives its memory back at once, and after a change to a smaller
+        // view all start anew - once its size holds (in a mode transition it changes with every paint)
+        const free = (c) => { if (c) c.width = c.height = 0; }, anew = (c, w, h) => { free(c); return canvas(w, h); }, release = (list) => { list.forEach(free); list.length = 0; };
+        const grown = (list, n, w, h) => { const c = list[n]; return c && c.width >= w && c.height >= h ? c : (list[n] = anew(c, Math.max(w, c ? c.width : 0), Math.max(h, c ? c.height : 0))); };
+        const sums = [], lays = [], masks = []; let mn = 0, last = 0, most = 0; // sums[0] = the ground's; mn = the covered objects of this paint; the last view's device pixels, the most since the canvases were made
+        let tcv = null, timg = null, tidx = null, trow = null, mimg = null, mb = null, crow = null, w2 = null;
         const dcv = [null, null], dimg = [null, null];
         // 1.2: the terrain at device rows for palScreen: row r shows the world row floor((r + cd) * VH / Hd) (cd = the camera in device rows,
         // as the reference's camd) coloured by the palette row of its screen row pr(r); rows with the same pair are copied
         function devLayer(i, cd, cols, rows, Hd, VH, top, p32, pr, holes) {
-            if (!dcv[i] || dcv[i].width !== cols || dcv[i].height !== Hd) { dcv[i] = canvas(cols, Hd); dimg[i] = dcv[i].getContext('2d').createImageData(cols, Hd); }
+            if (!dcv[i] || dcv[i].width !== cols || dcv[i].height !== Hd) { dcv[i] = anew(dcv[i], cols, Hd); dimg[i] = dcv[i].getContext('2d').createImageData(cols, Hd); }
             const d32 = new Uint32Array(dimg[i].data.buffer); let lt = -1, lp = -1;
             for (let r = 0; r < Hd; r++) {
                 const tr = Math.min(Math.max(Math.floor((r + cd) * VH / Hd) - top, 0), rows - 1), q = pr(r), o0 = r * cols;
@@ -147,15 +160,14 @@
         // under. draws = [canvas, sx, sy, sw, sh, dx, dy, dw, dh, weight] in the band's own rows (hh of them, put at device row y0),
         // the weights as they are (a copy that is all holes is left out and takes its share with it); cuts = [[r0, r1]] rows of
         // the band cleared before it is put
-        let acc = null, bgcv = null, bgimg = null, lrow = null;
-        const lcv = []; let limg = null, ln = 0, lHd = 0;                        // 1.7: two canvases a layer (its place in the paint: ln), one image data for all
+        let bgcv = null, bgimg = null, lrow = null;
+        const lcv = []; let limg = null, ln = 0;                                 // 1.7: two canvases a layer (its place in the paint: ln), one image data for all
         const wpool = []; let wn = 0;                                          // 1.7: worldPal's arrays, used again by the next paint
-        function mix(ctx, Wd, y0, hh, draws, cuts) {
+        function mix(ctx, n, Wd, y0, hh, draws, cuts) {
             draws = draws.filter((d) => d[0] && d[9] > 0.002); if (!draws.length || hh <= 0) return;
             ctx.globalAlpha = 1;
             if (draws.length === 1 && draws[0][9] > 0.998 && !(cuts && cuts.length)) { const d = draws[0]; ctx.drawImage(d[0], d[1], d[2], d[3], d[4], d[5], d[6] + y0, d[7], d[8]); return; }
-            if (!acc || acc.width !== Wd || acc.height < hh) acc = canvas(Wd, Math.max(hh, acc && acc.width === Wd ? acc.height : 0));
-            const g = acc.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; g.clearRect(0, 0, Wd, hh);
+            const acc = grown(sums, n, Wd, hh), g = acc.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; g.clearRect(0, 0, Wd, hh);
             g.imageSmoothingEnabled = false; g.globalCompositeOperation = 'lighter';
             for (const d of draws) { g.globalAlpha = Math.min(d[9], 1); g.drawImage(d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]); }
             g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
@@ -185,7 +197,7 @@
                 else { out.fill(255); ok = !!G.layer(rec, ly, left, cols, out); }
                 a = ok ? out.slice() : null; got.set(ly, a); return a; };
             const strip = (i, cd) => {
-                const n = slot + i; if (!lcv[n] || lcv[n].width !== cols || lcv[n].height < hh) lcv[n] = canvas(cols, hh);
+                const n = slot + i; if (!lcv[n] || lcv[n].width !== cols || lcv[n].height < hh) lcv[n] = anew(lcv[n], cols, hh);
                 if (!limg || limg.width !== cols || limg.height < hh) limg = lcv[n].getContext('2d').createImageData(cols, hh);
                 const d32 = new Uint32Array(limg.data.buffer), m = wp ? wp(i) : null, c32 = m ? m.p32 : p32, cr = m ? m.row : pr; let any = false;
                 let la, lq = -1;                                               // 1.7 (G31): S device rows in a row show one row of the layer in one palette: copied, as devLayer does
@@ -199,7 +211,7 @@
             const at = (cv, dx, wgt) => [cv, 0, 0, cols, hh, dx, 0, cols * S, hh, wgt];
             const draws = [at(S0, -lx, (1 - ax) * (1 - ay)), at(S1, -lx, (1 - ax) * ay)];
             if (ax > 0.002) draws.push(at(S0, -lx - 1, ax * (1 - ay)), at(S1, -lx - 1, ax * ay));
-            mix(ctx, Wd, r0, hh, draws);
+            mix(ctx, 1 + slot / 2, Wd, r0, hh, draws);
         }
         // 1.1: the game's window picture into the terrain's indices (top / left = the terrain's world row / column 0): idx at
         // window.origin (default frame B's cam) with its rows, then over at frame B's cam - the world raster of frame B, as the reference
@@ -216,7 +228,7 @@
             const sg = typeof o.stage === 'function' ? o.stage : null;      // 1.4: told after every stage (stages())
             const Ls = c.layers || [], holes = Ls.length > 0 || !!o.holes;     // 1.3: layers with a camera of their own; the ground's 255 = a hole
             const ext = c.ext || { x: 0, y: 0 }, VW = c.W, VH = c.H, Wd = Math.round(VW * S), Hd = Math.round(VH * S), k = Math.max(1, Math.floor(S));
-            turn++; ln = wn = 0; if (lHd !== Hd) { lHd = Hd; lcv.length = wpool.length = 0; limg = null; }   // 1.7: another scale: the strips' canvases anew
+            turn++; ln = wn = mn = 0; if (last !== Wd * Hd) most = Math.max(most, last = Wd * Hd); else if (most > last) { most = last; for (const list of [lcv, sums, lays, masks]) release(list); wpool.length = 0; limg = null; }   // 1.8: a smaller view that holds
             const win = c.win, pal = win.pal, prow = pal.length / 128, palTop = win.palTop | 0, winY = c.B.cam[1];
             const p32 = new Uint32Array(pal.buffer, pal.byteOffset, pal.length / 4);
             const palRow = (wy) => Math.min(Math.max(wy - winY + palTop, 0), prow - 1);
@@ -232,7 +244,7 @@
             const PW = c.palW || null, wmask = PW ? PW.hi - PW.lo >= 31 ? 0xffffffff : ((1 << (PW.hi - PW.lo + 1)) - 1) << PW.lo >>> 0 : 0;
             const w32 = PW ? new Uint32Array(PW.pal.buffer, PW.pal.byteOffset, PW.pal.length / 4) : null, made = new Map();
             const worldPal = (name, base, cd) => { const id = name + cd; let m = made.get(id); if (m) return m;
-                const wp = wpool[wn] || (wpool[wn] = { q32: new Uint32Array(Hd * 32), at: new Int32Array(Hd) }), q32 = wp.q32, at = wp.at; wn++; let lb = -1, lw = -1;   // rows left from before are never asked for (at)
+                const wp = wpool[wn] && wpool[wn].at.length >= Hd ? wpool[wn] : (wpool[wn] = { q32: new Uint32Array(Hd * 32), at: new Int32Array(Hd) }), q32 = wp.q32, at = wp.at; wn++; let lb = -1, lw = -1;   // rows left from before are never asked for (at)
                 for (let r = 0; r < Hd; r++) { const b = base(r, cd), w = Math.min(Math.max(Math.floor((r + cd) * VH / Hd) - PW.top, 0), PW.rows - 1);
                     if (b === lb && w === lw) { at[r] = at[r - 1]; continue; }
                     lb = b; lw = w; at[r] = r; q32.set(p32.subarray(b * 32, b * 32 + 32), r * 32); q32.set(w32.subarray(w * 32 + PW.lo, w * 32 + PW.hi + 1), r * 32 + PW.lo); }
@@ -241,7 +253,7 @@
             const vx = c.cam[0], vy = c.cam[1];                               // the view's top-left in the world (fractional): compose()'s cam (1.1)
             const left = Math.floor(vx), top = Math.floor(vy), cols = VW + 2, rows = VH + 2;
             // the terrain: whole world rows / columns, coloured by the palette of their world row
-            if (!tcv || tcv.width !== cols || tcv.height !== rows) { tcv = canvas(cols, rows); timg = tcv.getContext('2d').createImageData(cols, rows); tidx = new Uint8Array(cols * rows); trow = new Uint8Array(cols); }
+            if (!tcv || tcv.width !== cols || tcv.height !== rows) { tcv = anew(tcv, cols, rows); timg = tcv.getContext('2d').createImageData(cols, rows); tidx = new Uint8Array(cols * rows); trow = new Uint8Array(cols); }
             for (let y = 0; y < rows; y++) { if (G.terrain && G.terrain(top + y, left, cols, trow)) tidx.set(trow, y * cols); else tidx.fill(holes ? 255 : 0, y * cols, (y + 1) * cols); }
             const v = { S, k, top, left, rows, cols, vx, vy, ext, VW, VH, palRow, pal, p32, tidx, timg, c, layers: Ls };
             if (G.indices) G.indices(tidx, v);
@@ -265,7 +277,7 @@
             const bandOf = (L) => L.band ? [Math.min(Math.max(Math.round((scr0 + L.band[0]) * S), 0), Hd), Math.min(Math.max(Math.round((scr0 + L.band[1]) * S), 0), Hd)] : [0, Hd];
             const groundLayer = (i, cd, hol) => { const m = PW ? worldPal('o', ownRow, cd) : null; return m ? devLayer(i, cd, cols, rows, Hd, VH, top, m.p32, m.row, hol) : devLayer(i, cd, cols, rows, Hd, VH, top, p32, devRow, hol); };
             if (holes) {                                                       // under the ground: colour 0 of every row, then the layers bottom up
-                if (!bgcv || bgcv.height !== Hd) { bgcv = canvas(1, Hd); bgimg = bgcv.getContext('2d').createImageData(1, Hd); }
+                if (!bgcv || bgcv.height !== Hd) { bgcv = anew(bgcv, 1, Hd); bgimg = bgcv.getContext('2d').createImageData(1, Hd); }
                 const b32 = new Uint32Array(bgimg.data.buffer), vd = Math.round(vy * S);
                 const bm = wmask & 1 ? worldPal('o', ownRow, vyd) : null;            // 1.6
                 for (let r = 0; r < Hd; r++) b32[r] = bm ? bm.p32[bm.row(r) * 32] : p32[(scrP !== null ? devRow(r) : palRow(Math.floor((vd + r) / S))) * 32];
@@ -283,13 +295,13 @@
                     const lx = Math.floor(fx), ly = Math.floor(fy), ax = fx - lx, ay = fy - ly;
                     for (const q of [[0, 0, (1 - ax) * (1 - ay)], [0, 1, (1 - ax) * ay], [1, 0, ax * (1 - ay)], [1, 1, ax * ay]]) draws.push(T(tcv, cols, rows, -lx - q[0], -ly - q[1], cols * S, rows * S, q[2]));
                 } else draws.push(T(tcv, cols, rows, tx0, ty0, cols * S, rows * S, 1));
-                mix(ctx, Wd, 0, Hd, draws, cuts);
+                mix(ctx, 0, Wd, 0, Hd, draws, cuts);
             } else if (scrP !== null || PW) {                                  // 1.2: the terrain at device rows, each with its screen row's palette
                 const lx = o.blend ? Math.floor(fx) : Math.round(fx), ax = o.blend ? fx - lx : 0, cy = o.blend ? Math.floor(vy * S) : Math.round(vy * S), ay = o.blend ? vy * S - cy : 0;
                 const L0 = groundLayer(0, cy, false), L1 = ay > 0.002 ? groundLayer(1, cy + 1, false) : null;
                 ctx.globalAlpha = 1; ctx.drawImage(L0, 0, 0, cols, Hd, -lx, 0, cols * S, Hd);
                 if (L1) { ctx.globalAlpha = ay; ctx.drawImage(L1, 0, 0, cols, Hd, -lx, 0, cols * S, Hd); }
-                if (ax > 0.002) { if (!w2 || w2.width !== Wd || w2.height !== Hd) w2 = canvas(Wd, Hd); const g2 = w2.getContext('2d'); g2.globalAlpha = 1; g2.clearRect(0, 0, Wd, Hd); g2.imageSmoothingEnabled = false; g2.drawImage(L0, 0, 0, cols, Hd, -lx - 1, 0, cols * S, Hd);
+                if (ax > 0.002) { if (!w2 || w2.width !== Wd || w2.height !== Hd) w2 = anew(w2, Wd, Hd); const g2 = w2.getContext('2d'); g2.globalAlpha = 1; g2.clearRect(0, 0, Wd, Hd); g2.imageSmoothingEnabled = false; g2.drawImage(L0, 0, 0, cols, Hd, -lx - 1, 0, cols * S, Hd);
                     if (L1) { g2.globalAlpha = ay; g2.drawImage(L1, 0, 0, cols, Hd, -lx - 1, 0, cols * S, Hd); }
                     ctx.globalAlpha = ax; ctx.drawImage(w2, 0, 0); }
                 ctx.globalAlpha = 1;
@@ -297,7 +309,7 @@
                 const lx = Math.floor(fx), ly = Math.floor(fy), ax = fx - lx, ay = fy - ly, put = (dx, dy, a) => { if (a <= 0.002) return; ctx.globalAlpha = a; ctx.drawImage(tcv, 0, 0, cols, rows, -lx - dx, -ly - dy, cols * S, rows * S); };
                 ctx.globalAlpha = 1; ctx.drawImage(tcv, 0, 0, cols, rows, -lx, -ly, cols * S, rows * S);
                 if (ay > 0.002) put(0, 1, ay);
-                if (ax > 0.002) { if (!w2 || w2.width !== Wd || w2.height !== Hd) w2 = canvas(Wd, Hd); const g2 = w2.getContext('2d'); g2.globalAlpha = 1; g2.clearRect(0, 0, Wd, Hd); g2.imageSmoothingEnabled = false; g2.drawImage(tcv, 0, 0, cols, rows, -lx - 1, -ly, cols * S, rows * S);
+                if (ax > 0.002) { if (!w2 || w2.width !== Wd || w2.height !== Hd) w2 = anew(w2, Wd, Hd); const g2 = w2.getContext('2d'); g2.globalAlpha = 1; g2.clearRect(0, 0, Wd, Hd); g2.imageSmoothingEnabled = false; g2.drawImage(tcv, 0, 0, cols, rows, -lx - 1, -ly, cols * S, rows * S);
                     if (ay > 0.002) { g2.globalAlpha = ay; g2.drawImage(tcv, 0, 0, cols, rows, -lx - 1, -ly - 1, cols * S, rows * S); }
                     ctx.globalAlpha = ax; ctx.drawImage(w2, 0, 0); }
                 ctx.globalAlpha = 1;
@@ -334,15 +346,15 @@
                     const mw = Math.max(0, mx1 - mx0 + 1), mh = Math.max(0, my1 - my0 + 1); let any = false;
                     if (!mb || mb.length < mw * mh) mb = new Uint8Array(mw * mh * 2); mb.fill(0, 0, mw * mh);
                     if (!crow || crow.length < mw) crow = new Uint8Array(mw * 2);
-                    for (let my = my0; my <= my1; my++) { const cr = crow.subarray(0, mw); cr.fill(0); if (!G.cover(my, mx0, mw, cr)) continue;
+                    for (let my = my0; my <= my1; my++) { const cr = crow.subarray(0, mw); cr.fill(0); if (!G.cover(my, mx0, mw, cr, ob)) continue;   // 1.8: ob
                         for (let i = 0; i < mw; i++) if (cr[i]) { mb[(my - my0) * mw + i] = 1; any = true; } }
                     if (any) {
                         const Lx = Math.floor(px), Ly = Math.floor(py), Lw = Math.ceil(dw) + 2, Lh = Math.ceil(dh) + 2;
-                        if (!layer || layer.width < Lw || layer.height < Lh) layer = canvas(Math.max(Lw, layer ? layer.width : 0), Math.max(Lh, layer ? layer.height : 0));
+                        const layer = grown(lays, mn, Lw, Lh), mcv = grown(masks, mn, Math.max(mw, 64), Math.max(mh, 64)); mn++;
                         const g = layer.getContext('2d'); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; g.clearRect(0, 0, Lw, Lh);
                         g.imageSmoothingEnabled = !!o.subpixel; g.drawImage(cv, 1, 1, w * k, h * k, o.subpixel ? px - Lx : Math.round(px) - Lx, o.subpixel ? py - Ly : Math.round(py) - Ly, dw, dh);
-                        if (!mcv || mcv.width < mw || mcv.height < mh) mcv = canvas(Math.max(mw, mcv ? mcv.width : 0, 64), Math.max(mh, mcv ? mcv.height : 0, 64));
-                        const mg = mcv.getContext('2d'), mi = mg.createImageData(mw, mh); for (let i = 0; i < mw * mh; i++) if (mb[i]) mi.data[i * 4 + 3] = 255; mg.putImageData(mi, 0, 0);
+                        const mg = mcv.getContext('2d'); if (!mimg || mimg.width < mw || mimg.height < mh) mimg = mg.createImageData(Math.max(mcv.width, mimg ? mimg.width : 0), Math.max(mcv.height, mimg ? mimg.height : 0));   // 1.8: one image data for all masks, it only grows
+                        { const m32 = new Uint32Array(mimg.data.buffer), mW = mimg.width; for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) m32[y * mW + x] = mb[y * mw + x] ? 0xff000000 : 0; } mg.putImageData(mimg, 0, 0, 0, 0, mw, mh);
                         g.globalCompositeOperation = 'destination-out'; g.imageSmoothingEnabled = false; g.drawImage(mcv, 0, 0, mw, mh, (mx0 - left) * S + tx0 - Lx, (my0 - top) * S + ty0 - Ly, mw * S, mh * S); g.globalCompositeOperation = 'source-over';
                         if (o.soft > 0 && op === 1) { ctx.filter = 'blur(' + (o.soft * S).toFixed(2) + 'px)'; ctx.imageSmoothingEnabled = true; ctx.drawImage(layer, 0, 0, Lw, Lh, Lx, Ly, Lw, Lh); ctx.filter = 'none'; }
                         else { ctx.imageSmoothingEnabled = false; ctx.drawImage(layer, 0, 0, Lw, Lh, Lx, Ly, Lw, Lh); }

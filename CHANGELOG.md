@@ -7,6 +7,25 @@ Version numbers (from 1.1.0, Semantic Versioning): the last number for fixes onl
 break nothing (a new option, module or command), the first one for a change the games have to follow. Up to 1.0.101 every
 release raised the last number, features included.
 
+## 1.28.0 (2026-12-25)
+
+- wb-kresba 1.8 (Shadow of the Beast III's KIT-GAP G32): `game.cover(wy, x0, w, out, ob)` is told the object it is asked for - a game can have
+  things behind the foreground on some rows only and others behind it everywhere, on the same rows at once. The masks of covered
+  objects share one image data. The picture is the same (`docs/WB-KRESBA.md`, 1.8).
+- wb-kresba 1.8 (KIT-GAP G33, Safari): within one paint no canvas is changed after it was drawn from - every layer, the ground and every
+  covered object have canvases of their own. WebKit waited for its graphics process at every such change. The picture is the same.
+  With the next item the game's page went from 40 to 60 frames a second in Safari's engine at 2396 x 1296, from 25 to 60 at 3196 x 1728.
+- wb-obraz 1.13 (KIT-GAP G33, Safari): `new Presenter(canvas, { gl: 'auto', source: '2d' })` for a page whose picture is made on a 2D canvas
+  (wb-kresba). WebKit reads such a canvas back through the processor to make a texture of it, so there the presenter takes the 2D
+  path; other browsers keep WebGL. Without the option nothing changes. On that path the presenter makes a small blur itself, as wide as
+  the shader's: WebKit's CSS `blur()` has a smallest width, twice what the Enhanced default asks for (`docs/WB-PLYNULOST.md`, B).
+- wb-obraz 1.13: the 2D path draws what the WebGL path draws under a pixel aspect and a stepless zoom too (up to 1.12 the columns were soft
+  or uneven there); a `rect` picture with `smooth: true` is sampled linearly, as in WebGL, not bicubically.
+- `docs/WB-PLYNULOST.md` (H): with an engine in its own thread `WBLONGRUN.hold(n)` also has to set `engine_aud_low(0)` while a limit stands -
+  low on sound the engine computes on without a permit, past the limit too (Shadow of the Beast III).
+- The package's page on PyPI: the link to the SWIV project led nowhere (the repository is private); the kit's website is there instead.
+- 3185 tests (9 new).
+
 ## 1.27.0 (2026-12-25)
 
 - wb-kresba 1.7: `objects[].pal = { lo, rgb }` - an object in colours of its own instead of the palette's rows (Shadow of the Beast III's

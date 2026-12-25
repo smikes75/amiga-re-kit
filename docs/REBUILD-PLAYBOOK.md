@@ -261,7 +261,8 @@ an event at f runs after frame f is done, before frame f + 1). Rules the rebuild
 
 - an event may be passed by frames already permitted: take it at `done >= f`, never only at `==` (the game waited for
   ever);
-- `engine_aud_low` (the thread computes on under 15 ms of sound reserve without a permit) only while no event is pending;
+- `engine_aud_low` (the thread computes on under 15 ms of sound reserve without a permit) only while no event is pending
+  and no tool holds the game (`WBLONGRUN.hold(n)`): it passes any frame limit;
 - `takt.stamp(n)` is the time of the frame the clock counted as done: a record of frame n made at the end of frame n is
   `stamp(n + 1)` - Turrican II gave every record the previous frame's time and lost 50-90 % of its pairs;
 - read the engine's picture BEFORE `takt.tick` grants new frames, and never from a resize or menu handler while the

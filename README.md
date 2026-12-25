@@ -27,7 +27,7 @@ demo, [About](https://smikes75.github.io/amiga-re-kit/about.html),
 - **Superfrog** (Team17, 1993): the whole game playable at
   https://arek.fun/superfrog/ with your own four disks; Magic Woods 1–2
   verified against the original with a recorded run.
-- **The kit:** version 1.27.0 on PyPI, 3176 tests. Extracted from five game
+- **The kit:** version 1.28.0 on PyPI, 3185 tests. Extracted from five game
   rebuilds (S.W.I.V., Turrican II, Superfrog, Alien Breed, Alien Breed II)
   and made game-agnostic: one Python package (`arek`), one command line
   (`arek`), and an **MCP server** (`arek-mcp`) so an AI assistant can drive
@@ -160,6 +160,7 @@ arek web smooth http://127.0.0.1:8920/smooth-demo.html  # the canon's limits in 
 #    zoom slider ('auto' + the exact zooms), 'auto' the default; WBOBRAZ.watchDpr(() => { layout(); menu.refreshZoom({ keep: true }); })
 #    wb-obraz 1.12 + wb-nastaveni 1.6 (kit 1.0.92): stepless zoom - spec { stepless: true, zoomFit: () => limit() * par() * W / W0 }; in layout()
 #    const sl = c.stepless ? WBOBRAZ.stepless(c.zoom, W0, W, dpr, limit(), par()) : null; pr.size(W, H, S, par(), dpr, sl ? sl.shrink : 1); scr.crt({ ..., shrink })
+#    wb-obraz 1.13 (kit 1.28.0): new WBOBRAZ.Presenter(canvas, { gl: 'auto', source: '2d' }) - a picture made on a 2D canvas (wb-kresba): 2D all the way in Safari, WebGL elsewhere
 #    wb-mixer 1.0 (kit 1.0.93): const mixer = WBMIXER.build(undefined, { groups, defaults, store, lang, focusGame }); mixer.setMode(mode); once a frame
 #    mixer.apply(E._engine_aud_mix); mixer.lights(counts of E._engine_aud_counts()) - the game's hook: host_aud_tag(ch, i) (Paula) / host_aud_tag(4 + v, 32 + i) (extra voice)
 #    wb-nastaveni 1.7 + wb.css 1.1 (kit 1.0.97): compact menus - panels at most 400 px, the colours folded, CRT rows only with CRT on, the panel see-through while a row is adjusted

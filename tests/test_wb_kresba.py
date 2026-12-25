@@ -75,7 +75,7 @@ def test_version_and_files():
         pytest.skip('no node')
     r = subprocess.run([node, '-e', "const K = require(%s); console.log(JSON.stringify([K.VERSION, typeof K.create, K.usedOf(new Uint8Array([1, 255, 3]))]))"
                         % json.dumps(str(WEB / 'wb-kresba.js'))], capture_output=True, text=True, check=True)
-    assert json.loads(r.stdout) == ['1.7', 'function', 10] and 'wb-kresba.js' in web.FILES
+    assert json.loads(r.stdout) == ['1.8', 'function', 10] and 'wb-kresba.js' in web.FILES
 
 
 def test_kresba_is_the_reference_and_its_colours_cover_and_blend():
@@ -548,6 +548,93 @@ def test_the_images_have_a_limit_in_megabytes():
     assert r['less'][0] == 15 and r['after'] == [10, True, True], r                          # nothing new was made: nothing goes; 20 was used last but one
     assert r['page'][1] <= 10.5 * r['one'] and r['page'][0] == 6, r
     assert r['count'] == [800, 100] and r['byDefault'] == [True, True] and r['clear'] == [0, 0], r
+
+
+PAGE_COVER = r"""
+(() => {
+  // 1.8 (KIT-GAP G32): the same picture as with every object's covered pixels taken out of its own picture beforehand and no cover at all.
+  // A is covered on the rows y % 3 = 0 only, B wherever the terrain is, C (not behind) nowhere; the big one is drawn first, so a small mask
+  // follows a big one in the shared data
+  const W = 64, H = 48, CY = 100, pal = new Uint8Array(H * 128); for (let i = 0; i < pal.length; i++) pal[i] = i % 4 === 3 ? 255 : (i * 37 + (i >> 7) * 5) & 255;
+  const hill = (x, y) => (x * 3 + y * 5) % 11 < 5, rule = { A: (x, y) => y % 3 === 0 && hill(x, y), B: hill, C: () => false };
+  const terrain = (wy, x0, w, out) => { for (let i = 0; i < w; i++) out[i] = hill(x0 + i, wy) ? 7 : 1; return true; };
+  const pix = (w, h, k) => Uint8Array.from({ length: w * h }, (_, i) => ((i * 7 + k) % 6 ? 10 + (i + k) % 15 : 255)), th = [['B', 4, 5, 40, 30], ['A', 10, 8, 9, 7], ['B', 30, 8, 9, 7], ['C', 20, 20, 12, 9], ['A', 22, 24, 30, 12]];
+  const out = {}; for (const S of [1, 2, 3, 7]) {
+    const K = WBKRESBA.create(document), asked = new Set(), draw = (pre) => { const cv = document.createElement('canvas'); cv.width = W * S; cv.height = H * S; const g = cv.getContext('2d');
+      const objects = th.map(([r, x, y, w, h], i) => { const idx = pix(w, h, i); if (pre) for (let q = 0; q < idx.length; q++) if (rule[r](x + q % w, CY + y + Math.floor(q / w))) idx[q] = 255; return { id: r + i, x, y: CY + y, w, h, idx, ground: true }; });
+      const fr = (n) => ({ n, t: n * 20, cam: [0, CY], limits: { x0: 0, x1: 0, y0: 0, y1: 1000 }, window: { w: W, h: H, idx: new Uint8Array(W * H), pal }, sprites: [], objects });
+      const game = pre ? { terrain } : { terrain, behind: (ob) => ob.id[0] !== 'C', cover: (wy, x0, w, o, ob) => { asked.add(ob && ob.id); let any = false; for (let i = 0; i < w; i++) if (rule[ob.id[0]](x0 + i, wy)) { o[i] = 1; any = true; } return any; } };
+      for (let k = 0; k < 2; k++) K.paint(g, WBSCENE.compose([fr(0), fr(1)], 20, { S, extX: 0, extY: 0 }, {}, null), S, game, {}); return new Uint32Array(g.getImageData(0, 0, cv.width, cv.height).data.buffer); };
+    const a = draw(false), b = draw(true); let bad = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) bad++; out[S] = [bad, [...asked].sort().join()]; }
+  return out;
+})()
+"""
+
+
+def test_the_cover_is_told_its_object():
+    """1.8 (kit 1.28.0, Shadow of the Beast III's KIT-GAP G32): game.cover(wy, x0, w, out, ob) - one game has things behind the foreground on some
+    rows only (the playfield's priority) and things behind it everywhere (a sprite's), on the same rows at once."""
+    pytest.importorskip('playwright')
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as pw:
+            b = pw.chromium.launch()
+            p = b.new_page()
+            p.set_content('<!doctype html><html><body></body></html>')
+            p.add_script_tag(path=str(WEB / 'wb-scene.js'))
+            p.add_script_tag(path=str(WEB / 'wb-kresba.js'))
+            out = p.evaluate(PAGE_COVER)
+            b.close()
+    except Exception as e:
+        if 'Executable doesn' in str(e) or 'playwright install' in str(e):
+            pytest.skip('no chromium for playwright')
+        raise
+    assert out == {s: [0, 'A1,A4,B0,B2'] for s in ('1', '2', '3', '7')}, out
+
+
+def test_the_masks_share_one_image_data():
+    """1.8: every covered object made new image data for its mask in every paint (Shadow of the Beast III: 4-5 MB/s)."""
+    r = fake("""const K = K0.create(doc), ob = (i, w, h) => ({ o: { id: i, key: 'k' + i, w, h, idx: new Uint8Array(w * h).fill(3) }, x: 110 + i, y: 60, scr: null, a: 256 }), objs = [ob(1, 90, 70), ob(2, 16, 9), ob(3, 32, 32)];
+        const game = { terrain: G.terrain, behind: () => true, cover: (wy, x0, w, o) => { o.fill(1, 0, w >> 1); return true; } }, run = (n) => { const c = made.cv, b = made.bytes; for (let i = 0; i < n; i++) K.paint(page, comp(0, [], { objs }), 4, game, {}); return [made.cv - c, made.bytes - b]; };
+        return [run(1), run(20)]; """)
+    assert r[0][1] > 0 and r[1] == [0, 0], r
+
+
+def test_no_canvas_is_changed_after_it_was_drawn_from():
+    """1.8 (kit 1.28.0, Shadow of the Beast III's KIT-GAP G33: Safari): WebKit waits for its graphics process and copies the canvas whenever
+    one that was drawn from is changed in the same paint - ten layers summed in one canvas took 13 ms a paint, every covered object
+    0.4 ms. Every kind of paint: layers in bands with fractions of both axes, over and cut, holes, palettes by the screen and by the
+    world, covered objects, extras, sprites, and paints after a change of the scale, of the number of things and of their size."""
+    r = fake("""let from = new Set(), late = [], paints = 0; const D = { createElement: () => { const c = { _w: 0, _h: 0, n: made.cv++ }, touch = (what) => { if (from.has(c) && !(what === 'size' && c._w + c._h === 0)) late.push(what + ' ' + c.n); };
+            Object.defineProperty(c, 'width', { get: () => c._w, set: (v) => { if (v) touch('size'); c._w = v; } }); Object.defineProperty(c, 'height', { get: () => c._h, set: (v) => { if (v) touch('size'); c._h = v; } });
+            const g = Object.assign(ctx(), { putImageData: () => touch('put'), clearRect: () => touch('clear'), fillRect: () => touch('fill'), drawImage: (s) => { touch('draw'); from.add(s); } }); c.getContext = () => g; return c; } };
+        const K = K0.create(D), page = Object.assign(ctx(), { drawImage: (s) => from.add(s) }), pic = (w, h, k) => Uint8Array.from({ length: w * h }, (_, i) => ((i + k) % 5 ? 3 + (i + k) % 20 : 255));
+        const palW = { lo: 5, hi: 11, top: 40, rows: 260, pal: new Uint8Array(260 * 128) }, bands = [[0, 20], [20, 52], [52, 90], [90, 150], [150, 216]], used = [];
+        const game = (b) => ({ terrain: (wy, x0, w, out) => { for (let i = 0; i < w; i++) out[i] = (x0 + i + wy) % 7 ? 255 : 3; return true; }, behind: (ob) => ob.id % 3 !== 0, cover: (wy, x0, w, o) => { for (let i = 0; i < w; i++) o[i] = (x0 + i) & 1; return true; },
+            op: (ob) => (ob.id === 4 ? 1 : 0), after: (ob, put) => { if (ob.id === 5) put({ pix: new Uint8Array([5, 6]), w: 2, h: 1, ox: 0, oy: 0 }, 'dot', 1, 2, 1); } });
+        for (const S of [3, 7, 2.5, 4]) for (const n of [0, 1, 2, 3]) for (const more of [{}, { palScreen: undefined }, { palW }]) for (const opt of [{}, { blend: false }, { soft: 1 }]) for (const nl of [5, 0, 3]) {
+            const c = comp(n, bands.slice(0, nl), more); c.layers.forEach((L, i) => { L.over = i === 1; L.cut = i === 2; }); c.objs = Array.from({ length: 3 + n * 3 }, (_, i) => ({ o: { id: i, key: 'k' + i + n, w: 8 + 5 * ((i + n) % 4), h: 9 + 4 * (i % 3), idx: pic(8 + 5 * ((i + n) % 4), 9 + 4 * (i % 3), i) }, x: 105 + 17.3 * i, y: 60 + 7.7 * i, scr: null, a: 256 }));
+            c.sprs = [0, 1].map((k) => ({ s: { k, h: 7, idx: pic(16, 7, k) }, x: 130 + 40 * k, y: 80.4, sx: false, sy: false })); from = new Set(); K.paint(page, c, S, game(), opt); paints++; used.push(from.size); }
+        return { paints, late: late.slice(0, 5), n: late.length, most: Math.max(...used) }; """)
+    assert r['paints'] == 432 and r['n'] == 0 and r['most'] > 30, r
+
+
+def test_the_canvases_of_sums_and_covered_objects_only_grow():
+    """1.8 (G33): one canvas for the sum of each layer and of the ground and two for each covered object, by their place in the paint - as many as
+    the paint with the most things needs, each as large as the largest thing that was at its place. A smaller view that holds for two
+    paints gives their memory back; while its size changes with every paint (a mode transition) nothing is made."""
+    r = fake("""const all = [], D = { createElement: () => { const c = { width: 0, height: 0 }, g = ctx(); c.getContext = () => g; all.push(c); return c; } }, K = K0.create(D), px = () => all.reduce((n, c) => n + c.width * c.height, 0);
+        const ob = (i, w, h) => ({ o: { id: i, key: 'k' + w + 'x' + h, w, h, idx: new Uint8Array(w * h).fill(3) }, x: 110 + 9 * i, y: 60, scr: null, a: 256 }), game = { terrain: G.terrain, behind: () => true, cover: (wy, x0, w, o) => { o.fill(1, 0, w >> 1); return true; } };
+        const A = [[0, 60], [60, 216]], B = [[0, 100], [100, 140], [140, 216]], P = (n, bands, sizes, S) => { const c = all.length; K.paint(page, comp(n, bands, { objs: sizes.map((s, i) => ob(i, s[0], s[1])) }), S, game, {}); return all.length - c; };
+        const big = [40, 30], small = [9, 7], first = P(1, A, [big, small], 4) + P(2, A, [big, small], 4), again = P(3, A, [big, small], 4), more = P(4, B, [small, big, small], 4) + P(6, B, [small, big, small], 4), swap = P(7, A, [big, big], 4), any = [8, 9, 11, 12, 13].map((n) => P(n, n & 1 ? A : B, n & 1 ? [big] : [small, small, big], 4));
+        const four = px(), sum = () => all.filter((c) => c.width === 384 * 4).map((c) => c.height); const view = (n, H) => { const c = all.length; K.paint(page, comp(n, A, { H, objs: [ob(0, 40, 30)] }), 4, game, {}); return all.slice(c).filter((x) => x.width === 384 * 4).length; };
+        const full = sum(), trans = Array.from({ length: 12 }, (_, i) => view(20 + i, 215 - i * 3)), kept = sum(), same = view(32, 182), held = sum();
+        P(40, A, [big], 1); P(41, A, [big], 1); const one = px(); return { first, again, more, swap, any, four, one, full, trans, kept, same, held }; """)
+    # once every place has seen its largest thing nothing is made; 'more': a third layer and a third object, a larger second one; 'any': a larger third
+    assert r['again'] == 0 and r['more'] > 0 and r['swap'] == 0 and r['any'] == [1, 0, 0, 0, 0], r
+    # the sums (the canvases as wide as the view), in device rows: the ground's 216 x 4, the layers' by the largest band at their place; a view of 182 rows that holds: anew
+    assert sorted(r['full']) == [304, 400, 624, 864] and r['trans'] == [0] * 12 and r['kept'] == r['full'], r
+    assert r['same'] > 0 and max(r['held']) == 182 * 4 and r['one'] < r['four'] / 6, r
 
 
 PAGE_OWN = r"""

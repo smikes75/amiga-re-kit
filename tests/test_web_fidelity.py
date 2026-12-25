@@ -468,7 +468,7 @@ def test_wb_kresba_stages_name_the_stage_of_every_pixel():
             pytest.skip('no chromium for playwright')
         raise
     assert not errs, errs
-    assert o['v'] == '1.7' and o['seen'] == ['ground', 'objects', 'sprites', 'top'] and o['layers'] == ['none', 'ground', 'objects', 'sprites', 'top']
+    assert o['v'] == '1.8' and o['seen'] == ['ground', 'objects', 'sprites', 'top'] and o['layers'] == ['none', 'ground', 'objects', 'sprites', 'top']
     assert o['same'] and o['ref'] == 0, o                     # the recorder's pixels are the canvas; the canvas is the scene's still picture (but the two pixels of top)
     assert (o['obj'], o['spr'], o['ground'], o['top']) == ('objects', 'sprites', 'ground', 'top')
     assert o['counts'] == {'ground': 48 * 32 - 30 - 48 - 2, 'objects': 30, 'sprites': 48, 'top': 2}

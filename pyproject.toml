@@ -34,7 +34,7 @@ arek-mcp = "arek.mcp_server:main"
 
 [project.urls]
 Homepage = "https://github.com/smikes75/amiga-re-kit"
-"SWIV (reference project)" = "https://github.com/smikes75/swiv-amiga-re"
+Website = "https://smikes75.github.io/amiga-re-kit/"
 
 [tool.setuptools]
 # the packages are listed (not found) so that the kit's documents ship with it as arek/docs (docs/*.md; `arek docs`)
